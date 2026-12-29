@@ -28,7 +28,12 @@ interface Row {
   sha256: string
   /** Of a document in a year's archive: the file of that archive. */
   unit?: string
+  /** Of a document: the row of its upload, which names the same file. */
+  upload?: string
 }
+
+/** Whether these are a document and its upload, in either order. */
+const isPair = (a: Row, b: Row) => (a.kind === 'document' && a.upload === String(b.id)) || (b.kind === 'document' && b.upload === String(a.id))
 
 export interface Comes { size?: number; sha256: string }
 
@@ -64,8 +69,9 @@ export class MergePlaces {
       const row = u.path && places.add('unit', u._id, u.path, u.sha256)
       if (row) units.set(String(u._id), resolveStored(row.path, orgId))
     }
-    for await (const d of DocFile.find({ orgId }, { currentPath: 1, currentChecksum: 1, archived: 1, archiveRef: 1 }).lean().cursor()) {
+    for await (const d of DocFile.find({ orgId }, { currentPath: 1, currentChecksum: 1, fileId: 1, archived: 1, archiveRef: 1 }).lean().cursor()) {
       const row = places.add('document', d._id, d.currentPath, d.currentChecksum)
+      if (row) row.upload = String(d.fileId)
       if (row && d.archived) row.unit = units.get(String(d.archiveRef))
     }
     for await (const f of FileModel.find({ orgId, storageProvider: { $in: ['local', null] } }, { storagePath: 1, sha256: 1 }).lean().cursor()) {
@@ -144,8 +150,9 @@ export class MergePlaces {
     await mkdir(dirname(place.first), { recursive: true })
     for (const to of namesFrom(place.first)) {
       const first = to === place.first
-      // A name that a row has is taken, also when its file is gone.
-      if (first ? !place.free : this.at(toStored(to)).length) continue
+      // A name that a row has is taken, also when its file is gone. But for the document of this upload, or the upload of this document: an
+      // earlier restore ended between the two.
+      if (first ? !place.free : !this.at(toStored(to)).every(there => place.rows.some(row => isPair(row, there)))) continue
       const made = await nameToo(part.path, part.id, to)
       if (first && made) return 'put'
       const mine = made !== null || (await this.lying(to, comes)) === 'same'

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 import { basename, dirname, join } from 'node:path'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
@@ -299,17 +300,69 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
     await s.remove(first)
     const second = await s.store('scan.pdf', 'another scan')
     await assignDateAfterOcr(s.orgId, second, DAY, 'invoice')
-    const update = spyOn(DocFile, 'updateOne').mockImplementation((() => { throw new Error('the server ended here') }) as any)
-    try {
-      expect((await s.merged(source)).warnings).toEqual([expect.stringContaining('the server ended here')])
-    } finally {
-      update.mockRestore()
+    // The upload's own row went with the removed document, so both rows come back.
+    const doc = (await DocFile.findOne({ orgId: s.orgId, currentPath: `${s.orgId}/docs/${DAY}/scan.pdf` }).lean())!
+    expect(String(doc._id)).toBe(second)
+    await File.deleteOne({ orgId: s.orgId, sha256: sha('the first scan') })
+    // Before the document's row, and then between it and the row of its upload.
+    for (const [ends, opens] of [[DocFile, 'not its own: another scan'], [File, 'the first scan']] as const) {
+      const update = spyOn(ends as typeof DocFile, 'updateOne').mockImplementation((() => { throw new Error('the server ended here') }) as any)
+      try {
+        expect((await s.merged(source)).warnings).toEqual([expect.stringContaining('the server ended here')])
+      } finally {
+        update.mockRestore()
+      }
+      expect(await s.opens(first)).toBe(opens)
+      expect(s.names().filter(n => n.startsWith(`docs/${DAY}/`))).toEqual([`docs/${DAY}/scan-2.pdf`, `docs/${DAY}/scan.pdf`])
     }
-    expect(await s.opens(first)).toBe('not its own: another scan')
-    expect(s.names().filter(n => n.startsWith(`docs/${DAY}/`))).toEqual([`docs/${DAY}/scan-2.pdf`, `docs/${DAY}/scan.pdf`])
     expect(await s.merged(source)).toEqual({ ...NONE, own: 1 })
     expect([await s.opens(first), await s.opens(second)]).toEqual(['the first scan', 'another scan'])
     expect(s.names().filter(n => n.startsWith(`docs/${DAY}/`))).toEqual([`docs/${DAY}/scan-2.pdf`, `docs/${DAY}/scan.pdf`])
+    const uploads = await File.find({ orgId: s.orgId }).lean()
+    expect(uploads.map(f => [f.storagePath.split('/').pop(), f.sha256]).sort()).toEqual([['scan-2.pdf', sha('the first scan')], ['scan.pdf', sha('another scan')]])
+  })
+
+  it('two papers of the same bytes never come to share one file', async () => {
+    const s = await shop('equal')
+    const [a, b] = [await s.store('scan.pdf', 'a blank page'), await s.store('scan.pdf', 'a blank page', '2026-12-21')]
+    expect(a).toBe(b)
+    // The second paper as another kind of document, under a name the first one's own name leads to.
+    const c = await s.store('invoicem_7.pdf', 'a blank page')
+    await DocFile.updateOne({ orgId: s.orgId, _id: c }, { $set: { currentPath: `${s.orgId}/docs/${DAY}/scan-2.pdf` } })
+    await File.deleteMany({ orgId: s.orgId })
+    writeFileSync(s.at(`${DAY}/scan-2.pdf`), 'a blank page')
+    const source = await s.backup()
+    writeFileSync(s.at(`${DAY}/scan.pdf`), 'damaged')
+    expect(await s.merged(source)).toMatchObject({ own: 1 })
+    expect([await s.opens(a), await s.opens(c), await s.pathOf(a), await s.pathOf(c)]).toEqual(['a blank page', 'a blank page', `${DAY}/scan-3.pdf`, `${DAY}/scan-2.pdf`])
+  })
+
+  it('a paper that is damaged in the backup takes no document from the file it has', async () => {
+    const s = await shop('bad-backup')
+    const [lost, stands] = [await s.store('invoicem_1.pdf', 'the first'), await s.store('invoicem_2.pdf', 'the second')]
+    const source = await s.backup()
+    const packed = join(bundleDir(s.orgId), readdirSync(bundleDir(s.orgId)).find(f => f.endsWith('.files.ndjson.zst'))!)
+    const text = zstdDecompressSync(readFileSync(packed)).toString()
+    const bent = (was: string, is: string) => [Buffer.from(was).toString('base64'), Buffer.from(is).toString('base64')] as const
+    writeFileSync(packed, zstdCompressSync(Buffer.from(text.replace(...bent('the first', 'the f?rst')).replace(...bent('the second', 'the s?cond')))))
+    rmSync(s.at(`${DAY}/invoicem_1.pdf`))
+    writeFileSync(s.at(`${DAY}/invoicem_2.pdf`), 'damaged here')
+    expect(await s.merged(source)).toEqual({ ...NONE, warnings: [expect.stringContaining('2 restored files failed their checksum')] })
+    // The one with nothing here comes as it is, and is named; the other document keeps what it has.
+    expect([await s.opens(lost), await s.opens(stands)]).toEqual(['not its own: the f?rst', 'not its own: damaged here'])
+    expect(s.names()).toEqual([1, 2].map(n => `docs/${DAY}/invoicem_${n}.pdf`))
+  })
+
+  it('a file where the folder of a document\'s day should be stops no other file', async () => {
+    const s = await shop('blocked')
+    const [moved, other] = [await s.store('invoicem_1.pdf', 'one', 'inbox'), await s.store('invoicem_2.pdf', 'two', 'inbox')]
+    const source = await s.backup()
+    await assignDateAfterOcr(s.orgId, moved, DAY)
+    rmSync(s.at(DAY), { recursive: true })
+    rmSync(s.at('inbox'), { recursive: true })
+    writeFileSync(s.at(DAY), 'no folder')
+    expect(await s.merged(source)).toEqual({ ...NONE, without: 1, warnings: [expect.stringContaining('1 files did not come, because a folder stands where they belong')] })
+    expect([await s.opens(moved), await s.opens(other)]).toEqual(['no file', 'two'])
   })
 
   it('an upload that takes the name in the same moment keeps it', async () => {

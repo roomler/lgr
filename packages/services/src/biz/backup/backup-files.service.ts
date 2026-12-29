@@ -469,8 +469,8 @@ export interface FilesRestoreOptions {
    * B31 (K7), passed by every move to a server, the plain one and the take-over: before an entry is written over a file
    * that holds OTHER bytes, that file is kept in this folder at its path under the org's upload tree. A kept file is
    * written once and whole, before the entry (`keepIfDiffering`), and never replaced; equal bytes are not kept. The
-   * move's record says how many the folder holds, its failed record too. Without it a restore overwrites: a Replace, whose
-   * restore and the re-seed do.
+   * move's record says how many the folder holds, its failed record too. The re-seed does the
+   * same (#1804). Without it a restore overwrites: a Replace, whose safety copy has what it writes over.
    */
   keepDiffering?: string
   /** #1804: only adds: what stands is never written over, and each file goes where the row of its bytes says (`merge-places.ts`). A merge, and the files bundle a role-holder uploaded. */
