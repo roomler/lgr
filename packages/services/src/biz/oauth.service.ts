@@ -692,7 +692,7 @@ export async function registerWithOAuth(
       await Org.deleteOne({ _id: org._id }).catch(() => undefined)
       await unhomeNewOrg(org._id).catch(() => undefined)
     }
-    throw err
+    throw !org && (err as { code?: unknown })?.code === 11000 ? new Error(`Organization slug "${orgSlug}" is already taken`) : err // #1832: two at once
   }
 
   logger.info({ orgId: org._id, userId: user._id, provider: info.provider }, 'OAuth registration completed')

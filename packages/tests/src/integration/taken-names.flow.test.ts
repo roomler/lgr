@@ -184,6 +184,11 @@ describe('the other ways in', () => {
     const form = new FormData()
     form.append('file', new File([new Uint8Array(await wb.xlsx.writeBuffer())], 'p.xlsx'))
     form.append('options', JSON.stringify({ headings: importHeadings(T), warehouseLabels: warehouseLabelsOf(T), dryRun: false, fields: ['category'] }))
+    // #1832: the preview names it, before anything is applied.
+    const look = new FormData()
+    for (const [k, v] of form) look.append(k, k === 'options' ? JSON.stringify({ ...JSON.parse(String(v)), dryRun: true }) : v as any)
+    const preview = await w.send('POST', '/warehouse/product/import', look)
+    expect([preview.status, preview.json.deletedCategories, preview.json.newCategories]).toEqual([200, ['Стара категория'], []])
     const r = await w.send('POST', '/warehouse/product/import', form)
     const rows: any[] = await ProductCategory.find({ orgId: w.A._id, name: 'Стара категория' }).lean()
     expect([r.status, String((await Product.findById(id(w.product)).lean() as any).categoryId), rows.map(c => [String(c._id), c.isActive])]).toEqual([200, category, [[category, false]]])

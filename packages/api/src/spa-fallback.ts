@@ -5,7 +5,7 @@ import { APP_IDS } from 'config/constants'
 import { logger } from 'services/logger'
 import { asBodyRefusal, bodyRefusal } from './lib/request-bodies.js'
 import { posRedirect } from './lib/pos-redirect.js'
-import { errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
+import { duplicateCode, errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
 import { personalDataLockedBody } from './lib/personal-data-answer.js'
 import { isQueryTimeout } from 'db/plugins/query-time-limit'
 import { isNameTaken, nameTaken } from 'services/biz/taken-name'
@@ -333,7 +333,7 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
       const ref = errorRef()
       logger.error({ err, ref, method: request.method, path: pathOf(request) }, String(err?.message || 'Request failed'))
       set.status = 500
-      return { message: serverErrorMessage(err, ref), ref }
+      return { message: serverErrorMessage(err, ref), ref, ...duplicateCode(err) }
     }
     // #1805: a name, a code or a number another row of the list holds, a deleted one too: a 409 in words. Who holds it
     // is read, so this branch alone answers with a promise.

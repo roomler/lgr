@@ -3,6 +3,7 @@ import {
   ownerGrantedOf, templateDefaults, templateOf, unknownCaps, withImplied, type CapabilityId, type Grant,
 } from 'config/access'
 import { Org, Role, User, type IRoleHistoryEntry, type IUser } from 'db/models'
+import type { ClientSession } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { createAuditEntry, recordAuditEntry } from '../audit-log.service'
 import { grantOf, type AccessCaller } from './evaluate'
@@ -133,14 +134,14 @@ export async function administratorFilter(orgId: unknown): Promise<Record<string
 }
 
 /** The active people of an org who are an Administrator (`administratorFilter`). */
-async function activeAdministrators(orgId: string): Promise<string[]> {
-  const people = await User.find({ ...(await administratorFilter(orgId)), isActive: { $ne: false } }, { _id: 1 }).lean().exec()
+async function activeAdministrators(orgId: string, session?: ClientSession): Promise<string[]> {
+  const people = await User.find({ ...(await administratorFilter(orgId)), isActive: { $ne: false } }, { _id: 1 }).session(session ?? null).lean().exec()
   return people.map(p => String(p._id))
 }
 
 /** FR-27.8: the last active Administrator keeps the role and stays active. */
-export async function assertNotLastAdministrator(orgId: string, userId: string): Promise<void> {
-  const admins = await activeAdministrators(orgId)
+export async function assertNotLastAdministrator(orgId: string, userId: string, session?: ClientSession): Promise<void> {
+  const admins = await activeAdministrators(orgId, session)
   if (admins.length === 1 && admins[0] === String(userId)) {
     refuse(409, 'last_administrator', 'This is the last active Administrator of the organization: give another person the Administrator role first.')
   }
@@ -524,18 +525,39 @@ export async function namedRoleId(orgId: string, body: { roleId?: string; roleKe
 
 /** FR-27.3: give a person their one role. */
 export async function assignRole(actor: Actor, orgId: string, userId: string, roleId: string): Promise<void> {
+  const change = await roleChange(actor, orgId, userId, roleId)
+  if (!change) return
+  await writeRoleChange(orgId, change)
+  roleChanged(actor, orgId, change)
+}
+
+/** A role a person is about to have: read and allowed, not written. */
+export interface RoleChange { person: any; role: any; previous: any; set: Record<string, unknown> }
+
+/**
+ * #1832: `assignRole` in its three steps, for a save that writes more than the role in one transaction (`PUT /user`):
+ * every refusal (null: they have it already), the write, and what follows once it is committed.
+ */
+export async function roleChange(actor: Actor, orgId: string, userId: string, roleId: string, session?: ClientSession): Promise<RoleChange | null> {
   if (String(actor.id) === String(userId)) refuse(403, 'own_role', 'You cannot change your own role.')
   const role = await roleInOrg(orgId, roleId)
   assertWithin(actor, grantOfRole(role))
-  const person: any = await User.findOne({ _id: userId, orgId }).lean().exec()
+  const person: any = await User.findOne({ _id: userId, orgId }).session(session ?? null).lean().exec()
   if (!person) refuse(404, 'user_not_found', 'User not found')
-  if (String(person.roleId ?? '') === String(role._id)) return
-  if (!isAdministratorRole(role)) await assertNotLastAdministrator(orgId, userId)
+  if (String(person.roleId ?? '') === String(role._id)) return null
+  if (!isAdministratorRole(role)) await assertNotLastAdministrator(orgId, userId, session)
   const previous = person.roleId ? await Role.findOne({ _id: person.roleId, orgId }).lean().exec() : null
 
   // Appendix 29: the role history keeps the role's id and its name at the time.
-  const history = historyWith(person.roleHistory, role, new Date(), actor.id)
-  await User.updateOne({ _id: person._id, orgId }, { $set: { roleId: role._id, roleHistory: history } }).exec()
+  return { person, role, previous, set: { roleId: role._id, roleHistory: historyWith(person.roleHistory, role, new Date(), actor.id) } }
+}
+
+export async function writeRoleChange(orgId: string, change: RoleChange, session?: ClientSession): Promise<void> {
+  await User.updateOne({ _id: change.person._id, orgId }, { $set: change.set }, { session }).exec()
+}
+
+/** After the commit: this process reads the role afresh, and the trail names it. */
+export function roleChanged(actor: Actor, orgId: string, { person, role, previous }: RoleChange): void {
   forgetMember(person._id)
   auditRoleGiven(actor, orgId, person, role, previous)
 }

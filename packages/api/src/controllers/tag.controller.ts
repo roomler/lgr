@@ -110,7 +110,14 @@ export const tagController = new Elysia({ prefix: '/org/:orgId/tags' })
 
       const oldValue = tag.value
       tag.value = body.value
-      await tag.save()
+      try {
+        await tag.save()
+      } catch (e: any) {
+        if (e?.code !== 11000) throw e
+        // #1832: said as `services/biz/taken-name.ts` says it. ⚠ Not in its table: a tag is also made after a record that
+        // is saved already (`upsertTags`), where "taken" would read as "not saved".
+        return status(409, { code: 'name_taken', message: `"${body.value.slice(0, 200)}" is already used by another record in Tags. Choose another one.`, field: 'value', value: body.value.slice(0, 200), back: false })
+      }
 
       // Update all documents of this type that contain the old tag
       const Model = modelMap[tag.type]

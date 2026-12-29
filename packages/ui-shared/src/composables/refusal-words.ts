@@ -74,6 +74,11 @@ export function refusalWords({ t, te }: Words, code: string, data?: Record<strin
     const key = code === 'name_taken' ? 'other' : data?.back ? 'deletedBack' : 'deleted'
     return t(`common.nameTaken.${key}`, { value: String(data?.value ?? ''), list: t(list) })
   }
+  // #1832: a duplicate key of a list that says no more than the fields (`services/biz/duplicate-words.ts`).
+  if (code === 'duplicate_record') {
+    const fields = Array.isArray(data?.fields) ? data.fields.map(String).join(', ') : ''
+    return fields ? t('common.duplicateRecordOf', { fields }) : t('common.duplicateRecord')
+  }
   // B37: an EU VAT check that could not run, in the words of its reason. This is the message a clerk meets first:
   // a 5xx is said here, and the form's own sentence queues behind it (the same words are said once).
   const why = code === 'lookup_unavailable' && typeof data?.reason === 'string' ? `invoicing.vatLookupUnavailable.${data.reason}` : ''

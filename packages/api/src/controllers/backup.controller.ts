@@ -1,3 +1,4 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { join } from 'node:path'
 import { mkdir, rename, stat } from 'node:fs/promises'
@@ -502,7 +503,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
           }
           await completeJob(String(task.id), outcome as any)
         } catch (e: any) {
-          await failJob(String(task.id), e?.message || 'the backup failed')
+          await failJob(String(task.id), e ? errorWords(e) : 'the backup failed')
         }
       })()
 

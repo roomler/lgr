@@ -12,6 +12,7 @@
  * taskId and follow it over the existing `/ws/tasks` socket, polling `task/:id` as a
  * fallback.
  */
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { createHash } from 'node:crypto'
@@ -117,7 +118,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             method = extract.method
             pages = extract.pages
           } catch (e: any) {
-            error = String(e?.message || e)
+            error = errorWords(e)
           }
         } else if (kind === 'xlsx') {
           // Spreadsheets never reach the model — they are deterministic layouts with
@@ -127,7 +128,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             text = parsed.text
             method = 'spreadsheet'
           } catch (e: any) {
-            error = String(e?.message || e)
+            error = errorWords(e)
           }
         } else {
           error = 'unsupported file type — upload a PDF or an .xlsx export'
@@ -197,7 +198,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
           // Kept whole: the commit reads from it what the role was not shown, and `/task/:taskId` says it by the reader (#1536).
           await completeJob(task.id, { batchId, target, results: analyzed })
         } catch (e: any) {
-          await failJob(task.id, String(e?.message || e))
+          await failJob(task.id, errorWords(e))
         }
       })()
 
@@ -280,7 +281,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             failed: results.filter(r => !r.ok).length,
           })
         } catch (e: any) {
-          await failJob(task.id, String(e?.message || e))
+          await failJob(task.id, errorWords(e))
         }
       })()
 
@@ -358,7 +359,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
         } catch (e: any) {
           // A movement another request holds is refused by its number.
           const hidden = e instanceof MovementClaimedError && !mayReadMovements(user)
-          results.push({ id, ok: false, error: hidden ? new MovementClaimedError().message : String(e?.message || e) })
+          results.push({ id, ok: false, error: hidden ? new MovementClaimedError().message : errorWords(e) })
         }
       }
       return { results, converted: results.filter(r => r.ok).length }

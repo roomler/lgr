@@ -33,6 +33,7 @@
  * modes. `applyRestore` will not act on a bundle this process has not inspected.
  */
 
+import { errorWords } from '../duplicate-words.js'
 import { planPersonalDataRestore } from '../personal-data/restore.js'
 import { join, resolve, sep } from 'node:path'
 import { rm, stat } from 'node:fs/promises'
@@ -993,7 +994,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: asKept({
         status: rolledBack ? 'rolled_back' : 'failed',
-        error: e?.message || 'restore failed',
+        error: e ? errorWords(e) : 'restore failed',
         rolledBack,
         rollbackDetail: rollbackDetail || undefined,
         warnings,

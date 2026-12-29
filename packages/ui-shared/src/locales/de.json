@@ -594,6 +594,8 @@
     "tillUpdating": "Diese Kasse wird aktualisiert. Es wurde nichts gespeichert und nichts gedruckt; versuchen Sie es in einer Minute erneut, sobald sie wieder bereit ist.",
     "tillUpdateWaits": "Diese Kasse wartet darauf, dass ihre Aktualisierung beendet wird. Es wurde nichts gespeichert und nichts gedruckt. Wenn sie in einigen Minuten noch nicht verkauft, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
     "queryTimeout": "Das hat zu lange gedauert und wurde abgebrochen. Versuchen Sie es erneut oder grenzen Sie die Anfrage ein.",
+    "duplicateRecord": "Nicht gespeichert: Ein anderer Datensatz hat bereits denselben Wert.",
+    "duplicateRecordOf": "Nicht gespeichert: Ein anderer Datensatz hat bereits denselben Wert ({fields}).",
     "nameTaken": {
       "other": "„{value}“ wird bereits von einem anderen Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes.",
       "deleted": "„{value}“ wird bereits von einem gelöschten oder inaktiven Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes.",
@@ -7999,6 +8001,7 @@
     "changes": "{n} zu ändern",
     "tiersFollow": "Bei {n} Artikeln ändern sich die Preisstufen, die dem Einkaufspreis folgen, mit ihm, wie im Artikelformular.",
     "newCategories": "Neue Kategorien ({n}):",
+    "deletedCategories": "Gelöschte Kategorien, in die die Artikel kommen; sie bleiben gelöscht ({n}):",
     "unknownColumns": "Nicht gelesene Spalten: {list}",
     "field": {
       "quantity": "Menge je Lager"
