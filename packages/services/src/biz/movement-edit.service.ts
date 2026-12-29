@@ -28,6 +28,7 @@ import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { InventoryCount, Org, PostingJob, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
+import { averagesAround, keepFound } from './average-history.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { costsOfLines, costUnknown, type FormLine } from './doc-import/form-costs.js'
@@ -373,6 +374,7 @@ export async function editBookedMovement(
       // lines go back at the costs they moved at (`mirrorLines`, `reversalOf` set for `restoreAverage`). For a movement
       // that fits its type this is the revert's mirror; one that does not (historic, FR-22.31b) is undone as it was
       // booked, never as its type says. No document is made.
+      const settle = await averagesAround(orgId, original, () => true, session)
       const base = { id: original.id, orgId, movementNumber, date: original.date }
       const inverse: ReversalShape = {
         type: original.type, negate: false,
@@ -389,7 +391,12 @@ export async function editBookedMovement(
       booked = await bookLines({
         ...base, type: original.type, date: edit.date ? new Date(edit.date) : original.date,
         fromWarehouseId: from ? String(from) : undefined, toWarehouseId: to ? String(to) : undefined, lines,
-      } as IStockMovement, r, undefined, session)
+      } as IStockMovement, r, { keepsLevel: !!opts.forDocument && !from }, session)
+      // #1822: as if the goods had come in so from the start. A receipt by hand kept nothing of what it found.
+      if (!sidesChanged) {
+        booked.lines = keepFound(booked.lines, original)
+        await settle({ lines: booked.lines })
+      }
 
       if (!mayGoNegative) {
         const after = await levelsOf(orgId, warehouseIds, productIds, session)

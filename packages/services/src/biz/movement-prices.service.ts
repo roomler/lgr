@@ -153,7 +153,7 @@ const UNDONE_DOCUMENT = new Set(['voided', 'cancelled'])
  * Every movement whose `invoiceId` is the document and that still stands (`STANDING`): the one it booked, and the
  * receipts or notes it was made from, which name it too. A reverted movement keeps the prices of its time, and so
  * does its reversal; so do all of a voided or cancelled document's (a void books its reversal under the document's
- * `invoiceId` and marks neither side). Two reads whatever the number of movements (theirs, then their articles'),
+ * `invoiceId`, and marks the two only where it takes out what came in, #1822). Two reads whatever the number of movements (theirs, then their articles'),
  * then per movement:
  *   - nothing is written when every line holds what the catalogue holds now (its `pricesAt` stays);
  *   - otherwise each line's prices, `pricesAt` now, `pricesFrom: 'document'`, in a compare-and-set on what was read

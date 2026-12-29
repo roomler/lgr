@@ -27,6 +27,7 @@ import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { Org, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
+import { averagesAround } from './average-history.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { externalWarehouseIds } from './external-warehouses.js'
@@ -265,7 +266,10 @@ export async function revertMovement(
       throw new MovementRevertError(409, 'revert_already_reverted', `${movementNumber} was reverted a moment ago`, { movementNumber, reversalNumber: '' })
     }
 
+    const settle = await averagesAround(orgId, original, () => true, session)
     const booked = await confirmMovement(String(draft.id), r, { session })
+    // #1822: its document's edit names its warehouse no more. A receipt by hand kept nothing, and this leaves it as it is.
+    await settle(null)
     // An adjustment's count says the warehouse was counted at what the adjustment set: taken back with it.
     if (original.inventoryCountId) {
       await r.inventoryCounts.findOneAndUpdate({ id: original.inventoryCountId, orgId, status: 'completed' }, { status: 'cancelled' }, { session })
