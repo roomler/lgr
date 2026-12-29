@@ -288,3 +288,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   ⚠ A restore from Pending Changes (`?restore=`) brings back the fields alone: on a stored document `load.ts#mountForm`
   reads its state first (`readRecordState`: status, number, the read), while the form still takes no typing, and then
   restores; without it the status stayed 'draft' and a restored issued document re-priced on a party change.
+- ⚠ **A restored note keeps its own lines and amounts** (#1793): `load.ts` calls `party.ts#takeKept` right after the
+  restore, before the watcher on `relatedInvoiceId` runs, or the invoice is copied over them. The type of a restored new
+  document is its entry's (`kept-type#keptDocumentType`), then the address's. A new invoice restored with a
+  `relatedInvoiceId` was a note the panel had brought back as an invoice: the form says so (`keptFromNote`).
