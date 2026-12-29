@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { introOf, kindWords, leftOutLabels, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
+import { importError, introOf, kindWords, leftOutLabels, outcomeOf, progressLines, reasonWords, saysWhy, sizeWords, tallyLines, type FencedLegal } from '../../../web/src/modules/portal/views/settings/fenced-exports'
 import { wayOf } from 'services/biz/move/left-out-sheet'
 import { keptCounts } from '../../../web/src/modules/portal/views/settings/kept-cloud'
 import { oldCopySent } from '../../../web/src/modules/portal/views/settings/old-copy-card'
@@ -64,9 +64,14 @@ describe('what was not taken, and its size (#1690)', () => {
         const [line, left, how, more] = oldCopySent({ state, size: 5 * 1024 ** 3, leftOut: { files: 7, bytes: 5 * 1024 ** 3 } }, t as Parameters<typeof oldCopySent>[1], plain)
         expect([how, more]).toEqual([t('serverStatus.oldCopy.sent.how'), undefined])
         said.push(line!, left!)
+        // ⚠ That every document went only once they did (#1766).
+        expect([state, left]).toEqual([state, t(`serverStatus.oldCopy.sent.${state === 'sent' ? 'leftOut' : 'leftOutYet'}`, { n: '7', size })])
       }
+      expect(t('serverStatus.oldCopy.sent.leftOut', { n: '7', size })).toEndWith(t('serverStatus.oldCopy.sent.leftOutYet', { n: '7', size }))
       for (const line of said) expect(line).toContain('5 GB')
-      expect([...said, t('servers.fenced.tooLarge'), t('servers.fenced.leftOutHow'), t('serverStatus.oldCopy.sent.how'), t('servers.fenced.import.noRoom'), t('servers.fenced.arrivalNoRoom')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
+      expect([...said, t('servers.fenced.tooLarge'), t('servers.fenced.leftOutHow'), t('serverStatus.oldCopy.sent.how'), importError('no_room', t), importError('elsewhere', t), t('servers.fenced.arrivalNoRoom')].join(' ')).not.toMatch(/undefined|\{|servers?(Status)?\.[a-z]/)
+      expect(new Set(['no_room', 'elsewhere', 'E1'].map(e => importError(e, t))).size).toBe(3)
+      expect(importError('E1', t)).toBe('E1')
       expect(oldCopySent(null, t as Parameters<typeof oldCopySent>[1], plain)).toEqual([])
     })
 
@@ -101,7 +106,9 @@ describe('what was not taken, and its size (#1690)', () => {
       const keys = ['title', 'name', 'kind', 'size', 'path', 'here', 'how', 'kind.docfiles', 'kind.files', 'here.this', 'here.older', 'here.another', 'here.none', ...new Set(ways.map(w => `how.${w}`))]
       expect(Object.keys(words).sort()).toEqual([...keys].sort())
       expect(Object.values(words).join(' ')).not.toMatch(/undefined|\{|servers\./)
-      expect(new Set(Object.entries(words).flatMap(([k, w]) => (/^(here|how)\./.test(k) ? [w] : []))).size).toBe(9)
+      expect(new Set(Object.entries(words).flatMap(([k, w]) => (/^(here|how)\./.test(k) ? [w] : []))).size).toBe(8)
+      // #1766: a newer version is the next one of its document, so there is no older document to remove.
+      expect(Object.keys(words)).not.toContain('how.newer')
       // They go with the address, which a server takes up to 8 kB of.
       expect(encodeURIComponent(JSON.stringify(words)).length).toBeLessThan(7000)
     })

@@ -77,6 +77,18 @@ older one, another one, none), where it lies on the server, and how it is brough
   Servers page says the size, and to update that server: it then makes the export again, and lgrai.app takes the smaller one in place of the
   refused one, of which it held nothing. The first export stays on the server (`….zst.whole`).
 - **The check of a whole export** ran inside the last chunk's request. When that process died the export stayed at "arriving 100%" for good; the server's next ask starts the check again.
+- **Left from its review** (2026-12-29, #1766).
+  - Two uploads of one missing file at the same moment, the old bytes and a corrected version: the old one's rename came after the new one's write, and the
+    corrected version's row stood over the old bytes (13 of 25 tries). An upload puts its file only where none stands now, under a name nobody else has
+    until then (`doc-store.service.ts#placeNew`); what stands there goes among the earlier versions, and its rows follow. 800 of 800 tries agree. The same
+    ends an older loss: a second `scan.pdf` had been written over the first one's file, where OCR had given the first its type and found no day in it.
+  - A newer version of a document whose type OCR had read became a second document. The list of left-out files names it by id and sha256, so the upload is
+    the next version of that document (`newerFromItsServer`), and the list no longer tells a person to remove the older one.
+  - The bytes a full disk needs were those of the documents read until it was full. The export is read once more, only counting. A letter counts as its bytes.
+  - The server's page said "Every document went" also of an export on its way or refused.
+  - An organisation that moves to a server during such an import left the unpacked files on lgrai.app, and an English sentence on the page. The files go once
+    it has moved (not while it only moves), the page has words of its own, and the import is tried every 10 minutes (`import.error: 'elsewhere'`).
+  - The list on lgrai.app hashes the files it has, and was cut after 30 seconds. It has the 255 of the other long answers.
 
 Proven by `fenced-export.flow`, `fenced-import.flow`, `doc-store.flow`, `old-copy-routes.flow` and `unit/fenced-exports-page.test.ts`.
 

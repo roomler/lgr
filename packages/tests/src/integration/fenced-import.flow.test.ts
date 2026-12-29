@@ -840,6 +840,32 @@ describe('the audited import of a fenced export (FR-20.84)', () => {
       expect(await FencedImportItem.countDocuments({ exportId: w.ex._id, reason: 'file_conflict' })).toBe(0)
     }, 120_000)
 
+    it('an organisation that moves to a server meanwhile: the unpacked files go, the page has a word for it, and it goes on once it is back (#1766)', async () => {
+      const w = await world({ more: papers(6, 20_000) })
+      await unpacked(w)
+      expect(beside(w)).toHaveLength(1)
+      const home = (state: string, home = 'master-somewhereelse00') => OrgHome.collection.updateOne({ orgId: w.oid }, { $set: { orgId: w.oid, home, state, since: new Date() }, $inc: { epoch: 1 } } as any, { upsert: true }).then(() => forgetAllHomes())
+      const said = async () => ((await FencedExport.findById(w.ex._id).lean()) as any).import
+      // Not yet there: nothing is decided.
+      await home('moving', 'global')
+      await fencedImportTick()
+      expect(await said()).toMatchObject({ state: 'running', error: 'elsewhere' })
+      expect(beside(w)).toHaveLength(1)
+      await home('active')
+      const later = (min: number) => new Date(Date.now() + min * 60_000)
+      await fencedImportTick(later(11))
+      expect(await said()).toMatchObject({ state: 'running', error: 'elsewhere' })
+      expect(beside(w)).toEqual([])
+      // Not at every tick: another organisation's import has its turn.
+      expect((await said()).leaseUntil.getTime()).toBeGreaterThan(Date.now() + 9 * 60_000)
+      await home('active', 'global')
+      await fencedImportTick(later(11), 1)
+      expect((await said()).error).toBeUndefined()
+      await runToEnd(w.ex._id)
+      expect(Object.entries(onDisk(w.orgId)).filter(([p]) => p.includes('paper-'))).toEqual(atSite(w.orgId, 6) as any)
+      expect(beside(w)).toEqual([])
+    }, 120_000)
+
     it('the power goes right after the files were unpacked: what had not reached the disk is lost, and none of it was called whole (#1690)', async () => {
       const w = await world({ more: papers(6, 60_000) })
       // A power cut keeps the bytes of a file that was synced; of any other the name alone.

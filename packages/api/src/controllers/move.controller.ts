@@ -11,6 +11,7 @@ import { fencedExportsOf, leftOutFilesOf } from 'services/biz/move/fenced-export
 import { requestFencedImport } from 'services/biz/move/fenced-import.service'
 import { leftOutSheet } from 'services/biz/move/left-out-sheet'
 import { getRepos } from 'services/context'
+import { allowLongRequest } from '../lib/long-request.js'
 import { rewelcomeNode } from '../websocket/uplink.js'
 
 /**
@@ -194,9 +195,11 @@ export const moveController = new Elysia({ prefix: '/org/:orgId/moves' })
   /** #1690: each file that did not fit that export and stayed on the server, for the list a person downloads. */
   .get(
     '/fenced-exports/:exportId/left-out',
-    async ({ params: { orgId, exportId }, query, user, status }) => {
+    async ({ params: { orgId, exportId }, query, user, status, request, server }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      // Each file lgrai.app has of the list is hashed for it, which over many of them takes minutes (#1766).
+      allowLongRequest(server, request)
       try {
         const list = await leftOutFilesOf(orgId, exportId)
         return await leftOutSheet(list, { orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })

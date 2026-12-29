@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import fsWrite from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
@@ -465,6 +466,39 @@ describe('the fenced export (FR-20.84)', () => {
     fencedLimits.export = 100
     expect(empty).toHaveLength(1)
     expect(await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }, fencedExportPath(s.orgId, 'a'.repeat(24)))).toMatchObject({ documents: 8 })
+  }, 60_000)
+
+  it('a disk that fills in the middle of the documents: the bytes it needs are those of the whole export (#1766)', async () => {
+    const s = await site()
+    await files(s, 2, 10_000)
+    // Names of two bytes a letter, in more than one batch, that no packing makes small.
+    const names = Array.from({ length: 1200 }, () => Array.from(randomBytes(300), b => String.fromCharCode(0x410 + (b % 64))).join(''))
+    const rows = names.map(companyName => ({ _id: oid(), orgId: s.oid, companyName, type: 'customer' }))
+    await db().collection('contacts').insertMany(rows)
+    await db().collection('repl_journal').insertMany(rows.map((r, i) => ({ orgId: s.oid, coll: 'contacts', docId: r._id, seq: 100 + i, op: 'upsert', changedFields: [], clusterTime: new Date(), journalEpoch: 2, updatedAt: new Date() })))
+    const path = join(root, 'full', 'e.zst')
+    const h = { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }
+    const whole = await writeFencedExport(db(), h, join(root, 'whole.zst'))
+    expect(whole).toMatchObject({ files: 3 })
+    // Asked before the files are written, it has read every document.
+    disk.free = async () => 0
+    const asked: any = await captureRejection(writeFencedExport(db(), h, path))
+    Object.assign(disk, room)
+    // The disk takes the first piece and no more.
+    let took = 0
+    const write = fsWrite.write
+    const spy = spyOn(fsWrite, 'write').mockImplementation(((...a: any[]) => {
+      if (took++) return void setImmediate(() => a.at(-1)(full()))
+      return (write as any)(...a)
+    }) as any)
+    let e: any
+    try { e = await captureRejection(writeFencedExport(db(), h, path)) } finally { spy.mockRestore() }
+    expect(took).toBeGreaterThan(1)
+    expect(e).toBeInstanceOf(NoRoomError)
+    expect(e.bytes).toBe(asked.bytes)
+    expect(e.bytes).toBeGreaterThan(whole.size)
+    expect(e.bytes).toBeGreaterThan(names.join('').length * 2 + 23_000)
+    expect(readdirSync(dirname(path))).toEqual([])
   }, 60_000)
 
   it('an export over the limit is refused once, with its size, and a smaller one is taken in its place (#1690)', async () => {

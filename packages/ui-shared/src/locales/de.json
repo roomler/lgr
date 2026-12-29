@@ -6754,7 +6754,6 @@
       },
       "leftOutWay": {
         "upload": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen",
-        "newer": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen. Entsteht dabei ein zweites Dokument, entfernen Sie dort das ältere",
         "compare": "Auch auf lgrai.app geändert: Vergleichen Sie zuerst die beiden",
         "disk": "Nicht durch Hochladen: Sie liegt auf der Festplatte des Servers, unter diesem Pfad",
         "nothing": "Nichts zu tun"
@@ -6790,6 +6789,7 @@
         "progress": "Belege: {done} von {of}",
         "files": "Dateien werden entpackt: {done} von {of}",
         "noRoom": "Auf der Festplatte von lgrai.app ist kein Platz für die Dateien. Nichts ist verloren: Die Übernahme geht von selbst weiter, sobald Platz ist.",
+        "elsewhere": "Die Daten der Organisation werden jetzt nicht auf lgrai.app geschrieben: Sie liegen auf ihrem eigenen Server, oder ein Umzug oder eine Wiederherstellung hält sie. Deshalb wartet die Übernahme. Nichts ist verloren: Sie geht von selbst weiter, sobald die Daten wieder auf lgrai.app geschrieben werden.",
         "done": "In der Buchhaltung seit {when}",
         "counts": "Übernommen: {broughtIn} · bereits hier: {here} · für einen Menschen: {person} · nicht gebucht: {notBooked}",
         "label": "Übernahme",
@@ -7179,6 +7179,7 @@
         "sent": "Was die Organisation danach hier getan hat, liegt auf lgrai.app, wo es ein Mensch in die Buchhaltung übernimmt: {size}.",
         "refused": "lgrai.app hat nicht angenommen, was die Organisation danach hier getan hat: {size}. Es wird auf der Festplatte dieses Servers aufbewahrt.",
         "leftOut": "Alle Belege wurden gesendet. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
+        "leftOutYet": "Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
         "how": "So holen Sie ein Dokument aus Dateien hinüber, sobald die Übernahme auf lgrai.app fertig ist: Öffnen Sie es hier in Dateien, laden Sie es herunter und laden Sie es auf lgrai.app in Dateien hoch; die Datei kommt an ihren Platz im Dokument. Ein Anhang oder eine frühere Version lässt sich durch Hochladen nicht zurückholen: Die Liste nennt, wo die Datei auf der Festplatte dieses Servers liegt. Behalten Sie diesen Server, bis Sie die nötigen Dateien haben."
       },
       "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
