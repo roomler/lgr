@@ -47,8 +47,15 @@ On a shop's own server the database and the backups stand on one disk, and a dat
 
 - ⚠ **Whatever writes to the uploads' disk at length leaves `upload-disk.ts#leftForDatabase` free**: 2 GiB, or a tenth of a disk under 20 GiB.
   A backup asks `backup-room.ts#roomForBackup` first, and gives its `beforeWriting` to `writeZstdFile`, which asks again as it writes.
+  Only what belongs to an update may go to half of that (`leftForUpdate`, #1799): the version is on the disk by then.
 - ⚠ **An older backup goes only when the disk needs its room, and only for one that is being written** (`makeRoom`), one at a time. Never one
   before it is known that the new one can fit at all: a disk that something else filled costs no backup.
+- ⚠ **None goes for nothing** (#1799): each time only where all that may go gives what is still to be written, for the margin (the room of one
+  more backup of the rows) only where they give that too, and no other in a run after one whose room did not come free (`stuck`). A look
+  ahead is never a need: eleven nights went for 4 MB that nobody was about to write.
+- ⚠ **An update asks for its room before its download** (`pre-update-backup.service.ts#roomForUpdate`, the control socket's `POST /backup/room`):
+  the version unpacked and its backup. No room is recorded as a failed run of its own, `pre-update-room`, one a day, which the page and the mail read.
+- What is said of missing room names how much to free (`upload-disk.ts#toFree`, the same in the web's `backup-room-line.ts`), rounded up.
 - ⚠ **What may go is `backup-retention.ts#mayGiveWay` alone**: the oldest nights, never the newest three whole ones; then what stands from
   before updates and by hand, never the newest of each. Add a name to it and `unit/backup-retention.test.ts` has to say why.
 - ⚠ **Only a night and a backup before an update take from others** (`olderGiveWay`). A press of the button, a restore's safety copy and an
@@ -57,7 +64,9 @@ On a shop's own server the database and the backups stand on one disk, and a dat
   rule is what it was.
 - What is said of it is `backup-status.service.ts#roomTold` (the page, This server, the digest), only on a master. lgrai.app gives no
   number of its disk.
-- `BACKUP_LOCAL_PATH` has no such rule: the second drive is thinned after a copy, not before it.
+- On the second drive (`BACKUP_LOCAL_PATH`) an organisation's own older copies give way before a copy, by `mayGiveWay` too (`roomForCopy`).
+- Open (#1799): the supervisor gives up the oplog's thirty days under 10 GiB (`oplog_retention.rs#floor`), so a small disk that works as it should
+  keeps that alarm. That floor is the only bound of the oplog's growth: lowering it is a decision about the mirror's history, not about words.
 
 ## One mail for one backup (2026-12-27, #1684)
 
