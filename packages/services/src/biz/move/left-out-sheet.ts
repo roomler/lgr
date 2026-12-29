@@ -12,10 +12,10 @@ import type { Here, LeftOutFile } from './fenced-files.js'
 type Listed = LeftOutFile & { here?: Here }
 
 /** How a file is brought over. ⚠ Only a document of Files takes its file back from an upload. */
-export function wayOf(f: Pick<Listed, 'coll' | 'here'>): 'upload' | 'newer' | 'compare' | 'disk' | 'nothing' {
+export function wayOf(f: Pick<Listed, 'coll' | 'here'>): 'upload' | 'compare' | 'disk' | 'nothing' {
   if (f.here === 'this') return 'nothing'
   if (f.coll !== 'docfiles') return 'disk'
-  return f.here === 'older' ? 'newer' : f.here === 'another' ? 'compare' : 'upload'
+  return f.here === 'another' ? 'compare' : 'upload'
 }
 
 const ENGLISH = {

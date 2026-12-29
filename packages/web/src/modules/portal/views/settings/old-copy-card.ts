@@ -57,7 +57,8 @@ const REFUSED = new Set(['name_differs', 'lives_here', 'moving', 'fenced', 'noth
 export function oldCopySent(sent: OldCopy['sent'], t: Translate, format: Parameters<typeof sizeWords>[1]): string[] {
   if (!sent) return []
   const lines = [t(`serverStatus.oldCopy.sent.${sent.state}`, { size: sizeWords(sent.size, format) })]
-  if (sent.leftOut) lines.push(t('serverStatus.oldCopy.sent.leftOut', { n: format(sent.leftOut.files), size: sizeWords(sent.leftOut.bytes, format) }), t('serverStatus.oldCopy.sent.how'))
+  // Only a sent export says that every document went (#1766).
+  if (sent.leftOut) lines.push(t(sent.state === 'sent' ? 'serverStatus.oldCopy.sent.leftOut' : 'serverStatus.oldCopy.sent.leftOutYet', { n: format(sent.leftOut.files), size: sizeWords(sent.leftOut.bytes, format) }), t('serverStatus.oldCopy.sent.how'))
   return lines
 }
 

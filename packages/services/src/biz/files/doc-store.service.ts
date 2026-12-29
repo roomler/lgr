@@ -1,11 +1,12 @@
-import { DocFile, File as FileModel, type IDocFile, type DocType } from 'db/models'
+import { DocFile, FencedExport, File as FileModel, type IDocFile, type DocType } from 'db/models'
 import { mongoose } from 'db/connection'
 import { config } from 'config'
 import { createAuditEntry } from '../audit-log.service.js'
-import { mkdir, readdir, rename, stat } from 'fs/promises'
-import { dirname, extname } from 'path'
+import { constants } from 'fs'
+import { copyFile, link, mkdir, readdir, rename, rm, stat } from 'fs/promises'
+import { dirname, extname, join } from 'path'
 import { safeFileName, containedJoin } from './safe-path.js'
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import ExcelJS from 'exceljs'
 import { logger } from '../../logger/logger.js'
 import { ocrExtract } from '../doc-import/ocr-client.js'
@@ -132,15 +133,83 @@ export function isStaleBooking(d: any): boolean {
   return (Number(d.version) || 1) > (Number(d.committedVersion) || 1)
 }
 
-/** The file of a document that names one and has none on the disk: written where the document says, whole. False when it is there. */
-async function putMissingBack(orgId: string, doc: IDocFile, bytes: Uint8Array): Promise<boolean> {
-  if (doc.archived) return false
-  const abs = resolveStored(doc.currentPath, orgId)
-  if (await exists(abs)) return false
+/**
+ * Writes a file whole at `abs`, where none stands. ⚠ False when one does, and that one is never written over (#1766): two uploads of one
+ * document can come at the same moment, and a rename or a plain write would leave the bytes of one under the row of the other.
+ */
+async function placeNew(abs: string, bytes: Uint8Array): Promise<boolean> {
   await mkdir(dirname(abs), { recursive: true })
-  await Bun.write(`${abs}.part`, bytes)
-  await rename(`${abs}.part`, abs)
-  return true
+  // A name of its own: two uploads never write into one file. Short, as a name in Cyrillic can be near the longest a disk takes.
+  const part = join(dirname(abs), `.${randomUUID()}.part`)
+  const taken = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'EEXIST'
+  try {
+    await Bun.write(part, bytes)
+    try {
+      await link(part, abs)
+    } catch (e) {
+      if (taken(e)) return false
+      // A disk that knows no second name for a file (exFAT, some network shares).
+      await copyFile(part, abs, constants.COPYFILE_EXCL)
+    }
+    return true
+  } catch (e) {
+    if (taken(e)) return false
+    throw e
+  } finally {
+    await rm(part, { force: true })
+  }
+}
+
+/** A name for an earlier version in the `versions` of its day, which no file has. */
+async function versionPath(orgId: string, docDate: string, name: string, at: Date): Promise<string> {
+  const vdir = containedJoin(dateDir(orgId, docDate), 'versions')
+  await mkdir(vdir, { recursive: true })
+  const prior = safeFileName(name)
+  const ext = extname(prior)
+  const base = `${prior.slice(0, prior.length - ext.length)}_${at.toISOString().replace(/[:.]/g, '-')}`
+  for (let n = 1; ; n++) {
+    const path = containedJoin(vdir, `${base}${n > 1 ? `-${n}` : ''}${ext}`)
+    if (!(await exists(path))) return path
+  }
+}
+
+/** What stands where a new file belongs goes among the earlier versions, and the rows that name it follow it: `mine` is about to name the new one. */
+async function setAside(orgId: string, abs: string, folder: string, name: string, mine: IDocFile | null): Promise<void> {
+  const to = await versionPath(orgId, folder, name, new Date())
+  try {
+    await rename(abs, to)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return // another upload has moved it meanwhile
+    throw e
+  }
+  const [from, now] = [toStored(abs), toStored(to)]
+  await FileModel.updateMany({ orgId, storagePath: from }, { $set: { storagePath: now } })
+  await DocFile.updateMany({ orgId, currentPath: from, ...(mine ? { _id: { $ne: mine._id } } : {}) }, { $set: { currentPath: now } })
+}
+
+/**
+ * The file of a document that names one and has none on the disk: written where the document says, whole. True too when another upload
+ * of the same bytes was first; false when other bytes were, which are a later version of it.
+ */
+async function putMissingBack(orgId: string, doc: IDocFile, bytes: Uint8Array): Promise<boolean> {
+  const abs = resolveStored(doc.currentPath, orgId)
+  if (await placeNew(abs, bytes)) return true
+  return doc.currentChecksum === await Bun.file(abs).arrayBuffer().then(sha256, () => null /* moved on by the upload that was first */)
+}
+
+/**
+ * #1766: the document these bytes are a newer version of, as the list of a replaced server's files says: that export had no room for
+ * the file, and lgrai.app holds the document as it was before. By the document's id and the file's hash, as OCR may have given it a type
+ * and a number its name does not say. ⚠ Never by the name alone: different scans are often called the same.
+ */
+async function newerFromItsServer(orgId: string, checksum: string): Promise<IDocFile | null> {
+  if (!(await FencedExport.exists({ orgId, 'summary.leftOut.files': { $gt: 0 } }))) return null
+  const { leftOutByHash } = await import('../move/fenced-export.service.js')
+  for (const f of await leftOutByHash(orgId, checksum)) {
+    const doc = await DocFile.findOne({ orgId, _id: f.id, version: { $lt: f.version }, archived: { $ne: true }, isActive: { $ne: false } })
+    if (doc) return doc
+  }
+  return null
 }
 
 /**
@@ -189,13 +258,15 @@ export async function storeDocument(
   // filename. Keying the idempotency lookup on the filename-derived type alone misses the
   // refined row and stores a DUPLICATE, so match across the family the prefix can produce.
   const family = TYPE_FAMILY[meta.docType] ?? [meta.docType]
-  const existing = await DocFile.findOne({ orgId, docType: { $in: family }, docNumber: meta.docNumber })
+  const named = await DocFile.findOne({ orgId, docType: { $in: family }, docNumber: meta.docNumber })
 
-  const lacking = await lackingItsFile(orgId, checksum, safeName, existing)
-  if (lacking && await putMissingBack(orgId, lacking, new Uint8Array(buf))) {
-    createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(lacking._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: 'its file was missing, and is back in its place' }] })
-    return { docFile: lacking, isNew: false, replacedVersion: null, duplicate: false, restored: true, updated: false, staleBooking: isStaleBooking(lacking) }
+  const lacking = await lackingItsFile(orgId, checksum, safeName, named)
+  if (lacking) {
+    const restored = await putMissingBack(orgId, lacking, new Uint8Array(buf))
+    createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(lacking._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'result', oldValue: null, newValue: restored ? 'its file was missing, and is back in its place' : 'a later version of it came at the same moment, and stays' }] })
+    return { docFile: lacking, isNew: false, replacedVersion: null, duplicate: !restored, restored, updated: false, staleBooking: isStaleBooking(lacking) }
   }
+  const existing = named?.currentChecksum === checksum ? named : await newerFromItsServer(orgId, checksum) ?? named
 
   // Identical re-upload → no-op (still audited so the attempt is visible).
   if (existing && existing.currentChecksum === checksum) {
@@ -208,12 +279,7 @@ export async function storeDocument(
   if (existing) {
     replacedVersion = existing.version
     try {
-      const vdir = containedJoin(dateDir(orgId, existing.docDate), 'versions')
-      await mkdir(vdir, { recursive: true })
-      const prior = safeFileName(existing.originalName)
-      const ext = extname(prior)
-      const stamp = (existing.updatedAt ?? existing.uploadedAt ?? new Date()).toISOString().replace(/[:.]/g, '-')
-      const archived = containedJoin(vdir, `${prior.slice(0, prior.length - ext.length)}_${stamp}${ext}`)
+      const archived = await versionPath(orgId, existing.docDate, existing.originalName, existing.updatedAt ?? existing.uploadedAt ?? new Date())
       const moved = await rename(resolveStored(existing.currentPath, orgId), archived).then(() => true, () => false) // tolerate a missing prior file
       // The previous upload's File row follows its bytes into versions/. Left alone it would name
       // the canonical path, which the new bytes are about to take (#180).
@@ -223,7 +289,8 @@ export async function storeDocument(
     } catch (e) { logger.warn({ orgId, err: (e as Error).message }, 'version-archive failed') }
   }
 
-  await Bun.write(canonicalPath, buf)
+  // ⚠ Never over a file that stands there: another upload's of this moment, or another document's of the same name.
+  while (!(await placeNew(canonicalPath, new Uint8Array(buf)))) await setAside(orgId, canonicalPath, folder, safeName, existing)
 
   // FR-20.24 (P0b-8): rows store the path relative to the upload root.
   const storedPath = toStored(canonicalPath)
