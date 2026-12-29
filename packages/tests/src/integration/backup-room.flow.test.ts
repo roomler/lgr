@@ -341,7 +341,7 @@ describe('what does not make room', () => {
 
 describe('what the person hears', () => {
   const digest = async (id: string, locale: string) => renderDigestHtml({ ...(await buildDailyDigest(id, day(1), { locale })), locale } as any)
-  const line = (html: string, label: string) => html.split('\n').find(l => l.includes(`>${label}: `))?.replace(/<[^>]*>/g, '') ?? ''
+  const line = (html: string, label: string) => html.split('\n').find(l => l.includes(`>${label}: `)) ?? ''
 
   it('while there is room: for how many nights, how many are set and why; on the page, the server\'s page and in the morning\'s mail', async () => {
     asMaster()
