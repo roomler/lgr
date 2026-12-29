@@ -1,4 +1,5 @@
 import type { InjectionKey, Ref } from 'vue'
+import { AMOUNT_IN_WORDS_LABELS } from 'config/amount-in-words'
 
 /**
  * #1808: a stored record's unsaved edit, kept under Pending Changes and opened again after the record may have changed.
@@ -74,12 +75,18 @@ function linesOf(data: Row): Row[] {
   return [...(Array.isArray(data.lines) ? (data.lines as Row[]) : []), ...groups].filter(l => l.productId || l.accountId)
 }
 
+/** A document's note without the amount in words, which follows its figures and is nobody's own change. */
+const ownWords = (value: unknown) => (typeof value === 'string'
+  ? value.split('\n').filter(line => !AMOUNT_IN_WORDS_LABELS.test(line.trim())).join('\n').trim()
+  : value)
+
 /** Where what the person kept and what is stored now differ, both as the form holds them. */
 export function recordDifferences(mine: Row, now: Row): RecordDifference[] {
   const out: RecordDifference[] = []
   for (const key of Object.keys(mine)) {
     if (key.startsWith('_') || key === 'lines' || key === 'supplierGroups') continue
-    if (JSON.stringify(mine[key] ?? '') !== JSON.stringify(now[key] ?? '')) out.push({ field: key, mine: mine[key], now: now[key] })
+    const [own, stored] = key === 'notes' ? [ownWords(mine[key]), ownWords(now[key])] : [mine[key], now[key]]
+    if (JSON.stringify(own ?? '') !== JSON.stringify(stored ?? '')) out.push({ field: key, mine: own, now: stored })
   }
   const left = linesOf(now)
   const idOf = (l: Row) => String(l.productId || l.accountId)

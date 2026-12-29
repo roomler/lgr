@@ -82,7 +82,7 @@
               <TreeColumnsButton :codes="codeColumns" />
               <v-menu v-if="isEdit && group._id">
                 <template #activator="{ props: mp }">
-                  <v-btn v-bind="mp" size="small" variant="outlined" prepend-icon="mdi-download">{{ $t('common.export') }}</v-btn>
+                  <v-btn v-bind="mp" size="small" variant="outlined" prepend-icon="mdi-download" :disabled="readonly && unsaved && !movedGroups.length">{{ $t('common.export') }}</v-btn>
                 </template>
                 <v-list density="compact">
                   <v-list-subheader>{{ $t('invoicing.exportSupplierSheet') }}</v-list-subheader>
