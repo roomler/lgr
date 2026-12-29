@@ -27,7 +27,7 @@
  *     deletes the last good copy (FR-13.8/13.59).
  */
 
-import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, statfs } from 'node:fs/promises'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -41,6 +41,8 @@ import {
   type CloudTokens,
 } from '../cloud-storage.service.js'
 import { sealBundle } from './backup-crypto.js'
+import { mayGiveWay } from './backup-retention.js'
+import { sizeSaid, toFree } from './upload-disk.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
 
 /** What a run records about one destination. Persisted on `BackupRun.destinations`. */
@@ -646,11 +648,51 @@ async function pruneLocalGenerations(dir: string, keep: number): Promise<number>
  * share one disk, can stand a second disk in.
  */
 export const localDisk = {
+  /** What is free there, or no limit where it does not say. */
+  async free(path: string): Promise<number> {
+    return statfs(path).then(d => d.bavail * d.bsize, () => Infinity)
+  },
   async sameAsData(path: string): Promise<boolean> {
     const dev = (p: string) => stat(p).then(s => s.dev, () => null)
     const [location, data] = await Promise.all([dev(path), dev(config.upload.dir)])
     return location !== null && data !== null && location === data
   },
+}
+
+/**
+ * #1799: room on the backup drive for a copy of `needBytes`. A full drive took no copy ever again. The organisation's own older copies
+ * there give way by the rule of the server's own disk (`mayGiveWay`): the oldest first, never the newest three nights, none where all of
+ * them cannot give it, and no other once one was removed and its room did not come. Throws, in words, where there is none.
+ */
+const HALF_COPY_MS = 10 * 60_000
+async function roomForCopy(dir: string, opts: PushOptions, needBytes: number): Promise<void> {
+  const names = await readdir(dir)
+  // What a server that ended in a copy left behind. Not one that is still being written, by another run of the organisation.
+  for (const n of names.filter(n => n.startsWith('lgr-') && n.endsWith('.ndjson.zst.partial'))) {
+    if (Date.now() - (await stat(join(dir, n))).mtimeMs > HALF_COPY_MS) await rm(join(dir, n), { force: true })
+  }
+  let freeBytes = await localDisk.free(dir)
+  const ways: Array<{ names: string[]; bytes: number }> = []
+  for (const way of freeBytes < needBytes ? mayGiveWay(names, opts.manifest.kind) : []) {
+    if (way.includes(opts.filename)) continue
+    let bytes = 0
+    for (const n of way) bytes += (await stat(join(dir, n))).size
+    ways.push({ names: way, bytes })
+  }
+  if (freeBytes + ways.reduce((n, w) => n + w.bytes, 0) >= needBytes) {
+    for (const way of ways) {
+      if (freeBytes >= needBytes) break
+      // The files before their rows, as on the server's own disk (`takeAway`).
+      for (const n of [...way.names].sort((a, b) => Number(b.includes('.files.')) - Number(a.includes('.files.')))) await rm(join(dir, n))
+      logger.warn({ orgId: opts.orgId, dir, removed: way.names, freeBytes, needBytes }, 'Backup: an older copy gave way, the backup drive had no room for the next')
+      const before = freeBytes
+      freeBytes = await localDisk.free(dir)
+      if (freeBytes < before + way.bytes / 2) break
+    }
+  }
+  if (freeBytes < needBytes) {
+    throw new Error(`the backup drive has no room for this copy: it needs ${sizeSaid(needBytes)}, and ${sizeSaid(freeBytes)} are free there: at least ${sizeSaid(toFree({ needBytes, freeBytes, floorBytes: 0 }))} have to be freed, or a larger drive put in`)
+  }
 }
 
 /**
@@ -663,7 +705,8 @@ export const localDisk = {
  *   an out-of-memory with a schedule.
  * - **Read back and checked every night.** A local read is cheap, and a USB drive that takes
  *   writes and hands back something else is exactly the backup nobody has.
- * - **Pruned by generations, after the new copy proved itself** (FR-13.8).
+ * - **Pruned by generations, after the new copy proved itself** (FR-13.8). Where the drive has no room for
+ *   the new copy, older ones give way before it ({@link roomForCopy}, #1799).
  *
  * ⚠ A location that is not there is a `failed` destination, never a directory created on the
  * master's own disk: a copy beside the original under another name is no copy at all. Never throws.
@@ -695,18 +738,24 @@ export async function pushBundleToLocalPath(opts: PushOptions): Promise<BackupDe
   try {
     await mkdir(dir, { recursive: true })
     const artifacts = [{ absolutePath: opts.absolutePath, filename: opts.filename }, ...(opts.files ? [opts.files] : [])]
+    let needBytes = 0
+    for (const a of artifacts) needBytes += (await stat(a.absolutePath)).size
+    await roomForCopy(dir, opts, needBytes)
     let bytes = 0
     for (const a of artifacts) {
       const target = join(dir, a.filename)
       const partial = `${target}.partial`
-      const written = await streamCopy(a.absolutePath, partial)
-      // Read back what landed before it is called a copy.
-      if ((await streamHash(partial)) !== written.sha256) {
-        await rm(partial, { force: true })
-        return { name: 'local_path', status: 'failed', at, filename: a.filename, reason: `what was written to ${dir} did not read back the same` }
+      try {
+        const written = await streamCopy(a.absolutePath, partial)
+        // Read back what landed before it is called a copy.
+        if ((await streamHash(partial)) !== written.sha256) {
+          return { name: 'local_path', status: 'failed', at, filename: a.filename, reason: `what was written to ${dir} did not read back the same` }
+        }
+        await rename(partial, target)
+        bytes += written.bytes
+      } finally {
+        await rm(partial, { force: true }).catch(() => { /* why it failed is the news */ }) // a copy that failed: half of it is room the next one needs
       }
-      await rename(partial, target)
-      bytes += written.bytes
     }
     const prunedCount = await pruneLocalGenerations(dir, config.backup.localKeep || config.backup.keepPerOrg)
     return { name: 'local_path', status: 'reached', at, filename: opts.filename, bytes, sha256: opts.sha256, verified: true, prunedCount }

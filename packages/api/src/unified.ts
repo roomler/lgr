@@ -246,7 +246,7 @@ if (config.front.controlSocket && config.front.secret) {
    * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
    */
   const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
-  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain' | 'moves'> = {
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'updateRoom' | 'drain' | 'moves'> = {
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {
       status: async () => (await import('services/biz/replication/control')).replicationStatus(),
@@ -272,6 +272,13 @@ if (config.front.controlSocket && config.front.secret) {
       const result = await backupBeforeUpdate()
       logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
       return { ...result }
+    },
+    // #1799: and before it downloads the version, whether there is room for both.
+    updateRoom: async version => {
+      const { roomForUpdate } = await import('services/biz/backup/pre-update-backup.service')
+      const room = await roomForUpdate(version)
+      if (!room.ok) logger.warn({ reason: room.reason }, 'No room for an update')
+      return { ...room }
     },
     // #1283 (FR-20 B52): a handover's drain pauses the schedulers. A master's alone: global has no supervisor to ask.
     ...(nodeRole() === 'master' ? {

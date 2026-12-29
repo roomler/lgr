@@ -25,7 +25,7 @@ import { basename, join } from 'node:path'
 import { pruneUploads } from './backup-uploads.js'
 import { buildBundle, bundleDir, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { pruneBundles } from './backup-retention.js'
-import { NoRoomError, roomForBackup, roomOfNights, whyItFailed, type BackupRoom } from './backup-room.js'
+import { isNoRoom, NoRoomError, roomForBackup, roomOfNights, whyItFailed, type BackupRoom } from './backup-room.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
 import { driveEnabled, pushToDestinations, type BackupDestinationResult } from './backup-destinations.service.js'
 
@@ -325,6 +325,7 @@ export async function runBackupForOrg(
       kind,
       files: variant !== 'full' ? undefined : nodeRole() === 'master' ? 'org' : 'docs',
       olderGiveWay: opts.olderGiveWay ?? claimKey === SCHEDULED_CLAIM,
+      beforeUpdate: opts.reason === 'pre-update',
       making: { day: date, suffix: opts.filenameSuffix ?? '' },
     })
     const beforeWriting = room?.beforeWriting
@@ -493,6 +494,7 @@ export async function runBackupForOrg(
       variant, filesFilename: files?.filename, filesBytes: files?.bytes, filesCount: files?.count,
     }
   } catch (thrown: any) {
+    await takeBack(orgId, made, isNoRoom(thrown))
     const e = await whyItFailed(thrown, room)
     logger.error({ orgId, kind, date, err: e?.message, ...(e instanceof NoRoomError ? e.room : {}) }, 'Backup run failed')
     // ⚠ `completedAt` stays NULL on failure, deliberately.
@@ -507,7 +509,6 @@ export async function runBackupForOrg(
     // Leaving it null lets the next tick retry, bounded by `attempts` so a deterministic
     // failure cannot spin. The reason stays on the row for the digest to report.
     const noRoom = e instanceof NoRoomError
-    await takeBack(orgId, made, noRoom)
     const roomNow = noRoom ? await roomOfNights(orgId, kind) : undefined
     await BackupRun.updateOne({ _id: claimId }, {
       $set: {
