@@ -49,6 +49,13 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
   at one file. Write a path into a row by its old path **and its checksum**, never by the path alone (another paper can have it by now) and never by
   `save()` of a document read before. Take a name away with `takeName`, never `unlink`: what lies there can be another's only name since you looked.
 
+- ⚠ **A removal takes the document's own file, by its checksum, never what lies at its path** (`files/doc-trash.ts#removeDocument`, #1812): giving back what was
+  booked takes long, and another paper can have the name by then. The name in the trash, the document's row, its upload's row, then the name it had.
+- ⚠ **Never take a name that a row still has** (`settle-file.ts#leaveName`): two documents can be of equal bytes. `takeName` alone only for a name made just now.
+- ⚠ **The sweep of `.<id>.part` names deletes** (`files/private-names.ts`): only `isOwnName`, a day old by its change time (a second name has its paper's dates),
+  and only where a row opens the same bytes under a real name, read then and there. Each rule there has a test in `private-names.flow` that
+  fails without it; loosen none. A new thing that changes rows and files together goes into `isAtRest`.
+
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
 
 ## Document Import (2026-08-21)

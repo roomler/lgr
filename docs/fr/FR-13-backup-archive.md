@@ -751,6 +751,9 @@ name another file has, or whose file here is not the one its row names, **MUST**
 backup has; the files it writes over **MUST** be kept with its safety backup before the first is replaced, and **MUST** come back with the
 rows when it fails, and when the safety backup is restored with its files.
 
+*What a stopped server left (2026-12-29, #1812).* A name of the server's own among an organisation's files (`.<id>.part`) **MUST NOT** be packed, moved or
+counted by a backup or a move. A backup made before that holds one is restored as before.
+
 *Nobody works meanwhile (2026-12-29, #1744).* Before a restore starts the page **MUST** say that nobody may work in the organisation until
 it has ended, and why.
 

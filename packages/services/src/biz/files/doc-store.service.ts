@@ -2,12 +2,12 @@ import { DocFile, FencedExport, File as FileModel, type IDocFile, type DocType }
 import { mongoose } from 'db/connection'
 import { config } from 'config'
 import { createAuditEntry } from '../audit-log.service.js'
-import { mkdir, readdir, rename, stat } from 'fs/promises'
+import { mkdir, readdir, stat } from 'fs/promises'
 import { extname } from 'path'
 import { safeFileName, containedJoin } from './safe-path.js'
 import { createHash } from 'crypto'
-import { fileAt, freeName, namesFrom, placeNew } from './place-file.js'
-import { giveName, hold, holdNew, isAnothers, isHeld, letGo, setAside, settle, sha256, sha256At, takeName, type Held } from './settle-file.js'
+import { fileAt, namesFrom, placeNew } from './place-file.js'
+import { giveName, hold, holdNew, isAnothers, isHeld, leaveName, letGo, setAside, settle, sha256, sha256At, takeName, type Held } from './settle-file.js'
 import ExcelJS from 'exceljs'
 import { logger } from '../../logger/logger.js'
 import { ocrExtract } from '../doc-import/ocr-client.js'
@@ -31,8 +31,8 @@ import { mirroredBlobFile, mirrorFileMissing, readsByContent } from '../replicat
  */
 
 const UP = () => config.upload.dir
-const orgRoot = (orgId: string) => containedJoin(UP(), String(orgId), 'docs')
-const dateDir = (orgId: string, date: string) => containedJoin(orgRoot(orgId), String(date))
+export const docsRoot = (orgId: string) => containedJoin(UP(), String(orgId), 'docs')
+const dateDir = (orgId: string, date: string) => containedJoin(docsRoot(orgId), String(date))
 const nowIso = () => new Date().toISOString().replace(/[:.]/g, '-')
 
 /** Prefix → docType. */
@@ -134,7 +134,7 @@ export function isStaleBooking(d: any): boolean {
 }
 
 /** What the names of a document's earlier versions begin with: its own, cut where a disk that takes 255 bytes for a name has no room for the time behind it. */
-function versionBase(name: string): string {
+export function versionBase(name: string): string {
   const ext = extname(name)
   const letters = [...name.slice(0, name.length - ext.length)]
   while (Buffer.byteLength(`${letters.join('')}_2026-12-29T10-00-00-000Z${ext}`) > 255) letters.pop()
@@ -257,6 +257,13 @@ export async function storeDocument(
     const storedPath = toStored(canonicalPath)
     const fileMeta = await FileModel.create({ orgId, uploadedBy: userId, originalName: safeName, storagePath: storedPath, storageProvider: 'local', mimeType: file.type, size: file.size, sha256: checksum, module: 'files' })
 
+    /** These bytes are stored as if they came a moment later: the document is another upload's by now, or was removed (#1812). */
+    const startOver = async (): Promise<StoreResult> => {
+      // Where they lie now: another upload can have set them aside.
+      const ours = await FileModel.findOneAndDelete({ orgId, _id: fileMeta._id })
+      await takeName(orgId, resolveStored(ours?.storagePath ?? storedPath, orgId), placed)
+      return storeDocument(orgId, userId, file, opts, true)
+    }
     let docFile: IDocFile
     if (existing) {
       existing.docDate = folder
@@ -284,7 +291,10 @@ export async function storeDocument(
       existing.compareSummary = undefined
       // committedIds / markers / committedChecksum are deliberately KEPT: they record what this
       // document has already booked, which is exactly what a reconcile needs to diff against.
-      docFile = await existing.save()
+      try { docFile = await existing.save() } catch (e) {
+        if ((e as Error)?.name !== 'DocumentNotFoundError' || again) throw e
+        return await startOver()
+      }
       createAuditEntry({ orgId, userId, action: 'overwrite', module: 'files', entityType: 'DocFile', entityId: String(docFile._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'version', oldValue: replacedVersion, newValue: docFile.version }, { field: 'checksum', oldValue: null, newValue: checksum.slice(0, 12) }] })
     } else {
       try {
@@ -292,10 +302,7 @@ export async function storeDocument(
       } catch (e) {
         // Another upload of this document was first, at this moment: these bytes are its next version, as they are a moment later.
         if ((e as { code?: number })?.code !== 11000 || again) throw e
-        // Where they lie now: that upload can have set them aside.
-        const ours = await FileModel.findOneAndDelete({ orgId, _id: fileMeta._id })
-        await takeName(orgId, resolveStored(ours?.storagePath ?? storedPath, orgId), placed)
-        return storeDocument(orgId, userId, file, opts, true)
+        return await startOver()
       }
       createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(docFile._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'docType', oldValue: null, newValue: meta.docType }, { field: 'docNumber', oldValue: null, newValue: meta.docNumber }] })
     }
@@ -378,26 +385,6 @@ export async function listDatesSummary(orgId: string, filters: { docType?: strin
     { $sort: { _id: -1 } },
   ])
   return { dates: rows.map((r: any) => ({ docDate: r._id, total: r.total, uploaded: r.uploaded, analyzed: r.analyzed, committed: r.committed })) }
-}
-
-/**
- * Move a removed document's bytes out of the live tree into `docs/_deleted/<docDate>/`, stamped so
- * repeated deletions of the same number never collide. Nothing is unlinked — a deletion that turns
- * out to be wrong is recoverable from there. Returns the new path, or null if the file was missing.
- */
-export async function trashDocumentFile(orgId: string, doc: { docDate: string; originalName: string; currentPath: string }): Promise<string | null> {
-  const dir = containedJoin(orgRoot(orgId), '_deleted', String(doc.docDate))
-  await mkdir(dir, { recursive: true })
-  const name = safeFileName(doc.originalName)
-  const ext = extname(name)
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dest = await freeName(containedJoin(dir, `${versionBase(name)}_${stamp}${ext}`))
-  try {
-    await rename(resolveStored(doc.currentPath, orgId), dest)
-    return dest
-  } catch {
-    return null // already gone, or on another device — the DocFile row still goes
-  }
 }
 
 /** List archived versions on disk for a document (newest first). */
@@ -556,7 +543,7 @@ async function moveToDateFolder(orgId: string, docFileId: string, docDate: strin
       }
       await settle(orgId, rows, held)
       if (to === from) return
-      const err = await takeName(orgId, from, held.id).then(() => null, (e: Error) => e.message)
+      const err = await leaveName(orgId, from, held).then(() => null, (e: Error) => e.message)
       if (err) logger.warn({ ...said, from: doc.currentPath, err }, 'the document is in its date folder; the name it had before could not be removed')
       await settle(orgId, rows, held)
       return

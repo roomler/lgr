@@ -49,6 +49,8 @@ export async function nameToo(from: string, id: string, to: string): Promise<str
 
 /** A name nobody else has, in this folder. Short, as a name in Cyrillic can be near the longest a disk takes. */
 export const ownName = (dir: string) => join(dir, `.${randomUUID()}.part`)
+/** Whether a name is one of those: no file of a person has it (`safeFileName`), and no row ever names it. */
+export const isOwnName = (name: string) => /^\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.part$/.test(name)
 
 /** Writes a file whole at `abs`, where none stands: which file it is (`fileAt`), or null when one stands there. */
 export async function placeNew(abs: string, bytes: Uint8Array): Promise<string | null> {
@@ -72,12 +74,6 @@ export function* namesFrom(abs: string): Generator<string> {
     while (letters.length > 1 && Buffer.byteLength(`${letters.join('')}-${n}${ext}`) > 255) letters.pop()
     yield join(dirname(abs), `${letters.join('')}-${n}${ext}`)
   }
-}
-
-/** The first of a file's names (`namesFrom`) that nothing has. */
-export async function freeName(abs: string): Promise<string> {
-  for (const path of namesFrom(abs)) if (!(await stat(path).then(() => true, () => false))) return path
-  return abs
 }
 
 /** Writes an attachment under the time and its name (`stampedUploadPath`): of two of one moment the second gets the next millisecond. */

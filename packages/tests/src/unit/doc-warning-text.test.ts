@@ -10,6 +10,7 @@ import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
 import { OWN_UNSURE, PAPER_UNSURE, SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
 import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
 import { DocClaimLostError, DocFileBusyError } from 'services/biz/files/doc-claim'
+import { newerStays } from 'services/biz/files/doc-delete.service'
 import { TransactionContendedError } from 'services/biz/transaction'
 import { HIDDEN } from 'services/biz/files/doc-audit-view'
 import { unmatchedPartnerWarning } from 'services/biz/doc-import/supplier-name'
@@ -153,6 +154,7 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(warningKey(new DocFileBusyError('3000702001', '25.12. 00:03').message)).toEqual({ key: 'documentBusy', params: { number: '3000702001', until: '25.12. 00:03' } })
     expect(warningKey(new DocClaimLostError('3000702001').message)).toEqual({ key: 'documentLate', params: { number: '3000702001' } })
     expect(warningKey('DocFile not found')?.key).toBe('documentGone')
+    expect(warningKey(newerStays('3000702001'))).toEqual({ key: 'documentNewer', params: { number: '3000702001' } })
   })
 
   it('#1602: the same goods changed by others all the while, alone and under the number of a removed document', () => {

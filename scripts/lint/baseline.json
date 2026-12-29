@@ -489,8 +489,7 @@
     "lgr/no-as-any": 12
   },
   "packages/services/src/biz/files/doc-delete.service.ts": {
-    "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 9
+    "lgr/no-as-any": 7
   },
   "packages/services/src/biz/files/doc-pipeline.service.ts": {
     "lgr/no-as-any": 18

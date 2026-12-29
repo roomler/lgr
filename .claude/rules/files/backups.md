@@ -41,6 +41,9 @@ What was built, release by release: [`docs/history/files.md`](../../../docs/hist
 - ⚠ A shop's own server needs twice the room for its backups that it took: it packs its files every night. Where there is less, fewer nights stay (below).
 - The files bundle is downloaded by who is Administrator and may restore, both: on a master it holds the whole upload tree.
 
+- ⚠ **No backup and no move carries a name of our own** (`backup-files.service.ts#walk`, `isOwnName`, #1812): a stopped server left it. One in an older
+  backup comes back as it did.
+
 ## A merge only adds files, and a Replace keeps those it writes over (2026-12-29, #1804)
 
 - ⚠ **A merge never writes over a file that stands** (`merge-places.ts`, `onlyMissing`). Where a file goes is asked of the rows of its checksum, once
