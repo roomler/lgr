@@ -707,6 +707,12 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     expect(stopped).toBe(0)
     h.guard.markSaved()
     expect(h.store.count).toBe(0)
+    // Nobody can be asked what goes: the panel holds one more, and nothing goes.
+    h.store.entries = stored(MAX_ENTRIES)
+    h.form.name = 'One over'
+    close()
+    expect([h.store.count, h.store.entries[0].formData.name, h.store.entries.at(-1)!.id, stopped]).toEqual([MAX_ENTRIES + 1, 'One over', 'k1', 0])
+    h.guard.markSaved()
     // Nowhere to keep it: the browser's own question.
     h.form.name = 'Too much'
     const real = localStorage.setItem

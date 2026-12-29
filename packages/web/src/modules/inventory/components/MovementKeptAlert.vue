@@ -63,9 +63,11 @@ function show(d: Difference, value: string | number | null): string {
 .kept-differences {
   background: transparent;
 }
-/* A phone's width: three columns, and a word longer than its own breaks. */
+/* A phone's width: three columns, and a value longer than its own breaks. */
 .kept-differences :is(th, td) {
   padding: 4px 6px !important;
+}
+.kept-differences td {
   overflow-wrap: anywhere;
 }
 </style>

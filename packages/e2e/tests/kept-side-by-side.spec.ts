@@ -133,4 +133,13 @@ test('a booked movement\'s kept edit does not write over a colleague\'s: both ar
   await save.click()
   expect((await saved).status()).toBe(200)
   expect(await stored()).toBe(7)
+
+  // Cancel shows what is stored: it left the typed figure on the page, read-only.
+  await page.goto(`/inventory/movements/${id}`)
+  await page.getByRole('button', { name: /^edit$/i }).first().click()
+  await pieces.fill('5')
+  await pieces.press('Tab')
+  await page.getByRole('button', { name: /^cancel$/i }).first().click()
+  await expect(pieces).toHaveValue('7')
+  await expect(pieces).toBeDisabled()
 })
