@@ -14,6 +14,7 @@ paths:
   - "packages/services/src/biz/*fiscal*"
   - "packages/services/src/biz/*cash*"
   - "packages/services/src/biz/sequence.service.ts"
+  - "packages/services/src/biz/supto-export.service.ts"
   - "packages/api/src/websocket/**"
   - "packages/api/src/controllers/fiscal*"
   - "packages/config/src/pos-*"
@@ -49,6 +50,14 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   seeds it above every number issued; until it has run, a device with old counters REFUSES to allocate
   rather than restart at 1. For one release the old per-operator counters and the new one `$max` each
   other on every allocation, so a binary rollback (and the re-upgrade after it) never repeats a number.
+
+## The SUPTO tables of deliveries and stock, 18.6 to 18.8 (#1775)
+
+- ⚠ **A draft movement stands in none of the three**, and 18.8 counts only a booked one (`BOOKED_MOVEMENT_STATUSES`: „confirmed"
+  is the older word for „completed") that is not `recordOnly`. A new query of movements in `supto-export.service.ts` names the status.
+- ⚠ **A cancelled one still stands in 18.6 and 18.7**, and so does a receipt that was booked and undone: the ordinance says nothing of
+  either, and it is the owner's to rule. Never change it in passing. `docs/supto/FUNCTIONAL-DESCRIPTION.md`, section 8, says what each table
+  holds, in Bulgarian: it changes with the query.
 
 ## The turn's refusal (B56, #1287, row 67)
 

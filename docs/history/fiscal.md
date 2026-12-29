@@ -1964,3 +1964,16 @@ All of an org with the setting off, in a warehouse where LGR has printed. An org
 - **The sale whose mark was taken back after its device was replaced** still keeps that device's УНП. Its page says so now: which device, where it is, that an administrator can put it back in
   use, or, if it is gone and there is no paper, that a storno prints nothing and the sale is made again. Whether such a sale may take the new device's УНП is not decided.
 - Tests: `integration/by-hand-device-left.flow.test.ts`, `e2e/printed-by-hand.spec.ts`.
+
+## A draft is no delivery in the SUPTO tables (2026-12-29, #1775)
+
+Tables 18.6 (deliveries), 18.7 (their lines) and 18.8 (movements of stock) read every movement of the period, whatever its status. A receipt somebody was
+still writing stood there as goods delivered, and 18.8's turnover did not agree with the stock beside it. Found by reading: on that day every
+movement of both live shops was completed.
+
+- **Now** a draft is in none of the three, and 18.8 counts only what was booked: no draft, no cancelled one, and no record-only one, as before (FR-21.4).
+- **What Annex 29 says** (Н-18, the text in force since 1 January 2026): the columns of each table, and nothing of a delivery that was not finished or was undone. Point 12, which
+  keeps a cancelled sale, speaks of sales alone. So a cancelled receipt still stands in 18.6, with its status, and in 18.7, until the owner rules.
+- **For an org whose movements are all completed nothing changed**: compared with the program before, over two shops of 3,700 movements each, every part of the three workbooks was equal.
+- **Not done:** 18.8 shows the stock as it is when the table is made. Annex 29 asks for the quantity and value at the start and at the end of the period.
+- Tests: `integration/supto-booked-movements.flow.test.ts`.

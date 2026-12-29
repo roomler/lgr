@@ -572,6 +572,7 @@ first, and letting go gives every part back as it was. A real shortage keeps its
   one, in the organisation's as well, and asks to load the page again.
 - **Left:** a draft answered "the same" is still deleted and not cancelled. The export for the tax authority (SUPTO, 18.6 to 18.8) reads movements whatever
   their status, so a cancelled duplicate would stand in it as goods delivered; a deleted one leaves nothing there. That export has to be settled first.
+  Since #1775 a draft stands in none of the three and 18.8 counts booked movements only; a cancelled receipt still stands in 18.6 and 18.7, the owner's to rule.
 
 Proven by `import-entered-by-hand.flow`, `import-by-hand-routes.flow` and `unit/hand-deliveries.test.ts`.
 
