@@ -11,10 +11,13 @@ import { useRoute } from 'vue-router'
  * it were opened afresh: every edit view gets that, with no code of its own. The form's guard asks about A's unsaved
  * edits first, or keeps them under Pending Changes, as a leave to another page does (`usePendingChanges`).
  *
- * The key changes for that move ONLY. The view stays mounted
+ * And when a restore from the panel arrives (`?restore=`, #1793): a form reads it once, on mount, so on the form that was
+ * already open (the new note, opened again) the entry did nothing.
+ *
+ * The key changes for those two ONLY. The view stays mounted
  *  - from a new record (`new`, or no `:id`) onto an id: a create's save moving onto its own edit route (FR-22.16), which
  *    `useDocumentRouteKey#adopt`, `MovementFormView#showSaved` and a document's issue after its create rely on;
- *  - on a change of tab (`products/:id/:tab`) or of query (`?restore=`, `?line=`): the same record;
+ *  - on a change of tab (`products/:id/:tab`) or of any other query (`?line=`), and as the form drops its `?restore=`;
  *  - onto another route record: Vue mounts the other view itself when it is another component.
  * A move from a stored record onto a new one is the view's own (`useDocumentRouteKey`), or `openPage`'s (`viewKey`).
  */
@@ -29,10 +32,16 @@ export function movesToAnotherRecord(was: unknown, id: unknown): boolean {
   return isStoredId(was) && isStoredId(id) && id !== was
 }
 
-/** What the key reads of a route: the records it matched, and its params. */
+/** What the key reads of a route: the records it matched, its params and its query. */
 export interface RouteLike {
   matched: ReadonlyArray<{ aliasOf?: unknown }>
   params: Readonly<Record<string, unknown>>
+  query: Readonly<Record<string, unknown>>
+}
+
+/** Whether a route's `?restore=` moving from `was` to `restore` asks for an entry of the Pending Changes panel. */
+export function restoreArrives(was: unknown, restore: unknown): boolean {
+  return !!restore && restore !== was
 }
 
 /** The record a view is shown for, and the key it is shown under. */
@@ -41,6 +50,8 @@ export interface RecordView {
   record: unknown
   /** The route's `:id`, if it has one. */
   id: unknown
+  /** Its `?restore=`, if it has one. */
+  restore: unknown
   /** What the `<router-view>` is keyed by. */
   key: number
 }
@@ -50,10 +61,11 @@ export function nextRecordView(was: RecordView | undefined, to: RouteLike): Reco
   const leaf = to.matched[to.matched.length - 1]
   const record = leaf?.aliasOf ?? leaf
   const id = to.params.id
-  if (!was) return { record, id, key: 0 }
-  if (record === was.record && id === was.id) return was
-  const moved = record === was.record && movesToAnotherRecord(was.id, id)
-  return { record, id, key: moved ? was.key + 1 : was.key }
+  const restore = to.query.restore
+  if (!was) return { record, id, restore, key: 0 }
+  if (record === was.record && id === was.id && restore === was.restore) return was
+  const moved = (record === was.record && movesToAnotherRecord(was.id, id)) || restoreArrives(was.restore, restore)
+  return { record, id, restore, key: moved ? was.key + 1 : was.key }
 }
 
 /** The key of a shell's `<router-view>` for the route it shows (`ModuleLayout`, the portal's `DefaultLayout`). */

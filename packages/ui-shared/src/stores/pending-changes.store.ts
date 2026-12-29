@@ -53,10 +53,16 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
     )
   }
 
-  function capture(entry: Omit<PendingChangeEntry, 'id' | 'capturedAt' | 'orgId' | 'userId'>) {
+  /**
+   * Keep a form's edits. `from`: the entry the form was restored from, which this one replaces. `beside`: the entry the
+   * person is about to open, which stays whatever its kind (#1793).
+   */
+  function capture(entry: Omit<PendingChangeEntry, 'id' | 'capturedAt' | 'orgId' | 'userId'>, { from, beside }: { from?: string | null; beside?: string } = {}) {
     // Dedup: for edit mode, replace existing entry for same entity
     // For create mode, replace existing entry for same entityType + appId
-    const idx = entries.value.findIndex(e => {
+    const own = from && from !== beside ? entries.value.findIndex(e => e.id === from) : -1
+    const idx = own >= 0 ? own : entries.value.findIndex(e => {
+      if (e.id === beside) return false
       if (entry.mode === 'edit' && e.mode === 'edit' && entry.entityId) {
         return e.entityType === entry.entityType && e.entityId === entry.entityId
       }

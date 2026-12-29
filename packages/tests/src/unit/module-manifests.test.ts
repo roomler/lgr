@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'fs'
 import { join, relative } from 'path'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { visibleMenu, type ModuleManifest, type ModuleMenuItem } from '../../../ui-shell/src/module'
-import { inModule, pendingRestoreUrl } from 'ui-shared/nav/open-page'
+import { inModule, keptRoute, openKept, pendingRestoreUrl } from 'ui-shared/nav/open-page'
 import { APP_NAV_META, canOpenPage, isTillOnly, matchPage, pageAt, PAGE_REGISTRY, readsDocuments, type PageViewer } from 'ui-shared/nav/page-registry'
 import { ROLES, type Role } from 'config/constants'
 import { ALL, PAGE_ACCESS, templateGrant, type CapabilityId, type Grant } from 'config/access'
@@ -660,7 +660,7 @@ describe('the till\'s old addresses', () => {
     expect(await landing('/invoicing/cash-sales/6a1b/edit')).toBe('/invoicing/cash-sales/6a1b/edit')
   })
 
-  // FR-24.7. `routeName` survived, and `ModuleLayout#handleRestore` asks this router for it, whatever
+  // FR-24.7. `routeName` survived, and `openKept` asks this router for it, whatever
   // `appId` the entry carries.
   it('a pending change from before the move reopens by name', () => {
     expect(oneRouter().hasRoute('pos.devices.detail')).toBe(true)
@@ -976,5 +976,39 @@ describe('the Orders & Deliveries app (FR-35, #1437)', () => {
       expect(shown).toEqual(open)
     }
     expect(menuPaths(visibleMenu(orders.menu!, set('pos.read')))).toEqual([])
+  })
+})
+
+describe('a kept entry reopens at the address it was left at (#1793)', () => {
+  // The panel went to the page by its name and dropped what the address said: a credit note came back as an invoice.
+  const entry = (over: object) => ({ id: 'e1', appId: 'invoicing', mode: 'create' as const, routeName: 'invoicing.sales.new', routeParams: {}, ...over })
+  const reopens = async (e: ReturnType<typeof entry>) => {
+    const router = oneRouter()
+    let landed = ''
+    router.beforeEach((to) => { landed = to.fullPath; return false })
+    openKept(e, router)
+    await new Promise(r => setTimeout(r, 0))
+    return landed
+  }
+
+  it('a new document keeps its type, its invoice, its source and its article', async () => {
+    expect(await reopens(entry({ routePath: '/invoicing/invoices/new?type=credit_note&relatedInvoiceId=A' }))).toBe('/invoicing/invoices/new?type=credit_note&relatedInvoiceId=A&restore=e1')
+    expect(await reopens(entry({ routeName: 'invoicing.purchases.new', routePath: '/invoicing/bills/new?type=debit_note&copyOf=B' }))).toBe('/invoicing/bills/new?type=debit_note&copyOf=B&restore=e1')
+    expect(await reopens(entry({ appId: 'inventory', routeName: 'inventory.movements.new', routePath: '/inventory/movements/new?productId=C#line' }))).toBe('/inventory/movements/new?productId=C&restore=e1')
+    expect(await reopens(entry({ routePath: '/invoicing/invoices/new' }))).toBe('/invoicing/invoices/new?restore=e1')
+    expect(await reopens(entry({}))).toBe('/invoicing/invoices/new?restore=e1')
+  })
+
+  it('an old restore left in the address gives way to this one', () => {
+    expect(keptRoute(entry({ routePath: '/invoicing/invoices/new?restore=e0&type=debit_note' })).query).toEqual({ type: 'debit_note', restore: 'e1' })
+  })
+
+  it('a stored document reopens by its id alone: a link to one of its lines is not followed again', async () => {
+    expect(await reopens(entry({ mode: 'edit', routeName: 'invoicing.sales.edit', routeParams: { id: 'A' }, routePath: '/invoicing/invoices/A/edit?line=3' }))).toBe('/invoicing/invoices/A/edit?restore=e1')
+  })
+
+  it('a note kept when notes had a page of their own opens as that note, with its entry', async () => {
+    expect(await reopens(entry({ routeName: 'invoicing.credit-notes.new', routePath: '/credit-notes/new' }))).toBe('/invoicing/invoices/new?restore=e1&type=credit_note')
+    expect(await reopens(entry({ routeName: 'invoicing.debit-notes.new', routePath: '/debit-notes/new' }))).toBe('/invoicing/invoices/new?restore=e1&type=debit_note')
   })
 })
