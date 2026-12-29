@@ -1,3 +1,5 @@
+import { nextTick } from 'vue'
+
 /**
  * The check of a form that has lines (#1802): every field of a `<v-form>` is asked, as the form's own `validate()` asks
  * them, but all at once.
@@ -24,6 +26,8 @@ export interface FormCheck {
 }
 
 export async function checkForm(form: CheckableForm): Promise<FormCheck> {
+  // A value that code set just before the check has not reached its field yet, and the field would answer for the old one.
+  await nextTick()
   const asked = await Promise.all(form.items.map(async ({ id, validate }) => ({ id, errorMessages: await validate() })))
   const errors = asked.filter(field => field.errorMessages.length > 0)
   return { valid: errors.length === 0, errors }

@@ -25,7 +25,7 @@ const renderer = Vue.createRenderer<any, any>({
 })
 
 type Rule = (v: unknown) => boolean | string | Promise<boolean | string>
-interface FieldSpec { key: string; value: unknown; rules?: Rule[]; errorMessages?: string }
+interface FieldSpec { key: string; value: unknown; rules?: Rule[]; errorMessages?: string; disabled?: boolean; readonly?: boolean }
 
 /** A `<v-form>` of these fields; `shown` says what each drawn field shows under itself. */
 async function openForm(specs: FieldSpec[]) {
@@ -44,7 +44,7 @@ async function openForm(specs: FieldSpec[]) {
   })
   const app = renderer.createApp({
     render: () => Vue.h(VForm, { ref: form }, {
-      default: () => fields.value.map(f => Vue.h(Field, { key: f.key, at: f.key, modelValue: f.value, rules: f.rules ?? [], errorMessages: f.errorMessages ?? [] })),
+      default: () => fields.value.map(f => Vue.h(Field, { key: f.key, at: f.key, modelValue: f.value, rules: f.rules ?? [], errorMessages: f.errorMessages ?? [], disabled: f.disabled ?? null, readonly: f.readonly ?? null })),
     }),
   })
   app.use(createVuetify())
@@ -135,6 +135,12 @@ describe('checkForm answers, shows and leaves what the form\'s own validate() do
       // field, though its watcher counts it before and after; here it stays in. No screen reads a form's `errors`.
       errorsAside: true,
     },
+    // The library asks both, and refuses the form for them. A version that does not is to be looked at, not found out.
+    'a field that is off, and one that is only read': {
+      specs: () => [...lines(2), { key: 'off', value: '', rules: [required], disabled: true }, { key: 'read', value: '', rules: [required], readonly: true }],
+      then: async (_, press) => press('save'),
+      holds: { valid: false, wrong: [[2, ['required']], [3, ['required']]] },
+    },
     'no field at all': { specs: () => [], then: async (_, press) => press('save'), holds: { valid: true, wrong: [] } },
     'two presses of Save at once': {
       specs: () => lines(5, [3]),
@@ -149,6 +155,14 @@ describe('checkForm answers, shows and leaves what the form\'s own validate() do
       expect(errorsAside ? aside(ours) : ours).toEqual(errorsAside ? aside(own) : own)
       expect(ours.at(-2)).toMatchObject(holds as object)
     })
+  }
+})
+
+it('a value that is set in the same step as the check is the one that is judged', async () => {
+  const f = await openForm(lines(3))
+  for (const [value, valid] of [['', false], ['x', true], ['far too long', false]] as const) {
+    f.fields.value[1]!.value = value
+    expect((await checkForm(f.form)).valid).toBe(valid)
   }
 })
 
