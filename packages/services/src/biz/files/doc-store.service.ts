@@ -291,8 +291,9 @@ export async function storeDocument(
       } catch (e) {
         // Another upload of this document was first, at this moment: these bytes are its next version, as they are a moment later.
         if ((e as { code?: number })?.code !== 11000 || again) throw e
-        await FileModel.deleteOne({ orgId, _id: fileMeta._id })
-        await takeName(orgId, canonicalPath, held.id)
+        // Where they lie now: that upload can have set them aside.
+        const ours = await FileModel.findOneAndDelete({ orgId, _id: fileMeta._id })
+        await takeName(orgId, resolveStored(ours?.storagePath ?? storedPath, orgId), held.id)
         return storeDocument(orgId, userId, file, opts, true)
       }
       createAuditEntry({ orgId, userId, action: 'upload', module: 'files', entityType: 'DocFile', entityId: String(docFile._id), entityName: safeName, correlationId: opts.correlationId, ipAddress: opts.ip, userAgent: opts.ua, changes: [{ field: 'docType', oldValue: null, newValue: meta.docType }, { field: 'docNumber', oldValue: null, newValue: meta.docNumber }] })
