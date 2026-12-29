@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { config } from 'config'
-import { DocFile, File as FileModel, Product, StockMovement } from 'db/models'
+import { DocFile, File as FileModel, InventoryCount, Invoice, Product, StockMovement } from 'db/models'
+import { completeInventoryCount } from 'services/biz/inventory-count-complete.service'
 import { duplicateFor } from 'services/biz/doc-import/duplicate-view'
 import { storeDocument } from 'services/biz/files/doc-store.service'
 import * as trashing from 'services/biz/files/doc-trash'
@@ -59,6 +60,9 @@ describe('each kind of document, removed and entered again from its paper', () =
   })
 })
 
+/** A receipt entered by hand of the paper's goods and others beside them. */
+const byHandBoth = (s: Page) => byHand(s, 10, { lines: [{ productId: s.ids['Болт'], quantity: 10, unitCost: 3, totalCost: 30 }, { productId: s.ids['Гайка'], quantity: 5, unitCost: 2, totalCost: 10 }] })
+
 describe('an earlier booking that is still in the way', () => {
   /** Booked, the file removed with its bookings kept, and the movement reverted in Movements. */
   const takenBack = async () => {
@@ -78,22 +82,11 @@ describe('an earlier booking that is still in the way', () => {
   })
 
   it('reverted by hand, and entered by hand since: with the number the delivery is asked about, without it the goods are', async () => {
-    for (const [over, says] of [[{ reference: N, date: new Date('2026-12-10') }, 'handUnsure'], [{}, 'enteredSince']] as const) {
+    for (const [over, says] of [[{ reference: N, date: new Date('2026-12-10') }, 'handUnsure'], [{}, 'goodsByOther']] as const) {
       const { s } = await takenBack()
       const hand: any = await StockMovement.findById(await byHand(s, 10, over)).lean()
       expect(key((await s.enter(receiptOf(N, PAPER))).said)).toEqual([false, hand.movementNumber, says])
       expect(await s.level()).toEqual(BOOKED)
-    }
-  })
-
-  it('undone by the removal, and the goods entered by hand since, without the number: asked; other goods, or before it: booked', async () => {
-    for (const [quantity, before, asks] of [[10, false, true], [9, false, false], [10, true, false]] as const) {
-      const s = await filesPage(), { id } = await s.enter(receiptOf(N, PAPER))
-      if (before) await byHand(s, quantity)
-      await s.remove([id])
-      if (!before) await byHand(s, quantity)
-      const { said } = await s.enter(receiptOf(N, PAPER))
-      expect([said.ok, asks && key(said)[2], (await s.level())[0]]).toEqual([!asks, asks && 'enteredSince', 100 + quantity + (asks ? 0 : 10)])
     }
   })
 
@@ -102,7 +95,7 @@ describe('an earlier booking that is still in the way', () => {
     await s.remove([id])
     const { type }: any = await StockMovement.findById(said.id).lean()
     await moved(s, 'Болт', 10, { type })
-    expect([key((await s.enter(note)).said)[2], (await s.level())[0]]).toEqual(['enteredSince', 90])
+    expect([key((await s.enter(note)).said)[2], (await s.level())[0]]).toEqual(['goodsByOther', 90])
   })
 
   it('imported again since: that one is in the way, and is the one that is named', async () => {
@@ -146,6 +139,89 @@ describe('an earlier booking that is still in the way', () => {
   })
 })
 
+describe('undone by the removal, and the same goods in stock by another way', () => {
+  const correction = (s: Page, quantity: number, name = 'Болт') => moved(s, name, quantity, { type: 'adjustment', fromWarehouseId: undefined, toWarehouseId: s.warehouseId }, { unitCost: 3, totalCost: quantity * 3 })
+  /** A stock count that found so many more, or less, of each than the system says, completed as its page does. */
+  const count = async (s: Page, found: Record<string, number>) => {
+    const lines = await Promise.all(Object.entries(found).map(async ([name, more]) => { const [has] = await s.level(name) as [number]; return { productId: s.ids[name], systemQuantity: has, countedQuantity: has + more, variance: more, varianceCost: more * 3 } }))
+    const c = await InventoryCount.create({ orgId: s.orgId, countNumber: `IC-${Math.random()}`, warehouseId: s.warehouseId, date: new Date(), type: 'full', status: 'in_progress', lines, createdBy: s.uid } as any)
+    expect(await completeInventoryCount(s.orgId, String(c._id), { id: s.uid })).toHaveProperty('completed.status', 'completed')
+  }
+  const bill = async (s: Page) => { const b = await s.enter(await KINDS.bill!('0000009001')); expect(b.said.ok).toBe(true); return b }
+  const nothing = async () => {}
+  type Act = (s: Page) => Promise<unknown>
+  const two: Row[] = [['Болт', 10, 3], ['Гайка', 4, 3]]
+
+  // Before the removal, too: what a document doubled is the reason why somebody removes it. In front of its booking, between, or behind its removal.
+  for (const [how, paper, first, between, after] of [
+    ['by hand, before it was booked', PAPER, byHand, nothing, nothing],
+    ['by hand with the supplier and the day', PAPER, (s: Page) => byHand(s, 10, { contactId: s.contactId, date: new Date('2026-12-10') }), nothing, nothing],
+    ['by hand, while it was booked', PAPER, nothing, byHand, nothing],
+    ['by hand, after the removal', PAPER, nothing, nothing, byHand],
+    ['the supplier\'s bill, before the removal', PAPER, nothing, bill, nothing],
+    ['the supplier\'s bill, after it', PAPER, nothing, nothing, bill],
+    ['a correction, before', PAPER, s => correction(s, 10), nothing, nothing],
+    ['a correction, after', PAPER, nothing, nothing, s => correction(s, 10)],
+    ['a count that found them, and less of another article', PAPER, nothing, nothing, s => count(s, { Болт: 10, Гайка: -3 })],
+    ['a count that found them but for one', PAPER, nothing, nothing, s => count(s, { Болт: 9 })],
+    ['a delivery by hand with other goods beside them', PAPER, nothing, byHandBoth, nothing],
+    ['in two parts, after', PAPER, nothing, nothing, async (s) => { await byHand(s, 6); await byHand(s, 4) }],
+    ['one part before and one after, and another delivery between', PAPER, s => byHand(s, 6), s => byHand(s, 5), s => byHand(s, 4)],
+    ['a part by hand and the rest by a correction', PAPER, nothing, nothing, async (s) => { await correction(s, 4); await byHand(s, 6) }],
+    ['each article by a receipt of its own', two, nothing, nothing, async (s) => { await byHand(s, 10); await moved(s, 'Гайка', 4, { type: 'receipt', fromWarehouseId: undefined, toWarehouseId: s.warehouseId }) }],
+  ] as Array<[string, Row[], Act, Act, Act]>) it(`${how}: asked, never ticked, and nothing is booked`, async () => {
+    const s = await filesPage()
+    await first(s)
+    const { id, said } = await s.enter(receiptOf(N, paper))
+    expect(said.ok).toBe(true)
+    await between(s)
+    await s.remove([id])
+    await after(s)
+    const right = await s.level(), again = await s.enter(receiptOf(N, paper))
+    expect([again.row.recommended, again.row.committable, again.row.warnings.map((w: string) => warningKey(w)?.key)]).toEqual([false, true, ['goodsByOther']])
+    expect([again.said.ok, warningKey(again.said.error)?.key, await s.level(), (await s.doc(again.id)).status]).toEqual([false, 'goodsByOther', right, 'analyzed'])
+    // A person who says that it is another delivery is heard.
+    expect((await s.book([again.id], { allowDuplicate: true }))[0].ok).toBe(true)
+  })
+
+  it('the paper comes corrected, and what stands by hand is what it said before: asked', async () => {
+    const s = await filesPage()
+    await byHand(s, 10)
+    const { id } = await s.enter(receiptOf(N, PAPER))
+    await s.remove([id])
+    const { said } = await s.enter(receiptOf(N, [['Болт', 12, 3]]))
+    expect([key(said)[2], await s.level()]).toEqual(['goodsByOther', BOOKED])
+  })
+
+  it('in parts: all of them are named, and only them', async () => {
+    const s = await filesPage(), { id } = await s.enter(receiptOf(N, PAPER))
+    await s.remove([id])
+    const of: string[] = []
+    for (const q of [6, 5, 4]) of.push((await StockMovement.findById(await byHand(s, q)).lean() as any).movementNumber)
+    expect((await s.enter(receiptOf(N, PAPER))).said.number).toBe(`${of[0]}, ${of[2]}`)
+  })
+
+  // Nothing of these has the paper's goods in stock: it is booked, as it was before anybody asked.
+  for (const [how, first, after, paper = PAPER] of [
+    ['a delivery of other quantities', s => byHand(s, 9), nothing],
+    ['two that do not make it up', nothing, async (s) => { await byHand(s, 6); await byHand(s, 3) }],
+    ['a delivery of long before', async (s) => { const m: any = await StockMovement.findById(await byHand(s)); await StockMovement.collection.updateOne({ _id: m._id }, { $set: { createdAt: new Date(Date.now() - 200 * 86_400_000) } }) }, nothing],
+    ['a correction from before that took of another of its articles', s => count(s, { Болт: 10, Гайка: -4 }), nothing, [['Болт', 10, 3], ['Гайка', 4, 3]]],
+    ['a count that found less', nothing, s => count(s, { Болт: -10 })],
+    ['the paper of another number', nothing, async (s) => { expect((await s.enter(receiptOf('3000702999', PAPER))).said.ok).toBe(true) }],
+    ['a bill that was voided: its goods are out again', nothing, async (s) => { const b = await bill(s); await s.call('POST', `/invoices/${b.said.id}/void`, { reason: 'x' }) }],
+    ['a sale that was voided: its goods were sold from here', nothing, async (s) => { const b = await s.enter(await KINDS.sales_invoice!('0000009002')); await s.call('POST', `/invoices/${b.said.id}/void`, { reason: 'x' }) }],
+  ] as Array<[string, Act, Act, Row[]?]>) it(`${how}: not asked`, async () => {
+    const s = await filesPage()
+    await first(s)
+    const { id } = await s.enter(receiptOf(N, paper))
+    await s.remove([id])
+    await after(s)
+    const [was] = await s.level() as [number], again = await s.enter(receiptOf(N, paper))
+    expect([again.row.recommended, again.said.error, (await s.level())[0]]).toEqual([true, undefined, was + 10])
+  })
+})
+
 describe('a document that lost to a booking which was taken back since', () => {
   /** A second paper of the number, that lost: as live leaves it, and as two exports of one day do. */
   const lost = async (s: Page) => {
@@ -176,6 +252,49 @@ describe('a document that lost to a booking which was taken back since', () => {
     const [row] = await s.review([id])
     expect([row.committable, row.recommended, row.warnings.map((w: string) => warningKey(w)?.key)]).toEqual([true, false, ['takenBack']])
     expect([key((await s.book([id]))[0])[2], (await s.book([id], { allowDuplicate: true }))[0].ok, await s.level()]).toEqual(['takenBack', true, BOOKED])
+  })
+
+  /** A file of this kind that lost to the booking of another. */
+  const lostTo = async (s: Page, kind: string) => {
+    const one = await KINDS[kind]!(N), a = await s.enter(one)
+    await s.remove([a.id], { rollback: false })
+    const b = await s.enter(one)
+    expect([kind, a.said.ok, (await s.doc(b.id)).status]).toEqual([kind, true, 'superseded'])
+    return { id: b.id, won: a.said.id as string, number: String((await s.doc(b.id)).supersededBy) }
+  }
+  const voided = (id: string) => Invoice.updateOne({ _id: id }, { $set: { status: 'voided' } })
+  const shown = (r: any) => [r.committable, r.recommended, r.warnings.map((w: string) => warningKey(w)?.key).filter((k?: string) => k !== 'direction'), warningKey(String(r.error))?.key]
+
+  for (const [how, kind, away] of [
+    ['a bill voided in Invoicing', 'bill', (s, won) => s.call('POST', `/invoices/${won}/void`, { reason: 'x' })],
+    ['a till day voided', 'cash_register', (_s, won) => voided(won)],
+    ['a delivery whose mark a person took out of its note', 'goods_receipt', (_s, won) => StockMovement.updateOne({ _id: won }, { $set: { notes: 'x' }, $unset: { reference: 1 } })],
+  ] as Array<[string, string, (s: Page, won: string) => Promise<unknown>]>) it(`${how}: it can be ticked, is never ticked by itself, and says why; a tick books it`, async () => {
+    const s = await filesPage(), { id, won, number } = await lostTo(s, kind)
+    await away(s, won)
+    const asks = [true, false, ['replacedSince'], undefined]
+    const [row] = await s.review([id])
+    expect([shown(row), row.warnings[0]]).toEqual([asks, expect.stringContaining(`(${number})`)])
+    // Said again by „Process", by one that reads the file anew, and as it is opened later.
+    expect([shown((await s.analyze([id]))[0]), shown((await s.analyze([id], true))[0]), shown((await s.review([id]))[0])]).toEqual([asks, asks, asks])
+    const [said] = await s.book([id])
+    expect([said.ok, said.error]).toEqual([true, undefined])
+  })
+
+  it('a sales invoice voided: its number stays taken, so it is not offered, and says why; nor is its paper uploaded anew', async () => {
+    const s = await filesPage(), { id, won } = await lostTo(s, 'sales_invoice')
+    await s.call('POST', `/invoices/${won}/void`, { reason: 'x' })
+    const taken = [false, false, [], 'numberTaken']
+    for (const rows of [await s.review([id]), await s.analyze([id]), await s.analyze([id], true), await s.review([id])]) expect(shown(rows[0])).toEqual(taken)
+    await s.remove([id], { force: true })
+    const { row, said } = await s.enter(await KINDS.sales_invoice!(N))
+    expect([shown(row), key(said)]).toEqual([taken, [false, undefined, 'numberTaken']])
+  })
+
+  it('a role that may not read what replaced it is told so without the number', () => {
+    const reason = 'replaced by another booking, which was voided or changed since'
+    const cut = duplicateFor({ id: 'x', capabilities: [] } as any, { target: 'bill', mapped: {}, duplicate: true, warnings: [`${reason} (BILL-1)`] } as any)
+    expect([cut.warnings as any, warningKey(reason)?.key]).toEqual([[reason], 'replacedSinceHere'])
   })
 })
 
@@ -235,5 +354,5 @@ describe('the row of the upload, where the file of a removed document was damage
 })
 
 it('each of the new words has its row', () => {
-  for (const k of ['takenBack', 'enteredSince', 'takenBackHere', 'numberTaken', 'numberStaysTaken', 'documentNewerBooked', 'fileDamaged', 'fileNotTrashed']) expect(WARNING_KEYS).toContain(k)
+  for (const k of ['takenBack', 'goodsByOther', 'takenBackHere', 'replacedSince', 'replacedSinceHere', 'numberTaken', 'numberStaysTaken', 'documentNewerBooked', 'fileDamaged', 'fileNotTrashed']) expect(WARNING_KEYS).toContain(k)
 })

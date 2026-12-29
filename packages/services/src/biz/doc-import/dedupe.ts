@@ -41,9 +41,11 @@ export const OWN_UNSURE = 'an earlier version of this file is booked, and what i
 export const HAND_UNSURE = 'a delivery entered by hand has this number, and it may be this same one'
 /** #1818: of a document whose booking a person took back in Movements: they may not want it booked again, and only they know. */
 export const TAKEN_BACK = 'booked before, and taken back by hand'
-/** #1818: of a document whose booking was taken back, by a removal or by hand, where goods like its own were entered since. */
-export const SINCE_UNSURE = 'its booking was taken back, and the same goods were entered since'
-export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE, HAND_UNSURE, TAKEN_BACK, SINCE_UNSURE].some(q => String(reason ?? '').startsWith(q))
+/** #1818: of a document whose booking was taken back, by a removal or by hand, where its goods are in stock by another movement (`hand-delivery.ts#goodsByOther`). */
+export const GOODS_UNSURE = 'its booking was taken back, and there are the same goods by another movement'
+/** #1818: of a file that lost to another booking, which no removal took back since: a person did, or changed it. The review asks; an import finds nothing in its way. */
+export const REPLACED_SINCE = 'replaced by another booking, which was voided or changed since'
+export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE, HAND_UNSURE, TAKEN_BACK, GOODS_UNSURE, REPLACED_SINCE].some(q => String(reason ?? '').startsWith(q))
 
 /** What an import knows of who sent its document. */
 export interface Paper { contactId?: string; contactGuess?: string; contactName?: string; contactFill?: ContactFill; newContact?: { name?: string; eik?: string; vat?: string } }

@@ -19,8 +19,8 @@ import { isPendingNumber } from '../cash-register/pending-number.js'
 import { isImportedDocument } from '../cash-register/imported-document.js'
 import { SETTLED_ON_ISSUE, settlesOnIssue } from '../cash-settlement.service.js'
 import { documentStockLines, stockKindOf } from '../invoicing.service.js'
-import { HAND_UNSURE, SINCE_UNSURE, TAKEN_BACK, asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
-import { enteredByHand, enteredSince, shownDeliveries } from './hand-delivery.js'
+import { GOODS_UNSURE, HAND_UNSURE, TAKEN_BACK, asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
+import { enteredByHand, goodsByOther, shownDeliveries } from './hand-delivery.js'
 import { IMPORT_CLAIM_MS } from './import-claim.js'
 import { clean } from './detect.js'
 import type { DuplicateHit, ImportTarget, MappedInvoice, MappedMovement } from './types.js'
@@ -74,10 +74,10 @@ async function movementStanding(orgId: string, movements: MappedMovement[], own?
     }
   }
   if (!stands) {
-    // #1818: its booking was taken back. Before it is booked again: did somebody enter its goods meanwhile?
-    const asked = (m: any, reason: string): Standing => ({ is: 'unfinished', hit: { id: String(m._id), number: m.movementNumber, status: m.status, reason }, ids: [String(m._id)] })
-    const since = await enteredSince(orgId, movements, [...undone, ...all], own)
-    return since ? asked(since, SINCE_UNSURE) : all.length ? asked(all[0], TAKEN_BACK) : null
+    // #1818: its booking was taken back. Before it is booked again: are its goods in stock by another way?
+    const asked = (rows: any[], reason: string): Standing => ({ is: 'unfinished', hit: { id: String(rows[0]._id), number: `${rows.slice(0, 5).map(m => m.movementNumber).join(', ')}${rows.length > 5 ? ', …' : ''}`, status: rows[0].status, reason }, ids: rows.map(m => String(m._id)) })
+    const others = await goodsByOther(orgId, movements, [...undone, ...all], own)
+    return others.length ? asked(others, GOODS_UNSURE) : all.length ? asked(all.slice(0, 1), TAKEN_BACK) : null
   }
   const found = await standingAmong(orgId, movements, all)
   return asks && (found.is === 'whole' || found.is === 'half')

@@ -129,7 +129,7 @@
             <DocArithmetic :mismatches="current._analysis.arithmetic" :stock="isStockDocument(current._analysis)" :no-total="scanWithoutTotal(current._analysis)" />
           </v-alert>
           <v-alert v-for="(w, i) in shownWarnings(current._analysis?.warnings, current._analysis?.arithmetic)" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ warningText(w, t) }}</v-alert>
-          <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
+          <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ warningText(current._analysis.error, t) }}</v-alert>
 
           <v-table density="compact" class="mt-2" :class="{ 'phone-lines': xs }">
             <thead><tr>

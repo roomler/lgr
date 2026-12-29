@@ -364,6 +364,15 @@ export type Converted = { ok: boolean; invoiceNumber?: string; direction?: strin
 
 /** #1818: said of a sale whose number a voided document has. Nothing of it is kept. */
 export const numberTaken = (number: string) => `a voided document has the number ${number}, and a voided number is not given again`
+const isVoidedNumber = async (orgId: string, invoiceNumber: string, except?: string, session: ClientSession | null = null): Promise<boolean> =>
+  !!await Invoice.exists({ orgId, invoiceNumber, status: 'voided', ...(except ? { _id: { $ne: except } } : {}) }).session(session)
+/** #1818: the same, asked of a sale before anybody imports it: why it cannot be booked, or null. */
+export async function takenNumberOf(orgId: string, mapped: MappedInvoice | null | undefined): Promise<string | null> {
+  const number = clean(mapped?.reference)
+  if (!mapped || mapped.direction !== 'outgoing' || mapped.type === 'cash_sale' || !/^\d+$/.test(number)) return null
+  const issued = `${await resolveDocPrefix(orgId, mapped.type || 'invoice', 'outgoing', 'issued')}-${number}`
+  return await isVoidedNumber(orgId, issued) ? numberTaken(issued) : null
+}
 
 /** It left draft while it was being converted: the transaction goes back whole. */
 class NotDraftError extends Error {}
@@ -467,9 +476,7 @@ export async function convertDraftIn(orgId: string, invoiceId: string, userId: s
   }
 
   // #1818: a sale keeps its paper's number, and so does one that was voided: a number is given once.
-  if (issuedNumber && direction === 'outgoing' && await Invoice.exists({ orgId, invoiceNumber: issuedNumber, status: 'voided', _id: { $ne: invoiceId } }).session(session)) {
-    throw new Error(numberTaken(issuedNumber))
-  }
+  if (issuedNumber && direction === 'outgoing' && await isVoidedNumber(orgId, issuedNumber, invoiceId, session)) throw new Error(numberTaken(issuedNumber))
 
   // Stock is skippable: when the inventory baseline (opening-stock / availability
   // snapshot) already reflects these sales, converting must not dispatch again.

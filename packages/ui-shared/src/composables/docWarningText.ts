@@ -115,10 +115,13 @@ const ROWS: Row[] = [
   // #1763: a person entered such a delivery in Movements; the first where nothing differs from the paper.
   ['handAlike', /^a delivery entered by hand has this number, and it may be this same one (?:\(|— )(?<number>[^)]+)\)?$/],
   ['handUnsure', /^a delivery entered by hand has this number, and it may be this same one: (?<differs>[a-z ,]+?) (?:\(|— )(?<number>[^)]+)\)?$/],
-  // #1818: its booking was taken back in Movements, or by a removal and its goods were entered since; the last where the number is not said.
+  // #1818: its booking was taken back in Movements; or taken back, and its goods are in stock by another way; or a file lost to one that a person voided since.
+  // Where the number is not said: `…Here`.
   ['takenBack', /^booked before, and taken back by hand (?:\(|— )(?<number>[^)]+)\)?$/],
-  ['enteredSince', /^its booking was taken back, and the same goods were entered since (?:\(|— )(?<number>[^)]+)\)?$/],
-  ['takenBackHere', /^(?:booked before, and taken back by hand|its booking was taken back, and the same goods were entered since)$/],
+  ['goodsByOther', /^its booking was taken back, and there are the same goods by another movement (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['takenBackHere', /^(?:booked before, and taken back by hand|its booking was taken back, and there are the same goods by another movement)$/],
+  ['replacedSince', /^replaced by another booking, which was voided or changed since (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['replacedSinceHere', /^replaced by another booking, which was voided or changed since$/],
   // `files/doc-keep.ts`: why a paper is not kept with a delivery entered by hand, or not let go of; and what a removal leaves.
   ['handGone', /^the delivery entered by hand was changed or taken back since/],
   ['handDraft', /^the delivery entered by hand is not confirmed/],
@@ -154,7 +157,7 @@ export function warningKey(warning: string): { key: string; params: Record<strin
 }
 
 /** #1700: the review asks whose document this is: it is not said to be in the system already. */
-export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:(?:supplier|paper|own|hand)(?:Unsure|Alike)|takenBack|enteredSince)/.test(warningKey(w)?.key ?? ''))
+export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:(?:supplier|paper|own|hand)(?:Unsure|Alike)|takenBack|goodsByOther|replacedSince)/.test(warningKey(w)?.key ?? ''))
 
 /** #1764: what the import would ask of an analysed document, in the words it would refuse it with; null where it asks nothing. */
 export function questionOf(a: { duplicate?: { reason: string; number?: string } | null } | null | undefined): string | null {

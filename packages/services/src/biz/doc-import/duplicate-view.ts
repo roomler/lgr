@@ -3,7 +3,7 @@
  * it by its id and number; a role that does not read documents of that kind is told only that it is here. The document
  * still counts as a duplicate, so it stays out of the pre-selection and is not booked twice.
  */
-import { SINCE_UNSURE, SUPPLIER_UNSURE, TAKEN_BACK, asksWhose } from './dedupe.js'
+import { GOODS_UNSURE, REPLACED_SINCE, SUPPLIER_UNSURE, TAKEN_BACK, asksWhose } from './dedupe.js'
 import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
 
 /** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
@@ -16,7 +16,7 @@ export const UNSURE_HERE = 'import_supplier_unsure'
 export const PART_HERE = 'in the system, but not whole — ask somebody whose role reads this kind of document to look at it'
 
 /** A question about it without its number. */
-const unnamed = (reason: unknown): string => [TAKEN_BACK, SINCE_UNSURE].find(q => String(reason ?? '').startsWith(q)) ?? SUPPLIER_UNSURE
+const unnamed = (reason: unknown): string => [TAKEN_BACK, GOODS_UNSURE, REPLACED_SINCE].find(q => String(reason ?? '').startsWith(q)) ?? SUPPLIER_UNSURE
 
 /** The duplicate is of the document's own kind: `dedupe.ts` looks for the same type and direction. */
 function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolean {
