@@ -23,6 +23,7 @@ import { mongoose } from 'db/connection'
 import { BackupRun, Desktop, FiscalDevice, OrgHome, Outbox, ReplEngine, ReplOrg } from 'db/models'
 import { thisNode } from 'db/home/home'
 import { currentLan } from '../desktop/desktop.service.js'
+import { roomTold } from '../backup/backup-status.service.js'
 import { lastSelfAnswer } from '../home/series-lock.service.js'
 import { ENGINE_ID, unseededSince } from '../replication/capture.js'
 import { JOURNALED_STATES, captureOn } from '../replication/engine.js'
@@ -218,6 +219,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
       // As lgrai.app last said it: null when it has not been heard from this start.
       mirror: mirror ? { watermark, behind: Math.max(0, head - (watermark ?? 0)), lastPageAt: mirror.lastPageAt ?? null, heardAt: self!.at } : null,
       lastBackupAt: backup?.completedAt ?? null,
+      backupRoom: await roomTold(orgId),
       outboxQueued,
       licence,
       fiscalDevices: devices.map(d => ({ name: d.name, deviceNumber: d.deviceNumber, manufacturer: d.manufacturer, connectionType: d.connectionType, status: d.status })),

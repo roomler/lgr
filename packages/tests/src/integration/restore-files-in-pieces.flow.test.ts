@@ -12,6 +12,7 @@ import * as filesOf from 'services/biz/backup/backup-files.service'
 import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.service'
 import { STALE_CLAIM_MS, runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { readOrgBackupRun } from 'services/biz/backup/backup-status.service'
+import { uploadsDisk } from 'services/biz/backup/upload-disk'
 import { pruneUploads, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
 import * as whole from 'services/biz/backup/whole-file'
 import { setupTestDB, teardownTestDB, clearCollections, testDbUri } from '../setup'
@@ -156,19 +157,20 @@ describe('a disk with no room for the files', () => {
     await Contact.deleteMany({ orgId: s.orgId })
     rmSync(s.at('a.bin'))
     rmSync(s.at('b.bin'))
-    // Both, and the larger one a second time for a moment; half of what is free is the database's.
-    const free = (mib: number) => spyOn(filesOf.uploadsDisk, 'free').mockImplementation(async () => mib * MB)
-    const little = free(15.9)
+    // Both, and the larger one a second time for a moment; a tenth of this disk is the database's (#1790).
+    const size = spyOn(uploadsDisk, 'size').mockImplementation(async () => 100 * MB)
+    const free = (mib: number) => spyOn(uploadsDisk, 'free').mockImplementation(async () => mib * MB)
+    const little = free(17.9)
     try {
       const e = await captureRejection(restore(s, source))
-      expect([e.code, e.message, e.rolledBack]).toEqual(['restore_files_no_room', 'the files of this backup need 8 MB on this server\'s disk, and 16 MB are free, some of which it keeps for the database. Nothing was changed', false])
+      expect([e.code, e.message, e.rolledBack]).toEqual(['restore_files_no_room', 'the files of this backup need 8 MB, and 18 MB are free on this server\'s disk, of which 10 MB stay for the database. Nothing was changed', false])
       expect([await Contact.countDocuments({ orgId: s.orgId }), s.read('a.bin'), existsSync(join(bundleDir(s.orgId), 'safety'))]).toEqual([0, null, false])
       // Without its files it goes on.
       expect((await restore(s, source, { restoreFiles: false })).status).toBe('completed')
     } finally {
       little.mockRestore()
     }
-    const enough = free(16.1)
+    const enough = free(18.1)
     try {
       expect((await restore(s, source)).status).toBe('completed')
     } finally {
@@ -176,7 +178,7 @@ describe('a disk with no room for the files', () => {
     }
     expect(s.read('a.bin')!.length).toBe(3 * MB)
     // What is there takes no more room but for a moment.
-    const again = free(6.1)
+    const again = free(13.1)
     try {
       expect((await restore(s, source)).status).toBe('completed')
       s.put('b.bin', 'x')
@@ -184,6 +186,7 @@ describe('a disk with no room for the files', () => {
       await filesOf.assertRoomForFiles(join(bundleDir(s.orgId), `lgr-full-disk-full-${DAY}.files.ndjson.zst`), s.orgId, { onlyMissing: true })
     } finally {
       again.mockRestore()
+      size.mockRestore()
     }
   }, 60_000)
 })

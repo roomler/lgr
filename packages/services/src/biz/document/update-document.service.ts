@@ -30,7 +30,7 @@ import { dateLeavesNumberYear } from '../number-year-lock.js'
 import { isPendingNumber } from '../cash-register/pending-number.js'
 import { logger } from '../../logger/logger.js'
 import { carryDocumentParty } from './movement-party.js'
-import { documentStockRefusal, followDocumentStock } from './document-stock.js'
+import { documentStockRefusal, followDocumentStock, recostDueOf, recostMark } from './document-stock.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { changeDocumentParty, givenAddress, isPartyOnlyBody } from './party-change.js'
 import { refuse, Refused } from './refused.js'
@@ -271,6 +271,13 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   }
   const guarded = Object.keys(deliveryGuard).length > 0
 
+  // #1789: an edit that moves what received goods cost says so on the document until they are booked again, in its own
+  // write; one an earlier edit left is taken over, and its goods are booked below whatever this edit changes.
+  delete body.recostDue
+  const recostDue = existing.status === 'draft' ? undefined : await recostDueOf(orgId, existing)
+  const mark = await recostMark(existing, { ...existing, ...body }) ?? recostDue
+  if (mark && mark !== recostDue) body.recostDue = mark
+
   // An issued invoice edited to cash (or its total changed while cash) is paid; one edited away from cash gives back the
   // payment that rule recorded. A debit note the same, and a credit note its refund. Drafts are untouched.
   // ⚠ FR-23: where LGR prints the rule does not settle. That money goes through the payment action, which prints, and an
@@ -359,11 +366,11 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // #1365: the movements the document booked itself are booked again as its lines say now. The document is saved by now,
   // and what could refuse was refused above: a failure here is logged, and the next save of its lines puts it right.
   // #1782: so is a received bill's whose header alone gave or took back a discount: its goods cost what it charges. And one
-  // whose rate or currency alone changed (#1784).
+  // whose rate or currency alone changed (#1784). And one an earlier edit left waiting (`recostDue`, #1789).
   const costEdited = !linesEdited && existing.status !== 'draft' && round2(updated?.discountTotal ?? 0) !== round2(existing.discountTotal ?? 0)
     || !linesEdited && existing.status !== 'draft' && (updated?.currency !== existing.currency || (updated?.exchangeRate || 1) !== (existing.exchangeRate || 1))
-  if ((linesEdited || costEdited) && updated) {
-    await followDocumentStock(orgId, existing, updated, user.id)
+  if ((linesEdited || costEdited || mark) && updated) {
+    await followDocumentStock(orgId, existing, updated, user.id, { mark, due: !!recostDue })
       .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
   }
   // FR-35: what its deliveries handed over is measured against its lines as they are now, in a transaction: a delivery

@@ -207,3 +207,12 @@ A number brought in from an older backup is folded by `config/contact-tax-number
 - ⚠ **A document we issue looks and prints as it did.** The row for a discount of the whole document stands on a bill always,
   on any other type only while the document has one; the print's rows „Отстъпка" and „Данъчна основа"
   (`reporting/discount-rows`) stand on a received document with a discount, and on an issued one with a discount of the whole.
+
+## A note for a part of a discounted document takes its lines' share (2026-12-29, #1789)
+
+- ⚠ **A credit or debit note's discount of the whole is the share its lines bear of its invoice's**, `document-form/note-discount`,
+  never the invoice's whole: one piece back of a bill of 120.00 with 4.00 off is 6.23, and started at 1.68. The form keeps it at
+  the share while lines are removed or lowered, until the person types an amount: theirs stays (`invoiceDiscount.own`).
+- ⚠ **An invoice's notes of one type share its discount among them**: what the others took is off first, and the one that
+  completes the invoice takes the rest. A void note took nothing; a draft counts only while both fit into the invoice. So
+  the form reads them (`GET /invoices?relatedInvoiceId=`), and only where the invoice has a discount of the whole.

@@ -12,7 +12,8 @@ import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../
 import { addressLabel, forgetAddressRoutes, tunnelRouter } from '../../../api/src/tunnel/router'
 import { ANON_PER_CLIENT, resetEdgeLimits } from '../../../api/src/tunnel/edge'
 import { Share } from '../../../api/src/lib/request-bodies'
-import { openStreams, setTunnelIdleMs } from '../../../api/src/tunnel/streams'
+import { LONG_REQUEST_SECONDS } from '../../../api/src/lib/long-request'
+import { openStreams, setTunnelIdleMs, TUN_LONG_IDLE_MS } from '../../../api/src/tunnel/streams'
 
 /**
  * The tunnel on lgrai.app (FR-20.72–20.74, FR-20.78, plan step P3-4b): a request to an org's address,
@@ -344,5 +345,28 @@ describe('a request the org\'s server is slow to answer (#1758)', () => {
 
   it('and the tunnel gives it longer than a request may wait its turn there', () => {
     expect(TUN_IDLE_MS).toBeGreaterThan(new Share(1).waitMs)
+  })
+
+  it('and a route that may work for longer has that long to begin its answer, and no longer to go on with it (#1765)', async () => {
+    const { node } = await shop('long-shop')
+    setTunnelIdleMs(150, 600)
+    const ask = (path: string) => { const t0 = performance.now(); return call(req(`https://long-shop.lgrai.app${path}`, { method: 'POST', body: 'x', headers: AUTH })).then(r => ({ r: r!, ms: performance.now() - t0 })) }
+    const said = await Promise.all([ask('/api/org/1/warehouse/product'), ask('/api/org/1/warehouse/product/import'), ask('/api/org/1/warehouse/bulk-pricing/update')])
+    expect(said.map(s => s.r.status)).toEqual([504, 504, 504])
+    expect(said.map(s => s.ms > 550)).toEqual([false, true, true])
+
+    const begun = ask('/api/org/1/warehouse/product/import')
+    const open = await until(() => node.opens()[3])
+    await Bun.sleep(300)
+    await node.say({ t: 'tun-head', sid: open.sid, status: 200, headers: [] })
+    const { r } = await begun
+    const t0 = performance.now()
+    expect(await r.text().then(() => 'whole', () => 'broken off')).toBe('broken off')
+    expect(performance.now() - t0).toBeLessThan(500)
+  })
+
+  it('and lgrai.app\'s own server still gives that one its words: it is ended a little before Bun would (#1765)', () => {
+    expect(TUN_LONG_IDLE_MS).toBeGreaterThan(TUN_IDLE_MS)
+    expect(TUN_LONG_IDLE_MS).toBeLessThan(LONG_REQUEST_SECONDS * 1000)
   })
 })

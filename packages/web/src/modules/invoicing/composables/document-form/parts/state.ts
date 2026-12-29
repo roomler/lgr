@@ -21,6 +21,7 @@ import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import type { StoredDocument } from '../document-payload'
+import type { InvoiceDiscount } from '../note-discount'
 import { useInvoiceLineColumns, type LineColumnControls } from 'ui-shared/composables/useInvoiceLineColumns'
 import { useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { listProducts } from '../../../api/products'
@@ -57,6 +58,8 @@ export interface DocFormReactive {
   sourceRoundsLines: boolean | null
   /** The discount of the whole document, in its currency (#1784). */
   documentDiscount: number
+  /** The discount of the invoice a note corrects, which the note takes a share of (#1789); null where it has none. */
+  invoiceDiscount: InvoiceDiscount | null
 }
 
 export function emptyBillingAddress() {
@@ -246,6 +249,7 @@ export function useFormState(config: DocumentTypeConfig) {
     lines: [emptyLine()],
     sourceRoundsLines: null,
     documentDiscount: 0,
+    invoiceDiscount: null,
   })
 
   /**

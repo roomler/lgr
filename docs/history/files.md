@@ -589,6 +589,28 @@ its paper is booked again.
 - **The digest** went on saying "still running" of a backup whose server had ended; it says so now, as the page does. What such a run left on
   the disk goes before the next one begins, once it is an hour old, so a disk with little room does not fail every night after it.
 
+## A backup leaves the database its room (2026-12-29, FR-13.14, #1790)
+
+On a shop's own server the backups fill the disk the database writes to. Fourteen nights with their files, on a disk with room for twelve: the
+thirteenth failed, and so did every one after it, with a few MB left for the database, which stops when it finds none.
+
+- **2 GiB stay free** (a tenth of a disk under 20 GiB, the least a server is installed on). The database needs 0.3 GiB for the journal files it
+  makes ahead, up to 0.5 GiB between two checkpoints, and refuses to build an index with less than 0.5 GiB free; the rest is about a
+  month of a shop's days (some 20 MB each with their history), in which a person who reads the digest can act.
+- **The oldest nights give way** to the next one, never the newest three with their files. Nothing goes before it is known that the new
+  one fits, and then one at a time, as the disk needs the room. The rows are made and read back before the first file is packed, so what
+  is wrong with a backup shows, mostly, before it has cost another.
+- **Said before the disk is full**: the backup page, Settings → This server and the daily mail name for how many nights there is room, how many
+  are set, and what a night takes. A failed backup says why on the page. A server's update that found no room for its backup says so in words.
+- Shown on small disks with the real database beside a till that sold all the while, thirty nights each: with room for twelve nights and for
+  five every night was good, that many stayed, the least that was free was the floor, and of 81 000 sales none was refused. The release
+  before failed every night from the ninth on the smaller one, with nothing left free as it wrote. A disk filled to its last MB while old nights
+  could go was whole again after one night; filled so that nothing helped, no backup went, each night said so, and the first after room came
+  was good.
+- **On lgrai.app nothing changes in what is kept**: random folders and sixty nights replayed under the old rule and the new one left the same files.
+- A backup by hand, a restore's safety copy, a restore's files and an upload keep to the same floor, and are refused with the numbers. A half
+  file of a restore that was ended goes with the next restore, and a folder that stands where a file belongs no longer ends a restore.
+
 ## A delivery entered by hand, and its paper (2026-12-28, FR-20.133, #1763, #1764)
 
 A shop enters about one receipt in six by hand (57 of 283 and 40 of 331 since 1 November). Its paper, scanned later, was ticked for booking

@@ -586,6 +586,7 @@
     "serverUpdating": "The server is restarting and did not take this in. Nothing was done: try again in a moment.",
     "requestTooLarge": "This is more than the server can take at once. Nothing was changed. Do it in smaller parts.",
     "serverBusy": "The server is working on other large requests. Nothing was changed. Try again in a minute.",
+    "longSave": "This is taking longer than usual. Stay on this page.",
     "longWait": "This is taking longer than usual. When the server is working on other large requests, yours waits its turn, for up to two minutes. Stay on this page.",
     "earlierTryUnanswered": "An earlier try had no answer, so this may have been done already. Change nothing and try again in a moment: it will not be done twice.",
     "sessionChanged": "This was not sent: someone else signed in here, or the organization was changed.",
@@ -2588,6 +2589,7 @@
     "discountTotal": "Discount Total",
     "wholeDiscount": "Discount on the whole document",
     "wholeDiscountTooLarge": "The discount is more than the lines come to.",
+    "wholeDiscountNegative": "A discount cannot be below zero.",
     "taxTotal": "Tax Total",
     "taxTotalWithRate": "Tax Total ({rate}%)",
     "tree": {
@@ -6274,13 +6276,14 @@
       "restore_stopped_before": "The restore stopped before it changed anything, because the server stopped. Inspect the bundle and restore it again.",
       "restore_way_back_failed": "The restore did not complete, and putting the data back from the safety copy failed too: the organisation’s data is incomplete. Inspect the bundle and restore it again, the same way as before. The data from before the restore is in the safety copy {file}.",
       "restore_running": "Another restore of this organisation is working right now. Nothing was changed. Wait until it has ended, then inspect the bundle again.",
-      "restore_files_no_room": "This server has not enough free disk space for the files of this backup. Nothing was changed. Free some space, or restore without the files.",
+      "restore_files_no_room": "The files of this backup need {need} on the server's disk. {free} are free, and {floor} of that stay for the database. Nothing was changed. Free some space, or restore without the files.",
       "restore_in_line": "An inspection or a restore of this organisation is working or waiting its turn already. Nothing was changed. Wait until it has ended.",
       "restore_person_in_line": "You have an inspection or a restore of another organisation that is working or waiting its turn. Nothing was changed. Wait until it has ended.",
       "restore_line_full": "Too many inspections and restores are waiting on this server. Nothing was changed. Try again later.",
       "backup_upload_running": "Another file of this organisation is being uploaded right now. Wait until it has arrived.",
-      "backup_upload_no_room": "This server has not enough free disk space for the file. Ask the administrator.",
-      "backup_upload_by_admin": "An uploaded backup is restored by the platform's administrator on request."
+      "backup_upload_no_room": "The file needs {need} on the server's disk. {free} are free, and {floor} of that stay for the database and the shop's files. Free some space, or ask the administrator.",
+      "backup_upload_by_admin": "An uploaded backup is restored by the platform's administrator on request.",
+      "restore_safety_no_room": "A safety backup is taken before a restore, and it needs {need} on the server's disk. {free} are free, and {floor} of that stay for the database. Nothing was changed. Free some space and try again."
     },
     "col": {
       "started": "Started",
@@ -6311,7 +6314,17 @@
       "verifying": "Verifying",
       "done": "Done"
     },
-    "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here."
+    "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here.",
+    "room": {
+      "short": "The disk has room for about {fits} nightly backups, and {keep} are set.",
+      "shortHint": "There are {nights} now. One night's backups take {night}. {free} are free, and {floor} of that stay for the database, so that the shop can go on selling. When there is no room for the next backup, the oldest one is deleted; the last three nights always stay. A larger disk keeps more nights.",
+      "noneNight": "The nightly backup was not made: the disk has no room for it.",
+      "noneUpdate": "The server was not updated: the disk has no room for the backup that is made before an update.",
+      "noneHint": "It needs {need}. {free} are free, and {floor} of that stay for the database. The older backups that may be deleted are not enough: the last three nights always stay. Free some space on the server's disk, or give it a larger one. It is then tried again by itself.",
+      "reason": "No room on the disk: it needs {need}, and {free} are free, of which {floor} stay for the database.",
+      "reasonPlain": "This server has not enough free disk space for this backup.",
+      "serverEnded": "The server ended while the backup was being made."
+    }
   },
   "fiscalYear": {
     "subtitle": "Accounting periods, and which of them are closed to further change",
@@ -7195,7 +7208,8 @@
         "nothing_here": "Nothing of the organization is in this server's database.",
         "already_requested": "A removal has already been asked for."
       }
-    }
+    },
+    "backupRoom": "Room for backups"
   },
   "desktops": {
     "title": "Desktops",

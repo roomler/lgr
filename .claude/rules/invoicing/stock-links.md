@@ -226,3 +226,6 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **An edit that only gives or takes back a discount books the goods again** (`discountMoved`, `editBookedMovement`'s
   `recost`: the movement's own columns read the same). It is told from the bill as it was, not from the movement, so a save
   that changes nothing moves no average. A bill made from receipts re-costs nothing (D-2).
+- ⚠ **Such an edit, and one of the rate, writes `Invoice.recostDue` with itself** (`recostMark`, #1789), and only the re-booking
+  that finished takes it off, by its key: a save that finds one books the goods whatever it changed. In no answer (`select: false`).
+  Never set it on a document that no edit touched: goods booked before a discount counted would be costed again.

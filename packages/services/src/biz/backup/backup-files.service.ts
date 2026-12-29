@@ -29,13 +29,14 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { copyFile, mkdir, open, readdir, rename, stat, statfs, type FileHandle } from 'node:fs/promises'
+import { copyFile, mkdir, open, readdir, rename, stat, type FileHandle } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import zlib from 'node:zlib'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
-import { flushToDisk, hasItsEnd, openPart, writeZstdFile, type PartFile } from './whole-file.js'
+import { leftForDatabase, roomSaid, uploadsDisk } from './upload-disk.js'
+import { flushToDisk, hasItsEnd, openPart, writeZstdFile, type BeforeWriting, type PartFile } from './whole-file.js'
 
 export const FILES_SIDECAR_FORMAT = 'lgr-backup-files-1'
 
@@ -118,6 +119,26 @@ async function walk(root: string, prefix = '', skipTop: Set<string> = new Set())
   return out
 }
 
+/** The files a sidecar packs: the whole upload tree but the backups, or `docs/`. */
+async function filesToPack(orgId: string, wholeTree: boolean): Promise<Array<{ path: string; abs: string }>> {
+  const root = wholeTree ? orgUploadDir(orgId) : orgDocsDir(orgId)
+  return (await walk(root, '', wholeTree ? NOT_UPLOADS : new Set())).map(rel => ({ path: rel, abs: join(root, rel) }))
+}
+
+/** #1790: how much a sidecar would hold, and how much of it came or was changed after `since`. No file is read. */
+export async function sizeToPack(orgId: string, wholeTree: boolean, since?: Date): Promise<{ all: number; changed: number }> {
+  let all = 0
+  let changed = 0
+  for (const { abs } of await filesToPack(orgId, wholeTree)) {
+    const s = await statOrNull(abs)
+    if (!s) continue
+    all += s.size
+    // The change time too: a file that a restore or a move put there keeps the day it was written.
+    if (since && Math.max(s.mtimeMs, s.ctimeMs) >= since.getTime()) changed += s.size
+  }
+  return { all, changed }
+}
+
 export interface BuiltFilesSidecar {
   filename: string
   path: string
@@ -145,11 +166,10 @@ export async function buildFilesSidecar(
    * `entries` packs exactly those files instead, each at its path under the org's tree, read from
    * wherever it lies (FR-20.71: a mirror's content store, by hash, for a re-seed).
    */
-  opts: { subdir?: string; root?: 'docs' | 'org'; entries?: ReadonlyArray<{ path: string; abs: string }> } = {},
+  opts: { subdir?: string; root?: 'docs' | 'org'; entries?: ReadonlyArray<{ path: string; abs: string }>; beforeWriting?: BeforeWriting } = {},
 ): Promise<BuiltFilesSidecar> {
   const wholeTree = opts.root === 'org' || !!opts.entries
-  const docsRoot = wholeTree ? orgUploadDir(orgId) : orgDocsDir(orgId)
-  const files = opts.entries ?? (await walk(docsRoot, '', wholeTree ? NOT_UPLOADS : new Set())).map(rel => ({ path: rel, abs: join(docsRoot, rel) }))
+  const files = opts.entries ?? await filesToPack(orgId, wholeTree)
 
   const dir = join(config.upload.dir, String(orgId), 'backups', opts.subdir || '')
   await mkdir(dir, { recursive: true })
@@ -194,7 +214,7 @@ export async function buildFilesSidecar(
     }
   }
 
-  const { bytes, sha256 } = await writeZstdFile(absolutePath, lines(), { level: 19, mayReplace: true })
+  const { bytes, sha256 } = await writeZstdFile(absolutePath, lines(), { level: 19, mayReplace: true, beforeWriting: opts.beforeWriting })
 
   logger.info({ orgId, count, bytes, contentBytes }, 'Backup files sidecar written')
   return {
@@ -431,6 +451,8 @@ export interface FilesRestoreResult {
   checksumFailures: string[]
   /** Entries refused for naming outside the org's own `docs/` tree. */
   refused: string[]
+  /** Files that did not come because a folder stands where they belong, or a file where their folder does (#1790). The others came. */
+  blocked: string[]
   /** How many were left as they are because a file is there (`onlyMissing`). */
   left: number
   /** Lines that are no entry, and so name no file. */
@@ -471,9 +493,19 @@ async function shaOf(path: string): Promise<string> {
 /** A path's stat, or null when nothing is there. */
 const statOrNull = (path: string) =>
   stat(path).catch((e: any) => {
-    if (e?.code === 'ENOENT') return null
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
     throw e
   })
+
+/** Whether a folder stands where a file is to come, or a file where one of its folders is. */
+async function inTheWay(target: string): Promise<boolean> {
+  if ((await statOrNull(target))?.isDirectory()) return true
+  for (let dir = dirname(target); dir !== dirname(dir); dir = dirname(dir)) {
+    const there = await statOrNull(dir)
+    if (there) return !there.isDirectory()
+  }
+  return false
+}
 
 /**
  * K7a: the file at `target` kept at `rel` in `keepRoot` when it holds other bytes than what `comes`, written once and
@@ -526,7 +558,7 @@ export async function restoreFilesSidecar(
 ): Promise<FilesRestoreResult> {
   if (!opts.roomAsked) await assertRoomForFiles(absolutePath, targetOrgId, opts)
   let roots: FilesRoot | undefined
-  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [], left: 0, unreadable: 0, cut: !(await hasItsEnd(absolutePath)) }
+  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [], blocked: [], left: 0, unreadable: 0, cut: !(await hasItsEnd(absolutePath)) }
   const keepRoot = opts.keepDiffering ? resolve(opts.keepDiffering) : undefined
   const partsDir = join(orgUploadDir(targetOrgId), 'backups')
   await mkdir(partsDir, { recursive: true })
@@ -536,6 +568,10 @@ export async function restoreFilesSidecar(
     const target = typeof entry?.path === 'string' ? restoreTarget(roots!.root, entry.path, roots!.wholeTree) : null
     if (!target) {
       res.refused.push(String(entry?.path || '(nameless entry)'))
+      return null
+    }
+    if (await inTheWay(target)) {
+      res.blocked.push(entry.path)
       return null
     }
     if (opts.onlyMissing && (await statOrNull(target))) {
@@ -639,20 +675,12 @@ async function* headsOf(source: AsyncIterable<Buffer>): AsyncGenerator<{ entry: 
   if (length) yield ended()
 }
 
-/** The room on the disk of the uploads, or no limit where it does not say. An object, so that a test can stand a small disk in. */
-export const uploadsDisk = {
-  async free(): Promise<number> {
-    return statfs(config.upload.dir).then(d => d.bavail * d.bsize, () => Infinity)
-  },
-}
-/** What a restore's files leave free: the database writes on the same disk. Of a disk with less than twice this, half of what is free. */
-const LEAVE_FREE_BYTES = 1024 ** 3
-
 /**
  * Throws, in words, where the disk has no room for the files of a bundle (#1744): asked before anything is written. A file that is
- * there already takes only what it grows by, and the largest is there twice for a moment.
+ * there already takes only what it grows by, and the largest is there twice for a moment. `besides`: what the restore writes on that
+ * disk before them.
  */
-export async function assertRoomForFiles(absolutePath: string, targetOrgId: string, opts: { onlyMissing?: boolean } = {}): Promise<void> {
+export async function assertRoomForFiles(absolutePath: string, targetOrgId: string, opts: { onlyMissing?: boolean; besides?: number } = {}): Promise<void> {
   const free = await uploadsDisk.free()
   if (free === Infinity) return
   let roots: FilesRoot | undefined
@@ -669,9 +697,9 @@ export async function assertRoomForFiles(absolutePath: string, targetOrgId: stri
     grows += Math.max(0, bytes - (there ? there.size : 0))
     largest = Math.max(largest, bytes)
   }
-  const mib = (n: number) => `${Math.max(1, Math.round(n / 1024 / 1024))} MB`
-  if (grows + largest > free - Math.min(LEAVE_FREE_BYTES, free / 2)) {
-    throw Object.assign(new Error(`the files of this backup need ${mib(grows + largest)} on this server's disk, and ${mib(free)} are free, some of which it keeps for the database`), { code: 'restore_files_no_room' })
+  const room = { needBytes: grows + largest + (opts.besides ?? 0), freeBytes: free, floorBytes: await leftForDatabase() }
+  if (room.needBytes > free - room.floorBytes) {
+    throw Object.assign(new Error(`the files of this backup need ${roomSaid(room)}`), { code: 'restore_files_no_room', room })
   }
 }
 

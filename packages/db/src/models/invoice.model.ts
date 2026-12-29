@@ -294,6 +294,12 @@ export interface IInvoice extends Document {
    * org does not round.
    */
   roundsLines?: boolean
+  /**
+   * #1789: an edit moved what this bill's goods cost (a discount, its rate or its currency) and they are not booked again
+   * yet: that edit's own key, written with it and taken off by the re-booking that finished. Still here, that one failed,
+   * and the next save books them. The server's alone, and in no answer (`select: false`).
+   */
+  recostDue?: string
   subtotal: number
   discountTotal: number
   taxTotal: number
@@ -571,6 +577,7 @@ const invoiceSchema = new Schema<IInvoice>(
       },
     ],
     roundsLines: Boolean,
+    recostDue: { type: String, select: false },
     subtotal: { type: Number, default: 0 },
     discountTotal: { type: Number, default: 0 },
     taxTotal: { type: Number, default: 0 },

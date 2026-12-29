@@ -1,5 +1,6 @@
 import type { IInvoice, IStockMovement } from 'dal/entities'
-import { StockMovement } from 'db/models'
+import { randomUUID } from 'node:crypto'
+import { Invoice, StockMovement } from 'db/models'
 import { getRepos } from '../../context.js'
 import { costRateOf, documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement, receiptCostOf } from '../invoicing.service.js'
 import { IMPORT_MARKER, editBookedMovement, type EditedLine } from '../movement-edit.service.js'
@@ -30,7 +31,8 @@ import { logger } from '../../logger/logger.js'
  * - **What is compared.** A dispatch's or return's quantities by article; a receipt's quantities and costs, which are its
  *   prices, its discounts (#1782) and the rate they are turned into the org's currency by (#1784). A price changed on an invoice moves no goods and books nothing again.
  *   ⚠ A discount and a rate are compared with the document as it was, not with its movement: goods booked before either counted
- *   keep their cost on a save that changes nothing.
+ *   keep their cost on a save that changes nothing. So an edit that moves one leaves a mark (`recostDue`, #1789) until its
+ *   goods are booked again, and a save that finds one books them, whatever it changed itself.
  */
 
 /** Statuses whose stock is not the document's any more, or never was. */
@@ -49,6 +51,24 @@ const r4 = (n: unknown) => Math.round((Number(n) || 0) * 1e4) / 1e4
 
 /** Whether the document's prices are worth another amount in the org's currency than they were (#1784). */
 const rateMoved = async (before: IInvoice, after: IInvoice) => await costRateOf(before) !== await costRateOf(after)
+
+/**
+ * #1789: the mark an edit writes with itself where it moves what received goods cost by a discount or a rate, which no later
+ * save could tell from their movement. Undefined on every other edit. A key of its own, so that a re-booking takes off the
+ * mark of its own edit and never that of one made meanwhile.
+ */
+export async function recostMark(before: IInvoice, after: IInvoice): Promise<string | undefined> {
+  if (FOLLOWS_NOT.has(String(before.status)) || stockKindOf(before).type !== 'receipt') return undefined
+  const warehouses = new Set([...(before.lines ?? []), ...(after.lines ?? [])].map(l => String(l.warehouseId ?? '')))
+  return [...warehouses].some(w => discountMoved(before, after, w)) || await rateMoved(before, after) ? randomUUID() : undefined
+}
+
+/** The mark an earlier edit left: its goods were never booked again. */
+export async function recostDueOf(orgId: string, doc: IInvoice): Promise<string | undefined> {
+  if (stockKindOf(doc).type !== 'receipt') return undefined
+  const held = await Invoice.findOne({ _id: doc.id, orgId }, { recostDue: 1 }).lean<{ recostDue?: string }>().exec()
+  return held?.recostDue || undefined
+}
 
 /** The warehouse whose stock a movement of this kind moves. */
 const sideOf = (m: IStockMovement, side: 'from' | 'to') => String((side === 'from' ? m.fromWarehouseId : m.toWarehouseId) ?? '')
@@ -190,10 +210,17 @@ export interface StockFollowed {
 /**
  * Book the document's stock again as its edited lines say (after the document is written). Null when its stock does
  * not follow; what it did otherwise, each movement by its number.
+ *
+ * `mark`: the one the document carries now, taken off once this has finished; `due`: an earlier edit's goods were never
+ * booked again, so they are now (#1789).
  */
-export async function followDocumentStock(orgId: string, before: IInvoice, after: IInvoice, userId: string): Promise<StockFollowed | null> {
+export async function followDocumentStock(orgId: string, before: IInvoice, after: IInvoice, userId: string, { mark, due = false }: { mark?: string; due?: boolean } = {}): Promise<StockFollowed | null> {
+  const finished = async <T>(done: T): Promise<T> => {
+    if (mark) await Invoice.updateOne({ _id: after.id, orgId, recostDue: mark }, { $unset: { recostDue: 1 } }).exec()
+    return done
+  }
   const planned = await planOf(orgId, before, after)
-  if (!planned) return null
+  if (!planned) return finished(null)
   if ('refusal' in planned) {
     logger.warn({ orgId, documentId: after.id, code: planned.refusal.code }, 'document-stock: the edited lines would not book, the stock stays as it is')
     return null
@@ -204,7 +231,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
   // A return into our stock arrives at what the goods left at, never at its price (`returnCostOf`).
   const comesBackAt = kind.type === 'return' && kind.side === 'to' ? await returnCostOf(after, r) : null
   const withCost = kind.type === 'receipt'
-  const reRated = withCost && await rateMoved(before, after)
+  const reRated = withCost && (due || await rateMoved(before, after))
   const receivedAt = withCost ? await receiptCostOf(after, target, r, { booked }) : null
 
   for (const [warehouseId, m] of booked) {
@@ -234,5 +261,5 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
   if (done.edited.length || done.reverted.length || done.booked.length) {
     logger.info({ orgId, documentId: after.id, ...done }, 'document-stock: the stock follows the edited document')
   }
-  return done
+  return finished(done)
 }

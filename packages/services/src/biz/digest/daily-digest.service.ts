@@ -39,7 +39,7 @@ import { ALARM_AT } from '../node/node-alarms.js'
 import { queryAuditLogs } from '../audit-log.service.js'
 import { localDayEnd, localDayStart, zoneOrBulgarian } from '../local-day.js'
 import {
-  readArchiveTriggers, readBackupStatus, readOrgBackupRun, readOrgRestores,
+  readArchiveTriggers, readBackupStatus, readOrgBackupRun, readOrgRestores, roomTold,
 } from '../backup/backup-status.service.js'
 import { effectiveMethods, bucketFor } from '../reports/sales-history.report.js'
 import { moneySign, signedAmount } from '../money-sign.js'
@@ -836,6 +836,10 @@ export async function buildServerSection(orgId: string, input: ServerSectionInpu
     alarms.push('backup_stale')
   }
 
+  // #1790: said while there is room for some, when a person can still give the disk more.
+  const backupRoom = await roomTold(orgId)
+  if (backupRoom) alarms.push('backup_room')
+
   const oldestAge = queued ? ms(oldest?.createdAt) : undefined
   if ((oldestAge ?? 0) > lagMs) alarms.push('queued_old')
 
@@ -843,6 +847,7 @@ export async function buildServerSection(orgId: string, input: ServerSectionInpu
     ...(heard !== undefined ? { heardHours: hours(heard) } : {}),
     ...(mirror ? { mirror } : {}),
     ...(backupAge !== undefined ? { backupHours: hours(backupAge) } : {}),
+    ...(backupRoom ? { backupRoom } : {}),
     queued,
     ...(oldestAge !== undefined ? { oldestQueuedHours: hours(oldestAge) } : {}),
     alarms,

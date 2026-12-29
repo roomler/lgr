@@ -185,8 +185,8 @@ export async function writeFencedExport(
   const head = ((await db.collection<any>(ORGS).findOne({ orgId }, { projection: { seq: 1 } })) as any)?.seq ?? 0
   const above = aboveCutoff(h.cutoff, h.journalEpoch)
   const digests: Digests = {}
-  const deleted = section()
-  const files = section()
+  let deleted = section()
+  let files = section()
   const deletions: string[] = []
   const paths = new Map<string, NamedFile>()
   let left: LeftOutFile[] = []
@@ -301,6 +301,9 @@ export async function writeFencedExport(
     needs = 0
     deletions.length = 0
     paths.clear()
+    // A small export has these closed before the first byte of it is written.
+    deleted = section()
+    files = section()
     for await (const _ of lines()) { /* counted, written nowhere */ }
     throw new NoRoomError(needs)
   }

@@ -55,7 +55,8 @@ import { rewritten } from './restore-remap.js'
 import { openBundle, ReaderEndedError, type OpenedBundle } from './bundle-rows.js'
 import { inTurn, personOf, timeFor } from './restore-queue.js'
 import { asKept } from './restore-report.js'
-import { filesBundlesOf, pruneSafety } from './backup-uploads.js'
+import { roomForRows, withinSafetyRoom } from './backup-room.js'
+import { filesBundlesOf, pruneRestoreHalves, pruneSafety } from './backup-uploads.js'
 import { insertDocs, putBack } from './restore-insert.js'
 import { assertOnlyRestore, keepAlive } from './restore-alive.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, liveInviteCodes, membershipWarnings, rowsToWrite, sectionKept, untrustedPlan, withoutCredentials } from './restore-bounds.js'
@@ -452,13 +453,11 @@ async function takeSafetyBundle(orgId: string): Promise<{
 }> {
   const now = new Date()
   const date = now.toISOString().slice(0, 10)
-  const built = await buildBundle(orgId, {
-    kind: 'full',
-    date,
-    subdir: 'safety',
+  const built = await withinSafetyRoom(orgId, beforeWriting => buildBundle(orgId, {
+    kind: 'full', date, subdir: 'safety', beforeWriting,
     level: SAFETY_LEVEL,
     filenameSuffix: `pre-restore-${now.toISOString().replace(/[:.]/g, '-')}`,
-  })
+  }))
   let copy: OpenedBundle | undefined
   try {
     copy = await openBundle(built.absolutePath, { expectedSha: built.sha256, own: true })
@@ -609,7 +608,7 @@ async function filesPlan(orgId: string, bundlePath: string, ofOrg: string, bound
   const plan = { path: sidecar.path, onlyMissing: sidecar.uploaded && bounded }
   try {
     if (sidecar.uploaded) await assertUploadedSidecar(sidecar.path, ofOrg)
-    await assertRoomForFiles(sidecar.path, orgId, plan)
+    await assertRoomForFiles(sidecar.path, orgId, { ...plan, besides: (await roomForRows(orgId)).making })
     return plan
   } catch (e: any) {
     if (e?.code === 'restore_files_no_room') throw Object.assign(e, { message: `${e.message}. Nothing was changed` })
@@ -727,6 +726,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
 
   try {
     await assertOnlyRestore(orgId, row._id)   // #1729
+    await pruneRestoreHalves(orgId)
     // ── FR-13.31: integrity, again, on the artifact as it is RIGHT NOW ──────────
     const rows = opened = await openBundle(resolved.absolutePath, { expectedSha: actualSha })
     boundTime(rows)
@@ -956,6 +956,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
           if (fr.refused.length) {
             warnings.push(`${fr.refused.length} entries in the files sidecar named a path outside this org and were refused`)
           }
+          if (fr.blocked.length) warnings.push(`${fr.blocked.length} files did not come, because a folder stands where they belong: ${fr.blocked.slice(0, 10).join(', ')}`)
           // The line a cut went through is one of them, and the cut is said already.
           if (fr.unreadable && !fr.cut) warnings.push(`${fr.unreadable} entries in the files sidecar could not be read, and their files were not restored`)
         } catch (e: any) {
