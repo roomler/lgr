@@ -7,7 +7,8 @@
 //!   administrators alone (FR-20.14), and the service may modify it.
 //! - **Linux:** `lgr-server.service`, `User=lgr`, `Restart=always`, and `RestartPreventExitStatus=7 8`:
 //!   a configuration error or a deliberate refusal is not retried by systemd either.
-//! - **macOS:** the LaunchDaemon `ai.lgrai.server`, as `_lgrserver`.
+//! - **macOS:** the LaunchDaemon `ai.lgrai.server`, as `_lgrserver`, and beside it the update helper's
+//!   (`launchd.rs`). `packaging/macos/` holds both, as `service install` writes them.
 //!
 //! The MSI (plan step P1-7) calls `service install --no-start` from a deferred custom action and
 //! starts the service itself afterwards (roomler's `wix-perMachine`: a service started inside the
@@ -218,11 +219,20 @@ pub fn launchd_plist(exe: &Path, user: &str, data: &Path) -> String {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
+  <!-- The most launchd honours; above it, it says 60 all the same. -->
+  <key>ExitTimeOut</key><integer>{exit}</integer>
+  <!-- As the systemd unit's LimitNOFILE: launchd's own is 256, and the database asks for 64000. -->
+  <key>SoftResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>{files}</integer></dict>
+  <key>HardResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>{files}</integer></dict>
 </dict>
 </plist>
 "#,
-        exe = exe.display(),
-        data = data.display(),
+        exe = crate::launchd::xml(&exe.display().to_string()),
+        data = crate::launchd::xml(&data.display().to_string()),
+        exit = crate::launchd::EXIT_LIMIT.as_secs(),
+        files = UNIT_OPEN_FILES,
     )
 }
 
@@ -521,7 +531,7 @@ pub mod platform {
     use anyhow::Context;
 
     #[cfg(target_os = "macos")]
-    const USER: &str = "_lgrserver";
+    const USER: &str = crate::launchd::USER;
     #[cfg(not(target_os = "macos"))]
     const USER: &str = "lgr";
 
@@ -537,11 +547,43 @@ pub mod platform {
         std::process::Command::new("id").arg(user).output().map(|o| o.status.success()).unwrap_or(false)
     }
 
+    /// The service's own account and group: hidden, no password, no shell, no home.
+    #[cfg(target_os = "macos")]
+    fn create_user() -> Result<()> {
+        let list = |what: &str, key: &str| -> Result<String> {
+            Ok(String::from_utf8_lossy(&std::process::Command::new("/usr/bin/dscl").args([".", "-list", what, key]).output().context("running dscl")?.stdout).into_owned())
+        };
+        let id = crate::launchd::free_id(&list("/Users", "UniqueID")?, &list("/Groups", "PrimaryGroupID")?).context("no free id for the service's account")?.to_string();
+        let (user, group) = (&*format!("/Users/{USER}"), &*format!("/Groups/{USER}"));
+        for args in [
+            vec![group],
+            vec![group, "PrimaryGroupID", &id],
+            vec![user],
+            vec![user, "UniqueID", &id],
+            vec![user, "PrimaryGroupID", &id],
+            vec![user, "UserShell", "/usr/bin/false"],
+            vec![user, "NFSHomeDirectory", "/var/empty"],
+            vec![user, "RealName", DISPLAY_NAME],
+            vec![user, "IsHidden", "1"],
+        ] {
+            sh("/usr/bin/dscl", &[&[".", "-create"], args.as_slice()].concat())?;
+        }
+        Ok(())
+    }
+
+    /// launchd refuses a definition others than root may write.
+    #[cfg(target_os = "macos")]
+    fn write_plist(file: &Path, text: &str) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
+        Ok(std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))?)
+    }
+
     pub fn install(data: &Path, start: bool) -> Result<()> {
-        let exe = std::env::current_exe()?;
+        let exe = crate::install::this_exe()?;
         if !user_exists(USER) {
             #[cfg(target_os = "macos")]
-            anyhow::bail!("the service user {USER} does not exist: the installer creates it (plan step P1-7)");
+            create_user()?;
             #[cfg(not(target_os = "macos"))]
             sh("useradd", &["--system", "--home-dir", &data.to_string_lossy(), "--shell", "/usr/sbin/nologin", USER])?;
         }
@@ -551,9 +593,24 @@ pub mod platform {
         sh("chmod", &["0700", &data.join("keys").to_string_lossy()])?;
         #[cfg(target_os = "macos")]
         {
-            let plist = "/Library/LaunchDaemons/ai.lgrai.server.plist";
-            std::fs::write(plist, launchd_plist(&exe, USER, data))?;
-            sh("launchctl", &["bootstrap", "system", plist])?;
+            use crate::launchd::{helper_plist, live::launchctl, load, plist_of, HELPER_LABEL, LABEL};
+            let clock = &mut crate::helper::Wall(std::time::Instant::now());
+            // An installed server is named by its links, so a switch moves them and never the plist.
+            let root = crate::install::Root::here();
+            let program = root.as_ref().map_or(exe, |r| r.0.join("current").join(crate::install::exe_name()));
+            let plist = plist_of(LABEL);
+            write_plist(&plist, &launchd_plist(&program, USER, data))?;
+            if let Some(root) = &root {
+                let helper = plist_of(HELPER_LABEL);
+                write_plist(&helper, &helper_plist(&root.0.join("lkg").join(crate::install::exe_name()), &root.0, data))?;
+                if start {
+                    load(&mut launchctl, HELPER_LABEL, &helper, clock)?;
+                }
+            }
+            // Not started: launchd loads both at the next boot.
+            if start {
+                load(&mut launchctl, LABEL, &plist, clock)?;
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -576,8 +633,10 @@ pub mod platform {
     pub fn uninstall() -> Result<()> {
         #[cfg(target_os = "macos")]
         {
-            let _ = sh("launchctl", &["bootout", "system/ai.lgrai.server"]);
-            let _ = std::fs::remove_file("/Library/LaunchDaemons/ai.lgrai.server.plist");
+            // The helper first: it would start the service again.
+            crate::pointer::remove_helper()?;
+            crate::launchd::bootout(&mut crate::launchd::live::launchctl, crate::launchd::LABEL, &mut crate::helper::Wall(std::time::Instant::now()))?;
+            let _ = std::fs::remove_file(crate::launchd::plist_of(crate::launchd::LABEL));
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -595,6 +654,8 @@ pub mod platform {
     /// What systemd or launchd starts: the supervisor in the foreground, stopped by SIGTERM. It
     /// starts again in place, as the same process, for a library a security update replaced (#370).
     pub fn run() -> Result<()> {
+        #[cfg(target_os = "macos")]
+        crate::launchd::live::clear_leftovers();
         let code = crate::night_restart::run_or_reexec(|| {
             crate::run_supervisor_blocking(async {
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
@@ -748,7 +809,7 @@ mod tests {
         assert!(removal < postrm.find("systemctl daemon-reload").unwrap(), "before the reload");
         // #1414 (F1): the helper's own restart, the same way.
         let helper = "/etc/systemd/system/lgr-server-update.service.d/restart.conf";
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         assert_eq!(helper, crate::pointer::HELPER_RESTART_DROPIN);
         assert!(uninstall.contains("super::remove_stop_limit(Path::new(crate::pointer::HELPER_RESTART_DROPIN));"), "{uninstall}");
         let block = format!("if [ \"$1\" = remove ] || [ \"$1\" = purge ] || [ \"$1\" = 0 ]; then\n  rm -f {helper}\n  rmdir {} 2>/dev/null || true\nfi\n", Path::new(helper).parent().unwrap().display());
@@ -823,5 +884,17 @@ mod tests {
         assert!(plist.contains("<key>KeepAlive</key><true/>"));
         assert!(plist.contains("<key>UserName</key><string>_lgrserver</string>"));
         assert!(plist.contains("<string>service</string><string>run</string>"));
+        assert_eq!(plist.matches("<key>NumberOfFiles</key><integer>65536</integer>").count(), 2);
+        assert!(plist.contains("<key>ExitTimeOut</key><integer>60</integer>"), "what launchd caps it at");
+    }
+
+    /// The two LaunchDaemons the package carries are the ones `service install` writes.
+    #[test]
+    fn the_packaged_launch_daemons_are_the_ones_install_writes() {
+        let (root, data) = (Path::new("/opt/lgr-server"), Path::new("/Library/Application Support/LGR"));
+        let server = include_str!("../packaging/macos/ai.lgrai.server.plist").replace("\r\n", "\n");
+        assert_eq!(server, launchd_plist(Path::new("/opt/lgr-server/current/lgr-server"), "_lgrserver", data));
+        let helper = include_str!("../packaging/macos/ai.lgrai.server.update.plist").replace("\r\n", "\n");
+        assert_eq!(helper, crate::launchd::helper_plist(Path::new("/opt/lgr-server/lkg/lgr-server"), root, data));
     }
 }

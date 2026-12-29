@@ -8,6 +8,7 @@
 //!   it asks for an update, it never names one.
 //! - **Linux:** `current` and `lkg` are symlinks under the root, renamed over atomically; the units
 //!   the package ships name them (`/opt/lgr-server/current/lgr-server service run`).
+//! - **macOS:** the same two links; the LaunchDaemons name them (`launchd.rs`).
 //! - **The firewall rule** "LGR Server (LAN)" follows the service's image on Windows (FR-20.92): a
 //!   rule naming a program path would otherwise admit the tills to the first version only.
 
@@ -78,7 +79,7 @@ pub fn wait_for_stop(clock: &mut dyn crate::helper::Clock, stopped: &mut dyn FnM
 /// `NRestarts` exists since systemd 235 (2017). An older one leaves it out, and the helper then
 /// counts every new process, as it always did: ⚠ never `ActiveState=deactivating` as "stopped in
 /// order", which systemd also passes through while it clears a crashed process's children.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn observed_from_show(text: &str) -> Observed {
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").trim().to_string();
     let pid = get("MainPID").parse::<u32>().ok().filter(|&p| p != 0);
@@ -149,7 +150,7 @@ pub fn rule_change(server_running: bool) -> RuleChange {
 
 /// B47 mend 5 (F3): a span as `systemctl show` writes it (`10h`, `45min`, `1h 30min`, `90s`,
 /// `500ms`), in whole seconds; None for `infinity`, nothing, or what it cannot read.
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn timespan_secs(text: &str) -> Option<u64> {
     let mut total = 0f64;
     let mut any = false;
@@ -178,7 +179,7 @@ pub fn timespan_secs(text: &str) -> Option<u64> {
 /// #1414 (F1): the systemd release from which a `Type=oneshot` unit may say `Restart=on-failure`. An
 /// older one refuses to load such a unit at all, and the helper would then never run again: the
 /// drop-in is written only from it on ([`helper_can_restart`]).
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub const SYSTEMD_ONESHOT_RESTART: u32 = 244;
 
 /// #1414 (F1): how long after a run of the helper ended abnormally (killed, out of memory, its unit's
@@ -187,7 +188,7 @@ pub const SYSTEMD_ONESHOT_RESTART: u32 = 244;
 pub const HELPER_RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// #1414 (F1): systemd's release, from `systemctl --version`'s first line (`systemd 255 (255.4-1ubuntu8)`).
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn systemd_release(text: &str) -> Option<u32> {
     text.lines().next()?.strip_prefix("systemd ")?.split_whitespace().next()?.parse().ok()
 }
@@ -195,7 +196,7 @@ pub fn systemd_release(text: &str) -> Option<u32> {
 /// #1414 (F1): the drop-in the helper writes beside its own unit while the update state marks what a
 /// run must take up ([`HELPER_RESTART_AFTER`]). Its default start limit (5 in 10 s) is never reached a
 /// minute apart.
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn helper_restart_dropin() -> String {
     format!(
         "# Written by the LGR Server update helper (#1414) while a switch, a way back, a return or a start of\n\
@@ -211,7 +212,7 @@ pub fn helper_restart_dropin() -> String {
 /// #1414 (F1): `file` made to say `wanted` (None: taken away, and its folder when nothing else is in
 /// it), and systemd made to read it again (`reload`) when it changed. `true` when it changed. A reload
 /// that fails puts back what was there, so the next run writes and reloads once more.
-#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn keep_dropin(file: &Path, wanted: Option<&str>, reload: &mut dyn FnMut() -> Result<()>) -> Result<bool> {
     let was = std::fs::read_to_string(file).ok();
     if was.as_deref() == wanted {
@@ -557,8 +558,12 @@ mod windows {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    #[cfg(target_os = "macos")]
+    pub use crate::launchd::live::{helper_can_restart, helper_restart_in_force, helper_run_limit, keep_helper_restart, observe, remove_helper, restart, start_helper};
 
+    #[cfg(target_os = "linux")]
     pub const UNIT: &str = "lgr-server.service";
+    #[cfg(target_os = "linux")]
     pub const HELPER_UNIT: &str = "lgr-server-update.service";
 
     /// Point `<root>/<name>` at `versions/<version>`: a new link renamed over the old one.
@@ -587,6 +592,7 @@ mod unix {
 
     /// `systemctl <args>`'s answer: also what the update helper reads the service's configuration
     /// from (`service_env.rs`).
+    #[cfg(target_os = "linux")]
     pub fn systemctl(args: &[&str]) -> Result<String> {
         let out = std::process::Command::new("systemctl").args(args).output().context("running systemctl")?;
         if !out.status.success() {
@@ -600,6 +606,7 @@ mod unix {
         Path::new("/run/systemd/system").is_dir()
     }
 
+    #[cfg(target_os = "linux")]
     pub fn observe() -> Result<Observed> {
         let text = systemctl(&["show", UNIT, "--property=ActiveState,SubState,MainPID,NRestarts"])?;
         Ok(super::observed_from_show(&text))
@@ -607,6 +614,7 @@ mod unix {
 
     /// ⚠ `--no-block`: the unit pulls the helper in (Wants=), and the helper is what asks. Waiting for
     /// the restart's jobs would be the helper waiting for itself.
+    #[cfg(target_os = "linux")]
     pub fn restart() -> Result<()> {
         systemctl(&["--no-block", "restart", UNIT]).map(|_| ())
     }
@@ -620,6 +628,7 @@ mod unix {
     /// B47 mend 5 (F3): how long systemd lets a run of the helper last (its unit's `TimeoutStartSec`,
     /// 10 hours, 45 minutes on a master whose last package is older), after which it ends it; None
     /// when it sets none or cannot be asked.
+    #[cfg(target_os = "linux")]
     pub fn helper_run_limit() -> Option<std::time::Duration> {
         let text = systemctl(&["show", HELPER_UNIT, "--property=TimeoutStartUSec"]).ok()?;
         let value = text.lines().find_map(|l| l.strip_prefix("TimeoutStartUSec="))?;
@@ -628,15 +637,18 @@ mod unix {
 
     /// ⚠ A start asked while a run of the oneshot is ending merges into that run and starts nothing:
     /// a person's command checks afterwards that a run took its mark up (`helper.rs#handed_over`, #1414).
+    #[cfg(target_os = "linux")]
     pub fn start_helper() -> Result<()> {
         systemctl(&["--no-block", "start", HELPER_UNIT]).map(|_| ())
     }
 
     /// #1414 (F1): where the helper writes its own restart beside its unit ([`super::helper_restart_dropin`]).
+    #[cfg(target_os = "linux")]
     pub const HELPER_RESTART_DROPIN: &str = "/etc/systemd/system/lgr-server-update.service.d/restart.conf";
 
     /// #1414 (F1): whether systemd here may start the helper's oneshot unit again by itself
     /// (`Restart=on-failure`, systemd 244 and later; an older one refuses to load the unit at all).
+    #[cfg(target_os = "linux")]
     pub fn helper_can_restart() -> bool {
         has_systemd() && systemctl(&["--version"]).ok().and_then(|t| super::systemd_release(&t)).is_some_and(|r| r >= super::SYSTEMD_ONESHOT_RESTART)
     }
@@ -644,16 +656,19 @@ mod unix {
     /// #1414 (F1): the helper's unit started again by systemd after an abnormal end (`on`: the drop-in
     /// written, where systemd may), or not (taken away). `true` when it changed. `systemctl stop` (a
     /// person's) is never followed by a restart: systemd restarts only a unit that was not asked to stop.
+    #[cfg(target_os = "linux")]
     pub fn keep_helper_restart(on: bool) -> Result<bool> {
         let wanted = (on && helper_can_restart()).then(super::helper_restart_dropin);
         super::keep_dropin(Path::new(HELPER_RESTART_DROPIN), wanted.as_deref(), &mut || systemctl(&["daemon-reload"]).map(|_| ()))
     }
 
     /// #1414 (F1): whether systemd starts the helper again after an abnormal end now, by what it read.
+    #[cfg(target_os = "linux")]
     pub fn helper_restart_in_force() -> bool {
         systemctl(&["show", HELPER_UNIT, "--property=Restart"]).is_ok_and(|t| t.lines().any(|l| l.trim() == "Restart=on-failure"))
     }
 
+    #[cfg(target_os = "linux")]
     pub fn remove_helper() -> Result<()> {
         let _ = systemctl(&["stop", HELPER_UNIT]);
         Ok(())

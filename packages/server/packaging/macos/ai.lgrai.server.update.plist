@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.lgrai.server.update</string>
+  <key>ProgramArguments</key>
+  <array><string>/opt/lgr-server/lkg/lgr-server</string><string>update-helper</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>LGR_SERVER_DATA</key><string>/Library/Application Support/LGR</string></dict>
+  <key>RunAtLoad</key><true/>
+  <!-- The service's user may touch this file. That only starts the helper, which reads nothing from it. -->
+  <key>WatchPaths</key>
+  <array><string>/Library/Application Support/LGR/run/update-wake</string></array>
+  <!-- There only while the update state marks what a run must take up. In a folder only root writes. -->
+  <key>KeepAlive</key>
+  <dict><key>PathState</key><dict><key>/opt/lgr-server/update/helper-restart</key><true/></dict></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>

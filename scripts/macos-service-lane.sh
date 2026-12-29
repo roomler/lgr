@@ -1,0 +1,109 @@
+#!/bin/bash
+# FR-20.141 (B26): a master's server on a real macOS, under the real launchd. Run by
+# .github/workflows/server-macos.yml, as a person who may sudo, on a machine that is thrown away.
+#
+#   scripts/macos-service-lane.sh <lgr-server> <server package> <bun> <mongod>
+#
+# Installed as a LaunchDaemon; the database and the API up, as the service's own user; a switch to a
+# new version and its confirmation; a version that crashes and the way back; a supervisor killed; a stop
+# by hand; removed with the data kept. No signature is checked here: `update install-bundle` is the package's.
+set -euo pipefail
+BIN=$1 PACKAGE=$2 BUN=$3 MONGOD=$4
+ROOT=/opt/lgr-server DATA="/Library/Application Support/LGR" JOB=system/ai.lgrai.server
+WORK=$(mktemp -d)
+say() { echo; echo "== $(date +%T) $*"; }
+fail() {
+  echo "FAILED: $*"
+  sudo launchctl print $JOB | head -40 || true
+  sudo tail -n 60 "$DATA"/logs/*.log $ROOT/update/helper.log 2>/dev/null || true
+  sudo cat $ROOT/update/state.json 2>/dev/null || true
+  exit 1
+}
+# until <seconds> <what> <command...>
+until_true() {
+  local left=$1 what=$2; shift 2
+  while ! "$@" >/dev/null 2>&1; do
+    left=$((left - 1)); [ "$left" -gt 0 ] || fail "$what"
+    sleep 1
+  done
+  echo "ok: $what"
+}
+status() { sudo $ROOT/current/lgr-server status --json; }
+# The home that runs, its database and its API up, and the API's own health asked by the supervisor.
+serves() { status | jq -e --arg v "$1" '.homeVersion == $v and .api.ok == true and ([.children[]? | select(.state == "running")] | length >= 2)'; }
+is_current() { [ "$(readlink $ROOT/current)" = "versions/$1" ]; }
+good() { sudo jq -e --arg v "$1" '.lastKnownGood == $v and .current == $v' $ROOT/update/state.json; }
+gone() { ! pgrep -u _lgrserver -f "$ROOT/versions/"; }
+pid() { sudo launchctl print $JOB | awk '/^\tpid = /{print $3}'; }
+
+bundle() { # <version> [<a program in place of the supervisor's service run>]
+  local v=$1 top="$WORK/lgr-server-$1"
+  mkdir -p "$top/bin"
+  cp "$BIN" "$top/lgr-server"; cp "$BUN" "$top/bin/bun"; cp "$MONGOD" "$top/bin/mongod"; cp -R "$PACKAGE" "$top/package"
+  if [ -n "${2:-}" ]; then printf '%s\n' "$2" > "$top/lgr-server"; fi
+  chmod 755 "$top/lgr-server" "$top/bin/bun" "$top/bin/mongod"
+  local json files bytes size=0 next
+  files=$(($(find "$top" -type f | wc -l) + 1)); bytes=$(find "$top" -type f -exec stat -f %z {} + | awk '{s+=$1} END {printf "%.0f", s}')
+  # HOME.json counts itself.
+  while :; do
+    json=$(printf '{"name":"lgr-server","version":"%s","target":"macos-arm64","mongod":"7.0.30","mongodOpens":["6.0","7.0"],"files":%d,"bytes":%d}' "$v" "$files" $((bytes + size)))
+    next=${#json}; [ "$next" = "$size" ] && break; size=$next
+  done
+  printf %s "$json" > "$top/HOME.json"
+  COPYFILE_DISABLE=1 tar -czf "$WORK/$v.tar.gz" --uid 0 --gid 0 -C "$WORK" "lgr-server-$v"
+  rm -rf "$top"
+}
+
+say "the first install"
+bundle 1.0.0
+sudo mkdir -p $ROOT/installer $ROOT/update
+sudo cp "$BIN" $ROOT/installer/lgr-server
+echo '{"cleanSecs":20,"deadlineSecs":240,"downSecs":60,"crashLimit":3,"crashWindowSecs":120}' | sudo tee $ROOT/update/helper.json >/dev/null
+sudo $ROOT/installer/lgr-server update install-bundle "$WORK/1.0.0.tar.gz"
+sudo $ROOT/installer/lgr-server service install
+until_true 120 "1.0.0 runs under launchd, its database and its API with it" serves 1.0.0
+status | jq '{homeVersion, api, children: [.children[] | {name, state, pid}]}'
+until_true 90 "1.0.0 is known good" good 1.0.0
+
+say "whose it is"
+ps -axo user=,comm= | grep "$ROOT/versions/" | sort | uniq -c
+[ -z "$(ps -axo user=,comm= | grep "$ROOT/versions/1.0.0/bin/" | grep -v '^_lgrserver ')" ] || fail "a child runs as another user"
+for f in "$DATA" "$DATA/keys" "$DATA/db"; do
+  if sudo -u nobody ls "$f" >/dev/null 2>&1; then fail "another user reads $f"; fi
+done
+[ -z "$(sudo find $ROOT -user _lgrserver | head -1)" ] || fail "the service's user owns part of the program"
+sudo launchctl print $JOB | grep -E 'exit timeout|username'
+sudo plutil -lint /Library/LaunchDaemons/ai.lgrai.server.plist /Library/LaunchDaemons/ai.lgrai.server.update.plist
+
+say "a new version: switched to, watched, confirmed"
+before=$(pid); bundle 1.0.1
+sudo $ROOT/installer/lgr-server update install-bundle --start "$WORK/1.0.1.tar.gz"
+until_true 120 "1.0.1 serves" serves 1.0.1
+[ "$(pid)" != "$before" ] || fail "the same process still runs"
+until_true 90 "1.0.1 is confirmed" good 1.0.1
+if sudo test -e $ROOT/update/helper-restart; then sleep 5; fi
+if sudo test -e $ROOT/update/helper-restart; then fail "the helper's restart mark stays with nothing marked"; fi
+
+say "a version that crashes: the way back"
+bundle 1.0.2 $'#!/bin/bash\nsleep 1; exit 3'
+sudo $ROOT/installer/lgr-server update install-bundle --start "$WORK/1.0.2.tar.gz"
+until_true 30 "the service is pointed at 1.0.2" is_current 1.0.2
+until_true 120 "gone back to 1.0.1" is_current 1.0.1
+until_true 120 "1.0.1 serves again" serves 1.0.1
+sudo jq '{current, lastKnownGood, failed}' $ROOT/update/state.json
+
+say "a supervisor that is killed: what it left is ended, and it serves again"
+sudo kill -9 "$(pid)"; sleep 1
+until_true 120 "1.0.1 serves after the kill" serves 1.0.1
+[ "$(pgrep -u _lgrserver -x mongod | wc -l)" -eq 1 ] || fail "not one database runs"
+sudo grep -h "ended without its children" "$DATA"/logs/*.log | tail -1 || true
+
+say "removed, the data kept"
+sudo $ROOT/installer/lgr-server service uninstall
+if sudo launchctl print $JOB >/dev/null 2>&1; then fail "the service is still loaded"; fi
+if sudo launchctl print $JOB.update >/dev/null 2>&1; then fail "the helper is still loaded"; fi
+until_true 10 "nothing of it runs" gone
+ls /Library/LaunchDaemons | grep lgrai && fail "a definition stayed"
+sudo test -d "$DATA/db" -a -d "$DATA/keys" || fail "the data went with it"
+sudo du -sh "$DATA/db"
+echo "PASSED"

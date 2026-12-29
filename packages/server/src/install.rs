@@ -51,9 +51,19 @@ pub fn this_target() -> &'static str {
         "linux-x64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "linux-arm64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
     } else {
         "unsupported"
     }
+}
+
+/// This program's own file, inside its `versions/<v>`. ⚠ macOS answers with the path it was started by,
+/// `current/lgr-server`: a link, which a switch moves under a process that still runs. Linux's
+/// `/proc/self/exe` has followed it.
+pub fn this_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if cfg!(target_os = "macos") { exe.canonicalize() } else { Ok(exe) }
 }
 
 pub fn exe_name() -> &'static str {
@@ -112,7 +122,7 @@ impl Root {
         if let Some(r) = std::env::var_os("LGR_SERVER_ROOT") {
             return Some(Root(PathBuf::from(r)));
         }
-        Root::of_exe(&std::env::current_exe().ok()?)
+        Root::of_exe(&this_exe().ok()?)
     }
 
     /// The version directories that are complete installs, newest first.

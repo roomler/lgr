@@ -23,6 +23,7 @@ mod https;
 mod ingress;
 mod instance;
 mod lan_clone;
+mod launchd;
 mod install;
 mod ipc;
 mod licence;
@@ -826,7 +827,7 @@ fn ask(request: ipc::Request) -> Result<ipc::Response> {
 /// The package's own copy (`installer/`) runs what a package runs; anything else is handed to the
 /// version the service runs, so `installer\lgr-server.exe status` on Windows is the current one's.
 fn hand_to_current(cli: &Cli) -> Option<i32> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = install::this_exe().ok()?;
     if exe.parent()?.file_name()? != install::INSTALLER_DIR {
         return None;
     }

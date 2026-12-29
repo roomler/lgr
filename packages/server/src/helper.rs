@@ -1294,7 +1294,7 @@ fn watch_after_a_way_back(t: &Tuning, version: &str) {
 
 /// Remove what the state does not keep, and what an interrupted install left beside the versions.
 fn prune(root: &Root, state: &UpdateState) {
-    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let here = install::this_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
     for v in install::to_prune(&root.installed(), state) {
         let dir = root.version_dir(&v);
         if here.as_deref() == Some(dir.as_path()) {
@@ -2003,9 +2003,9 @@ fn owed_restart(root: &Root, world: &dyn World, now: &dyn Fn() -> i64) -> Result
 
 /// The helper's work: watch the switch in flight, if there is one, to its end.
 pub fn run(root: &Root) -> Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     let systemd = pointer::has_systemd();
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     let systemd = true;
     if !begin(systemd, &mut keep_unit_stop_limit) {
         return Ok(());
@@ -2602,7 +2602,7 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
 fn back_word(state: &UpdateState, to: &str, now: i64, restarts: bool) -> String {
     let v = &state.current;
     let since = state.confirmation.as_ref().filter(|c| c.version == *v).map(|c| span(now.saturating_sub(c.at).max(0) as u64)).map_or_else(String::new, |s| format!(", confirmed {s} ago"));
-    let stop = if cfg!(windows) { "`Stop-Service LGRServerUpdate`" } else { "`systemctl stop lgr-server-update`" };
+    let stop = if cfg!(windows) { "`Stop-Service LGRServerUpdate`" } else if cfg!(target_os = "macos") { "`launchctl bootout system/ai.lgrai.server.update`" } else { "`systemctl stop lgr-server-update`" };
     let unwoken = match (wakes_for_a_mark(to), restarts) {
         (true, _) => String::new(),
         (false, true) => format!(
@@ -2814,10 +2814,10 @@ fn apply_ended(state: &UpdateState, version: &str, from: &str) -> Option<String>
 }
 
 /// B47 mend 5 (F5): how a person starts the service by hand, on this platform.
-const START_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServer` in an administrator's PowerShell" } else { "`sudo systemctl start lgr-server`" };
+const START_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServer` in an administrator's PowerShell" } else if cfg!(target_os = "macos") { "`sudo launchctl bootstrap system /Library/LaunchDaemons/ai.lgrai.server.plist`, or `sudo launchctl kickstart system/ai.lgrai.server` where it is loaded" } else { "`sudo systemctl start lgr-server`" };
 
 /// B47 mend 5 (F5): how a person starts the update helper by hand, on this platform.
-const HELPER_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServerUpdate` in an administrator's PowerShell" } else { "`sudo systemctl start lgr-server-update`" };
+const HELPER_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServerUpdate` in an administrator's PowerShell" } else if cfg!(target_os = "macos") { "`sudo launchctl bootstrap system /Library/LaunchDaemons/ai.lgrai.server.update.plist`, or `sudo launchctl kickstart system/ai.lgrai.server.update` where it is loaded" } else { "`sudo systemctl start lgr-server-update`" };
 
 /// #1414 (F1): the first release whose supervisor wakes the update helper for a mark
 /// (`updates.rs#spawn_wake`: a person's way back since B47, `update apply`'s switch since #1414, both
@@ -3876,6 +3876,10 @@ pub fn entry() -> Result<i32> {
     {
         log_to(&root);
         run(&root)?;
+        // launchd starts the helper again while its mark is there, whatever the run ended with; systemd
+        // only after an abnormal end. A run that ended well takes the mark away; the next one sets it.
+        #[cfg(target_os = "macos")]
+        pointer::keep_helper_restart(false)?;
         Ok(0)
     }
 }
