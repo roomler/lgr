@@ -302,8 +302,8 @@ moment").
   document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's
   save carries its party there (`document/movement-party.ts`). What the page holds of its read is
   `composables/movement-state.ts` (`movementStateOf`), moved out of the view to pay for this.
-- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
-  before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
+- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement first** (`fetchItem()` before `tryRestore()`,
+  #1808): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
   restored completed movement offered Save and Save and confirm with a full body.
 - ⚠ **A kept edit's save names the revision it was made at, never the one just read** (#1801): `getRecord` keeps the status,
   the revision and whether it was being edited; `useBookedEdit#keptBack` puts them back. Read afresh, the revision let the

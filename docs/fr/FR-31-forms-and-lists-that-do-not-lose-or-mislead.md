@@ -288,6 +288,11 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - „+ New" and the type buttons over a new document that was typed into ask as every other leave does. What a form fills in by itself never counts as typed.
 - A kept edit whose save names a revision names the one it was made at. Where the record was changed since, the page shows both and writes over neither until the person says so.
 - A page that shows a kept edit it cannot save says that it is not saved.
+- What is on the screen is what a button acts on (#1808): with figures that are not stored, typed or kept, an action on the
+  record saves them first, or is not offered. Cancel and Delete of an order drop them, and Cancel says so. Each act happens once.
+- A kept edit of any stored record that somebody changed or issued since says so on opening, with what differs, and a save over
+  it is the person's choice. A change made while it is open is found by the save. The server refuses nothing new.
+- What is typed while a new form still fills itself in counts as typed.
 
 ### Part B — one look
 
@@ -666,3 +671,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
   status and revision (`inventory/composables/kept-movement.ts`, `MovementKeptAlert`). A booked movement's edit is the only
   kept form whose save sends a revision. Tests: `unit/pending-changes-guard`, `unit/form-composables`, `unit/kept-preview`,
   `unit/kept-movement`, `unit/kept-document`, e2e `kept-side-by-side.spec.ts`.
+  #1808: `ui-shared/composables/kept-record.ts` compares two reads by what the form holds of them (a print, a reservation or an
+  article's new name is no change) and by the status; `usePendingChanges` has `unsaved`, `saveFirst` and `mayWrite`;
+  `KeptRecordAlert` says it. 17 forms; the fiscal device's page is the one without. An entry from before has no stamp, so its
+  time decides. Tests: `unit/kept-record`, e2e `kept-is-what-acts.spec.ts`.
