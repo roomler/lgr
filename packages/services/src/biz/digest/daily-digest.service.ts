@@ -43,7 +43,7 @@ import {
 } from '../backup/backup-status.service.js'
 import { effectiveMethods, bucketFor } from '../reports/sales-history.report.js'
 import { moneySign, signedAmount } from '../money-sign.js'
-import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUMENT_VALUE } from '../reports/warehouse-operations.report.js'
+import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUMENT_VALUE, VOIDS_A_BILL } from '../reports/warehouse-operations.report.js'
 import { INVOICING_SEQUENCE_KEYS, closedSeriesOf, resolveDefPrefix } from '../sequence-registry.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, printsHere } from '../sale-counting.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
@@ -374,7 +374,7 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
     {
       $lookup: {
         from: 'invoices', localField: 'invoiceId', foreignField: '_id', as: 'invoice',
-        pipeline: [{ $project: { issueDate: 1, 'stockSource.detectedBy': 1, claimedLines: CLAIMED_SALE_LINES } }],
+        pipeline: [{ $project: { issueDate: 1, direction: 1, 'stockSource.detectedBy': 1, claimedLines: CLAIMED_SALE_LINES } }],
       },
     },
     { $unwind: { path: '$invoice', preserveNullAndEmptyArrays: true } },
@@ -392,6 +392,8 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
           $switch: {
             branches: [
               { case: { $eq: ['$type', 'transfer'] }, then: 'transferred' },
+              // #1827: a voided bill's goods going back out come off what was loaded.
+              { case: VOIDS_A_BILL, then: 'loaded' },
               { case: { $eq: ['$type', 'dispatch'] }, then: 'sold' },
               { case: { $eq: ['$type', 'receipt'] }, then: 'loaded' },
               // A return belongs to the family it reverses, as in FR-07: goods a customer brings back come off what was
@@ -403,7 +405,7 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
           },
         },
         // Returns negate their family.
-        sign: { $cond: [{ $eq: ['$type', 'return'] }, -1, 1] },
+        sign: { $cond: [{ $or: [{ $eq: ['$type', 'return'] }, VOIDS_A_BILL] }, -1, 1] },
       },
     },
     {
