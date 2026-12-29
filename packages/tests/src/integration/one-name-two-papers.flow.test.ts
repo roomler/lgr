@@ -256,6 +256,14 @@ describe('the move into the folder of its day', () => {
       expect(s.files().filter(f => f.endsWith('.part'))).toEqual([])
     })
 
+    it('two corrections: each earlier version is listed once', async () => {
+      const s = await shop()
+      const { _id } = (await s.up('old')).docFile
+      await before(DocFile, 'updateMany', () => s.up('one'), () => s.up('two'))
+      expect([await s.opens(_id), await s.wrong()]).toEqual(['two', []])
+      expect(s.files().map(f => readFileSync(join(TMP, s.orgId, f), 'utf8')).sort()).toEqual(['old', 'one', 'two'])
+    })
+
     it('one paper is read twice', async () => {
       const s = await shop()
       const [, b] = await s.two()

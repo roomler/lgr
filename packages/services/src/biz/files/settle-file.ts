@@ -14,7 +14,8 @@
 import { createHash } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { DocFile, File as FileModel } from 'db/models'
+import type { FilterQuery } from 'mongoose'
+import { DocFile, File as FileModel, type IFile } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { isHeldForAMoment, renameOnceFree } from '../backup/whole-file.js'
 import { fileAt, nameToo, namesFrom, ownName } from './place-file.js'
@@ -151,14 +152,14 @@ async function isThere(orgId: string, doc: unknown, abs: string, sum: string | u
   return await sha256At(abs) === sum && !(await isAnothers(orgId, doc, abs))
 }
 
-/** Of a row of `File`: these bytes. An older one has no checksum. */
-const holds = (sum: string) => ({ $in: [sum, null] }) as any
+/** The rows of `File` of these bytes. An older one has no checksum. */
+const ofBytes = (sum: string) => ({ sha256: { $in: [sum, null] } }) as FilterQuery<IFile>
 
 /** The rows of these bytes that name one of these paths. */
 async function rowsNaming(orgId: string, sum: string, paths: string[]): Promise<Rows[]> {
   const [docs, files] = await Promise.all([
     DocFile.find({ orgId, currentPath: { $in: paths }, currentChecksum: sum }, { fileId: 1 }).lean(),
-    FileModel.find({ orgId, storagePath: { $in: paths }, sha256: holds(sum) }, { _id: 1 }).lean(),
+    FileModel.find({ orgId, storagePath: { $in: paths }, ...ofBytes(sum) }, { _id: 1 }).lean(),
   ])
   const known = new Set(docs.map(d => String(d.fileId)))
   return [...docs.map(d => ({ doc: d._id, file: d.fileId })), ...files.filter(f => !known.has(String(f._id))).map(f => ({ file: f._id }))]
@@ -186,6 +187,25 @@ export async function takeName(orgId: string, abs: string, id: string): Promise<
 }
 
 /**
+ * Whether the name `abs` among the earlier versions is one too many: no row names it, and the file is a document's own under another name,
+ * or is among the earlier versions already. ⚠ A file that no row names stays: it can be all there is of a paper.
+ */
+async function isNeedless(orgId: string, abs: string, held: Held): Promise<boolean> {
+  if ((await rowsNaming(orgId, held.sum, [toStored(abs)])).length) return false
+  const [docs, files] = await Promise.all([
+    DocFile.find({ orgId, currentChecksum: held.sum, archived: { $ne: true } }, { currentPath: 1 }).lean(),
+    FileModel.find({ orgId, sha256: held.sum }, { storagePath: 1 }).lean(),
+  ])
+  const versions = dirname(toStored(abs))
+  for (const path of [...docs.map(d => d.currentPath), ...files.map(f => f.storagePath).filter(p => p.startsWith(`${versions}/`))]) {
+    let there: string
+    try { there = resolveStored(path, orgId) } catch { continue /* a path that is no place here opens nothing */ }
+    if (isHeld(held, await fileAt(there))) return true
+  }
+  return false
+}
+
+/**
  * Moves the file at `abs` to `to`, or to the next name that is free, and the rows that name it: the second name, the rows, then the first
  * name goes, so that a server that ends in between leaves rows that open their papers. False when nothing is there.
  */
@@ -198,9 +218,13 @@ export async function setAside(orgId: string, abs: string, to: string): Promise<
     for (now of namesFrom(to)) if (await nameToo(held.path, held.own, now)) break
     const [from, there] = [toStored(abs), toStored(now)]
     await DocFile.updateMany({ orgId, currentPath: from, currentChecksum: held.sum }, { $set: { currentPath: there } })
-    await FileModel.updateMany({ orgId, storagePath: from, sha256: holds(held.sum) }, { $set: { storagePath: there } })
+    await FileModel.updateMany({ orgId, storagePath: from, ...ofBytes(held.sum) }, { $set: { storagePath: there } })
     await takeName(orgId, abs, held.id)
     for (const rows of await rowsNaming(orgId, held.sum, [from, there])) await settle(orgId, rows, held)
+    if (await isNeedless(orgId, now, held)) {
+      await takeName(orgId, now, held.id)
+      for (const rows of await rowsNaming(orgId, held.sum, [there])) await settle(orgId, rows, held)
+    }
     return true
   } finally { await letGo(held) }
 }

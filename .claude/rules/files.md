@@ -45,8 +45,9 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
   the next free name (`scan-2.pdf`), and its rows name what it got. Two papers often have one name, and a `rename` or a `Bun.write` onto it
   left one paper under both rows. A name is not a paper: match by checksum or id, in an archive unit too, never by day and file name.
 - ⚠ **A move is a second name, then the rows, then the first name goes** (`doc-store.service.ts#moveToDateFolder`): a server that ends in between leaves a
-  row that opens its paper. After the row is written, ask that the file there is still yours (`fileAt`): an upload can have put it aside before a row
-  named it. Write a path into a row by its old path, never by `save()` of a document read before.
+  row that opens its paper. Hold the file meanwhile (`files/settle-file.ts`: `hold`), call `settle` after your last write, then `letGo`: two processes can be
+  at one file. Write a path into a row by its old path **and its checksum**, never by the path alone (another paper can have it by now) and never by
+  `save()` of a document read before. Take a name away with `takeName`, never `unlink`: what lies there can be another's only name since you looked.
 
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
 
