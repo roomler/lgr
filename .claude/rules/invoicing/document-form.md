@@ -295,6 +295,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **Pending Changes replaces no entry but the form's own** (#1801, FR-31.25): `capture`'s `from`, the entry the form was
   restored from or last kept as. By kind or by record a second new invoice took the first one's place. `capture` returns
   null when there is no room (50 entries, or the browser's storage) and drops nothing; `askOrKeep` asks and names what goes.
+  A closing tab writes its entry under a key of its own (#1808), and the next tab puts it in the list: a tab sees another's
+  write some milliseconds late, so two closed at once wrote each the whole list and lost one, reading it first or not.
 - ⚠ **What tells one new document from another is `useDocumentRouteKey#newDocumentKey`** (type, related invoice, copy,
   article): a move that changes it is a leave and asks (`opensAnother`). So the type buttons move the address first and the
   form follows (`pickType`): setting the type first unmounted the form before its guard was asked. A new thing a document
