@@ -245,7 +245,7 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
     await inspect()
     await page.route('**/backup/restore/apply', route => route.fulfill({ status: 422, json: { code: 'restore_files_no_room', message: 'The restore did not complete', detail: 'need 8 MB', room: { needBytes: 8 * MB, freeBytes: 2 * 1024 * MB + 3 * MB, floorBytes: 2 * 1024 * MB } } }))
     await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
-    await expect(page.getByTestId('backup-error')).toContainText(/files of this backup need 8 MB.*2 GB are free.*2 GB have to stay free for the database.*at least 5 MB.*nothing was changed/i)
+    await expect(page.getByTestId('backup-error')).toContainText(/files of this backup need 8 MB.*2 GB are free.*2 GB have to stay free for the database.*nothing was changed.*at least 5 MB/i)
     await page.route('**/backup/restore/apply', route => route.fulfill({ json: run({ _id: '6a99000000000000000000f6', mode: 'merge', status: 'completed', warnings: [], filesCut: 0 }) }))
     await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
     await expect(page.getByTestId('restore-files-cut')).toContainText(/its end is missing.*from what is there: 0/i)
