@@ -8,7 +8,8 @@ import { duplicateFor } from 'services/biz/doc-import/duplicate-view'
 import { storeDocument } from 'services/biz/files/doc-store.service'
 import * as trashing from 'services/biz/files/doc-trash'
 import { WARNING_KEYS, warningKey } from 'ui-shared/composables/docWarningText'
-import { KINDS, closeFilesPage, filesPage, openFilesPage, receiptOf, type Page, type Row } from '../helpers/files-page'
+import { KINDS, closeFilesPage, filesPage, openFilesPage, pdf, receiptOf, type Page, type Row } from '../helpers/files-page'
+import { supplier } from '../helpers/import-papers'
 import { moved } from '../helpers/import-shop'
 import { setupTestDB, teardownTestDB } from '../setup'
 
@@ -193,6 +194,15 @@ describe('undone by the removal, and the same goods in stock by another way', ()
     expect([key(said)[2], await s.level()]).toEqual(['goodsByOther', BOOKED])
   })
 
+  it('another supplier\'s paper of the removed number is no corrected one: booked', async () => {
+    const s = await filesPage()
+    await byHand(s, 10)
+    await supplier(s, 'Бета ООД', '175074752')
+    await s.remove([(await s.enter(receiptOf(N, PAPER))).id])
+    const { row, said } = await s.enter(pdf(`stokrazp_${N}`, 'СТОКОВА РАЗПИСКА', { document_number: N, supplier: { name: 'Бета ООД', company_id: '175074752' }, line_items: [{ description: 'Гайка', quantity: 5, unit: 'бр', unit_price: 4, prices: { 'Цена': 4 }, total: 20 }], net_total: 20 }))
+    expect([row.warnings.map((w: string) => warningKey(w)?.key), said.error, await s.level('Гайка')]).toEqual([[], undefined, [105, 2.0952]])
+  })
+
   it('in parts: all of them are named, and only them', async () => {
     const s = await filesPage(), { id } = await s.enter(receiptOf(N, PAPER))
     await s.remove([id])
@@ -210,6 +220,7 @@ describe('undone by the removal, and the same goods in stock by another way', ()
     ['a count that found less', nothing, s => count(s, { Болт: -10 })],
     ['the paper of another number', nothing, async (s) => { expect((await s.enter(receiptOf('3000702999', PAPER))).said.ok).toBe(true) }],
     ['a bill that was voided: its goods are out again', nothing, async (s) => { const b = await bill(s); await s.call('POST', `/invoices/${b.said.id}/void`, { reason: 'x' }) }],
+    ['goods of a sale that came back while it stands', nothing, async (s) => { const b = await s.enter(await KINDS.sales_invoice!('0000009002')); await byHand(s, 10, { invoiceId: b.said.id }) }],
     ['a sale that was voided: its goods were sold from here', nothing, async (s) => { const b = await s.enter(await KINDS.sales_invoice!('0000009002')); await s.call('POST', `/invoices/${b.said.id}/void`, { reason: 'x' }) }],
   ] as Array<[string, Act, Act, Row[]?]>) it(`${how}: not asked`, async () => {
     const s = await filesPage()

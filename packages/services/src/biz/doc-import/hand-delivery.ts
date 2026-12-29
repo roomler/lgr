@@ -44,9 +44,9 @@ function together(need: Map<string, number>, rows: Array<{ m: any; goods: Map<st
   if (!open) return []
   if (tries.left-- <= 0) return rows.map(r => r.m)
   const [id, quantity] = open
-  let rest = rows.filter(r => [...r.goods].every(([a, q]) => q > -NEAR && q <= need.get(a)! + NEAR))
+  let rest = rows.filter(r => [...r.goods].every(([a, q]) => q <= need.get(a)! + NEAR))
   for (const r of rest.filter(x => (x.goods.get(id) ?? 0) > NEAR)) {
-    if (rest.reduce((s, x) => s + (x.goods.get(id) ?? 0), 0) < quantity - NEAR) return null
+    if (rest.reduce((s, x) => s + Math.max(0, x.goods.get(id) ?? 0), 0) < quantity - NEAR) return null
     rest = rest.filter(x => x !== r)
     const more = together(new Map([...need].map(([a, q]) => [a, q - (r.goods.get(a) ?? 0)])), rest, tries)
     if (more) return [r.m, ...more]
@@ -66,8 +66,10 @@ export async function goodsByOther(orgId: string, movements: MappedMovement[], b
   const booked = first(back.map(m => m.createdAt)), gone = first(back.map(m => m.reversedAt ?? m.createdAt))
   // The paper may be scanned long after its goods came. A date that was misread looks no further than a supplier's number does.
   const since = new Date(Math.max(Math.min(booked, first(movements.map(m => m.date))) - 7 * DAY_MS, booked - DAYS * DAY_MS))
-  // As the paper says them now, and as it said them when it was booked: a corrected one is the same delivery.
-  for (const of of [...await withArticles(orgId, movements), ...back]) {
+  // As the paper says them now, and as it said them when it was booked: a corrected one is the same delivery. ⚠ Not as another supplier's of its number did.
+  const whose = isDelivery(clean(movements[0]?.marker)) ? await senders(orgId, movements[0]!, back) : null
+  const before = back.filter(m => whose?.(m, { alike: false, differs: [] }).is !== 'other')
+  for (const of of [...await withArticles(orgId, movements), ...before]) {
     const into = comesIn(of), need = new Map<string, number>(byArticle(of.lines.filter((l: any) => l.productId)).lines.map(l => [l.productId, l.quantity]))
     if (!need.size) continue
     const type = { $in: ['adjustment', 'transfer', into ? 'receipt' : 'dispatch'] }
