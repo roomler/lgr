@@ -199,7 +199,7 @@ const form = ref({
   isActive: true,
 })
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'accounting',
   entityType: 'account',
   icon: 'mdi-book-open-variant',
@@ -211,6 +211,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadAccount(), read: async () => (({ data }) => data.account || data)(await httpClient.get(`${orgUrl()}/accounting/account/${route.params.id}`)) }, // #1808
 })
 
 const parentOptions = computed(() =>
@@ -237,6 +238,7 @@ async function handleSubmit() {
   loading.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await store.updateAccount(route.params.id as string, form.value)
     } else {
       await store.createAccount(form.value)
@@ -258,6 +260,7 @@ async function loadAccount() {
   try {
     const { data } = await httpClient.get(`${orgUrl()}/accounting/account/${route.params.id}`)
     const account = data.account || data
+    noteRead(data.account || data)
     await markLoaded(() => {
       form.value = {
         code: account.code || '',
@@ -287,9 +290,7 @@ onMounted(async () => {
   // The chart feeds the parent picker, never a condition of reading the account: refused, it left the form waiting for
   // a load that never started, and it takes no typing until its load has ended (#1260).
   await Promise.allSettled([store.fetchAccounts()])
-  if (tryRestore()) return
-  if (isEdit.value) {
-    await loadAccount()
-  }
+  if (isEdit.value) await loadAccount()
+  tryRestore()
 })
 </script>

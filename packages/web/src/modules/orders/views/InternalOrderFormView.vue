@@ -274,8 +274,8 @@
           :line-description="lineDescription"
           :is-late="isLate"
           @reserve-available="reserveAvailable"
-          @cover="shortages?.openCoverDialog()"
-          @generate="shortages?.openGenerateDialog()"
+          @cover="onStored(() => shortages?.openCoverDialog())"
+          @generate="onStored(() => shortages?.openGenerateDialog())"
           @release="openRelease"
           @reserve-again="reserveAgain"
         />
@@ -353,6 +353,7 @@
       :confirm-color="cascade.action === 'cancel' ? 'error' : 'primary'"
       :loading="cascade.busy"
       :error="cascade.error"
+      :unsaved-lost="unsaved"
       @confirm="confirmCascade"
     />
   </EntityFormShell>
@@ -438,6 +439,8 @@ const {
   currency: () => form.currency,
   knownContactIds: (pool) => (pool === 'client' ? [form.contactId] : []),
   reload: () => loadOrder(),
+  saveFirst: () => saveIfNeeded(),
+  forget: () => markSaved(),
 })
 const canReserve = computed(() => ['confirmed', 'partially_delivered'].includes(orderStatus.value))
 
@@ -649,8 +652,7 @@ function onAction(node: TreeNode, type: TreeActionType) {
 function onReservePick(node: TreeNode, source: 'stock' | 'order' | 'generate') {
   const lineId = String(lineOf(node)?._id || '')
   if (!lineId) return
-  if (source === 'generate') shortages.value?.openGenerateDialog(lineId)
-  else shortages.value?.openCoverFor(lineId, source)
+  void onStored(() => (source === 'generate' ? shortages.value?.openGenerateDialog(lineId) : shortages.value?.openCoverFor(lineId, source)))
 }
 
 // ── FR-28.46: a link can name the line ──
@@ -695,7 +697,7 @@ const formActions = computed<FormAction[]>(() => [
 ])
 
 // ── pending changes ──
-const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } = usePendingChanges({
+const { markSaved, markClean, tryRestore, unsaved, saveFirst, mayWrite, noteRead, snapshot: snapshotPending } = usePendingChanges({
   appId: 'orders',
   entityType: 'internal_order',
   icon: 'mdi-account-clock-outline',
@@ -709,6 +711,8 @@ const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } =
   setFormData: (data) => Object.assign(form, data),
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadOrder(), read: async () => (await getInternalOrder(route.params.id as string)).internalOrder }, // #1808
+  locked: () => fieldsLocked.value && !partyMoved.value, // a closed order takes its client and nothing else
 })
 
 // ── persistence ──
@@ -730,6 +734,7 @@ async function save(quiet = false): Promise<boolean> {
   saving.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return false
       await updateInternalOrder(route.params.id as string, customerOrderBody(form))
       succeeded()
       if (!quiet) showSuccess(t('common.savedSuccessfully'))
@@ -770,15 +775,16 @@ function canSaveOrder(): boolean {
 
 /**
  * What the form shows is what Confirm and Convert act on: an edit not saved yet (a price just chosen, a quantity) is
- * saved first, as Issue does on a document. Before, both acted on the stored order and the reload after them dropped
- * the edit without a word, so a price picked and converted at once was not the invoice's. False when the save was
- * refused: the action then does not run. An order that can no longer be edited, or that this person may not edit,
- * has nothing to save: the action runs on the stored order, as it always did.
+ * saved first, as Issue does on a document; so are figures brought back from Pending Changes (#1808). False when the save
+ * was refused: the action then does not run. An order that this person may not edit has nothing to save: the action runs
+ * on the stored order. A closed order's client is saved alone (`saveParty`); any other edit of one offers no action.
  */
 async function saveIfNeeded(): Promise<boolean> {
-  if (!canSaveOrder() || !isDirty()) return true
-  return save(true)
+  if (!canSaveOrder() && !partyMoved.value) return true
+  return saveFirst(() => save(true))
 }
+/** An action on the stored order's lines (its reservations): what is on the screen is stored first (#1808). */
+async function onStored(act: () => unknown) { if (await saveIfNeeded()) await act() }
 
 /** „Потвърди" confirms what the form shows (an unsaved edit is saved first), then the client orders list (#1264). */
 async function confirmOrder() {
@@ -811,6 +817,7 @@ async function convertOrder() {
 // ── reservations toolbox ──
 const reserving = ref(false)
 async function reserveAvailable() {
+  if (!(await saveIfNeeded())) return
   reserving.value = true
   try {
     const data = await reserveAvailableOn(route.params.id as string, {})
@@ -847,6 +854,7 @@ async function loadOrder(id?: string) {
   try {
     const data = await getInternalOrder(id || (route.params.id as string))
     const o = data.internalOrder
+    noteRead(o)
     orderStatus.value = o.status
     orderNumber.value = o.orderNumber
     form.contactId = String(o.contactId || '')
@@ -879,9 +887,9 @@ async function loadOrder(id?: string) {
 
 onMounted(async () => {
   await Promise.all([fetchContacts('client'), fetchWarehouses()])
+  if (isEdit.value) await loadOrder()
   if (tryRestore()) return
   if (isEdit.value) {
-    await loadOrder()
     await nextTick()
     await applyDeepLink()
   } else fetchPeekedNumber(form.issueDate)

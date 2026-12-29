@@ -190,7 +190,7 @@
     >
       {{ receiptError || $t('cashRegister.receipt.deliveryMissing') }}
       <template #append>
-        <v-btn v-if="deliveryReceiptDue" size="small" variant="outlined" :loading="printingReceipt" data-testid="receipt-print" @click="printDeliveryReceipt">{{ $t('cashRegister.receipt.printIt') }}</v-btn>
+        <v-btn v-if="deliveryReceiptDue" size="small" variant="outlined" :loading="printingReceipt" data-testid="receipt-print" @click="doc.onStored(printDeliveryReceipt)">{{ $t('cashRegister.receipt.printIt') }}</v-btn>
         <v-btn v-else-if="receiptTakesPayment" size="small" variant="outlined" data-testid="receipt-retry" @click="paymentDialog = true">{{ $t(payableDoc?.type === 'credit_note' ? 'cashRegister.receipt.takeRefund' : 'cashRegister.receipt.takePayment') }}</v-btn>
       </template>
     </v-alert>
@@ -816,7 +816,7 @@ const formatEmailedAt = computed(() =>
 
 function openEmailDialog() {
   if (isDraft.value) return
-  showEmailDialog.value = true
+  void doc.onStored(() => { showEmailDialog.value = true })
 }
 
 async function onSendEmail(payload: { to: string; subject?: string; message?: string }) {
@@ -903,7 +903,7 @@ const deliveriesAction = computed<FormAction | null>(() => {
     color: required ? 'warning' : '',
     variant: 'outlined',
     icon: required ? 'mdi-truck-alert-outline' : 'mdi-truck-delivery-outline',
-    handler: () => { deliveriesOpen.value = true },
+    handler: () => doc.onStored(() => { deliveriesOpen.value = true }),
     testId: 'document-deliveries',
     title: required ? t('orders.deliveries.requiredTooltip') : undefined,
     collapse: COLLAPSE.deliveries,

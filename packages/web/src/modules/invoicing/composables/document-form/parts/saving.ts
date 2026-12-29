@@ -23,7 +23,7 @@ import type { FormLineChecks } from './line-checks'
 export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormLines, load: FormLoad, opts: UseDocumentFormOptions, checks: FormLineChecks) {
   const {
     config, t, route, router, appStore, feedback, showSuccess, isEdit, loading, form, baseCurrency, formRef, issueDateRef,
-    partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow, documentChanged,
+    partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow, mayWrite, documentChanged,
   } = s
   const { totals } = totalsPart
   const { showPlaceOfDeal } = lines
@@ -120,6 +120,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       let id = route.params.id ? String(route.params.id) : ''
       const created = !isEdit.value
       if (!created) {
+        if (!(await mayWrite())) return null
         await updateDocument(id, payload)
       } else {
         // #155: an unanswered save keeps its key, so saving again returns the document it made
@@ -173,6 +174,22 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     const payload = buildPayload()
     if (opts.noProductUpdates) delete payload.productUpdates
     return persist(payload, { quiet: true })
+  }
+
+  /**
+   * #1808: what is on the screen is what a button acts on. Every action on the stored document that is no save itself
+   * (its e-mail, a payment, a note for it, its deliveries, the sheet of what it booked) runs through here: figures not
+   * stored yet are saved first, as Print and Issue do, and refused, or waiting for a choice, the action does not run.
+   */
+  const acting = ref(false)
+  async function onStored(act: () => unknown): Promise<void> {
+    if (acting.value) return
+    acting.value = true
+    try {
+      if (await saveIfNeeded()) await act()
+    } finally {
+      acting.value = false
+    }
   }
 
   async function onSave() {
@@ -277,7 +294,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   }
 
   return {
-    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive,
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onStored, onSave, onSaveParty, submitCreate, onSaveAndReceive,
     receiving, receiptOverlap, onConvert, converting, convertingTo,
   }
 }

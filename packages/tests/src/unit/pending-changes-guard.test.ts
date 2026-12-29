@@ -7,6 +7,11 @@ import type { PageDef } from 'ui-shared/nav/page-registry'
 import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
 import { captureRejection } from '../helpers/capture-rejection'
 
+/** The list as the browser holds it: a tab reads it again before it writes (#1808). */
+function persistKept(store: { currentOrgId: string; currentUserId: string; entries: unknown[] }) {
+  localStorage.setItem(`lgr_pending_changes_${store.currentOrgId}_${store.currentUserId}`, JSON.stringify(store.entries))
+}
+
 // FR-31.1 to .3 (#796): the guard over a form's unsaved edits, run for real (a component under a router view, its
 // leave guard, the org switch's check), with no DOM.
 
@@ -442,6 +447,7 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       const h = await openForm('/items/new')
       h.store.load('no-org', 'anon')
       h.store.entries = [kept('e1', 'Kept')]
+      persistKept(h.store)
       h.form.name = 'Typed since'
       expect(await moveTo(h, '/items/new?restore=e1', 'cancel')).toEqual({ asked: true, moved: false })
       expect(names(h)).toEqual([['e1', 'Kept']])
@@ -469,6 +475,7 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       const h = await openForm('/items/new')
       h.store.load('no-org', 'anon')
       h.store.entries = [kept('e1', 'Kept')]
+      persistKept(h.store)
       h.store.acknowledgeDialog()
       h.form.name = 'Typed since'
       expect(await moveTo(h, '/items/new?restore=e1')).toEqual({ asked: false, moved: true })
@@ -491,6 +498,7 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       const h = await openForm('/items/new')
       h.store.load('no-org', 'anon')
       h.store.entries = [kept('e1', 'Kept')]
+      persistKept(h.store)
       h.form.name = 'Typed since'
       expect(await moveTo(h, '/items?restore=e1', 'ok')).toEqual({ asked: true, moved: true })
       expect(names(h)).toEqual([['new', 'Typed since'], ['e1', 'Kept']])
@@ -510,6 +518,7 @@ describe('a move onto another record under the same route is a leave (#1274)', (
       const first = await openForm('/items/new')
       first.store.load('no-org', 'anon')
       first.store.entries = [kept('e1', 'One'), kept('e2', 'Two')]
+      persistKept(first.store)
       localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify(first.store.entries))
       first.unmount()
       const h = await openForm('/items/new?restore=e2')
@@ -625,6 +634,7 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     const h = await openForm('/items/new')
     h.store.load('no-org', 'anon')
     h.store.entries = stored(MAX_ENTRIES)
+    persistKept(h.store)
     h.store.acknowledgeDialog()
     h.form.name = 'One more'
     expect(await h.leave('cancel')).toEqual({ asked: true, left: false })
@@ -640,6 +650,7 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     const h = await openForm('/items/new')
     h.store.load('no-org', 'anon')
     h.store.entries = stored(MAX_ENTRIES + 1)
+    persistKept(h.store)
     h.form.name = 'One more'
     const moving = h.router.push('/items?restore=k1')
     await settle()
@@ -655,6 +666,7 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     const h = await openForm('/items/new')
     h.store.load('no-org', 'anon')
     h.store.entries = stored(1)
+    persistKept(h.store)
     h.form.name = 'Too much'
     const real = localStorage.setItem
     localStorage.setItem = () => { throw new Error('QuotaExceededError') }
@@ -709,6 +721,7 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     expect(h.store.count).toBe(0)
     // Nobody can be asked what goes: the panel holds one more, and nothing goes.
     h.store.entries = stored(MAX_ENTRIES)
+    persistKept(h.store)
     h.form.name = 'One over'
     close()
     expect([h.store.count, h.store.entries[0].formData.name, h.store.entries.at(-1)!.id, stopped]).toEqual([MAX_ENTRIES + 1, 'One over', 'k1', 0])

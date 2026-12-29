@@ -379,3 +379,22 @@ never applied (`tryRestore` runs on mount).
 - Entries kept before this open as they did.
 - Tests: `unit/pending-changes-guard.test.ts`, `unit/form-composables.test.ts`, `unit/kept-preview.test.ts`,
   `unit/kept-document.test.ts`, `e2e/tests/kept-side-by-side.spec.ts`.
+
+## What is on the screen is what a button acts on (#1808, FR-31.25, 2026-12-29)
+
+- An order opened again from Pending Changes with 3 on the screen over a stored 5 was confirmed, printed or sent at 5, and the
+  3 stayed in the panel. A reopened order did not read its status either: a confirmed one offered Confirm and Delete. Now the
+  stored record is read first and the kept edit goes over it, and every action on it saves the screen first: an invoice's
+  e-mail, payment, notes, deliveries and attachment to a cash sale, an order's Confirm, Send, Convert, Complete, Print,
+  reservations and sheets, a movement's print, bill, invoice and Revert, a count's Complete, an entry's Post, a payroll run's
+  Calculate. A refused save stops the action. Pressed twice, it happens once.
+- Not offered until saved: a stored cash sale's Print and Invoice while its partner is changed, and a payroll run's Approve,
+  whose amounts were calculated for the stored period. An order's Cancel says that the unsaved changes go, and they go from the
+  panel too.
+- A kept edit whose record was changed or issued since opened without a word, and Save wrote the older figures into an issued
+  invoice, stock included. All seventeen forms of a stored record now show both, and write nothing before the person goes on
+  with their own. A change made while the edit is open is found as it is saved. Nothing changed: no word of it.
+- What is typed while a new form fills itself in (a copy, a note from its invoice, an article's receipt) is asked about on
+  leaving. The form is not locked for it: a request that never ends would have kept it shut.
+- Two tabs closed in the same instant keep both entries. The words in bg, de and mk no longer speak of a bell.
+- Tests: `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.

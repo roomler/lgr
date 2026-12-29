@@ -94,7 +94,7 @@ const emptyForm = (): TimesheetForm => ({
 })
 const form = ref(emptyForm())
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'payroll',
   entityType: 'timesheet',
   icon: 'mdi-clock-outline',
@@ -107,6 +107,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (({ data }) => data.timesheet || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/timesheet/${route.params.id}`)) }, // #1808
 })
 
 const formActions = computed<FormAction[]>(() => [
@@ -166,6 +167,7 @@ async function fetchItem() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/payroll/timesheet/${route.params.id}`)
     const item = data.timesheet || data
+    noteRead(data.timesheet || data)
     await markLoaded(() => {
       form.value = {
         _id: item._id,
@@ -189,6 +191,7 @@ async function handleSubmit() {
   try {
     const payload = { ...form.value }
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await store.updateTimesheet(route.params.id as string, payload)
     } else {
       const result = await store.createTimesheet(payload)
@@ -213,7 +216,7 @@ async function handleSubmit() {
 
 onMounted(async () => {
   await fetchEmployees()
-  if (tryRestore()) return
-  fetchItem()
+  if (isEdit.value) await fetchItem()
+  tryRestore()
 })
 </script>

@@ -154,7 +154,7 @@ const swatches = computed(() => [
   ...WAREHOUSE_COLORS.map(key => ({ key, fill: warehouseFill(key), label: t(`warehouse.colors.${key}`) })),
 ])
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'warehouse',
   icon: 'mdi-warehouse',
@@ -166,6 +166,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (await getWarehouse(route.params.id as string)).warehouse }, // #1808
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -182,6 +183,7 @@ async function fetchItem() {
     const { warehouse: item } = await getWarehouse(route.params.id as string)
     // A record from before the schema may hold its address as text: the fields then start empty, as they did.
     const addr: WarehouseAddress = (typeof item.address === 'object' && item.address) || emptyAddress()
+    noteRead(item)
     await markLoaded(() => {
       form.value = {
         code: item.code,
@@ -208,6 +210,7 @@ async function handleSubmit() {
   saving.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await updateWarehouse(route.params.id as string, body())
     } else {
       const { warehouse } = await createWarehouse(body())
@@ -246,8 +249,8 @@ function saveFailure(e: any): string {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
-  fetchItem()
+  if (isEdit.value) await fetchItem()
+  tryRestore()
 })
 </script>
 
