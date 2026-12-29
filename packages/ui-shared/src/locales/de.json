@@ -5269,6 +5269,7 @@
   },
   "keptRecord": {
     "changed": "Der gespeicherte Stand wurde geändert, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+    "unknown": "Es lässt sich nicht feststellen, ob der gespeicherte Eintrag nach Ihrer Bearbeitung geändert wurde. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
     "issued": "Dies ist kein Entwurf mehr: Es wurde ausgestellt oder bestätigt, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Wenn Sie sie speichern, ändert sich das bereits Ausgestellte oder Bestätigte und, falls es Ware bewegt hat, auch der Bestand.",
     "unsaved": "Hier sehen Sie Ihre ungespeicherte Bearbeitung. Sie kann nicht mehr gespeichert werden: Der Status lässt es nicht zu. Öffnen Sie den gespeicherten Stand, um fortzufahren.",
     "otherField": "Ein anderes Feld",

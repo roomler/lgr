@@ -107,7 +107,7 @@ const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead, unsave
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
-  record: { load: () => fetchItem(), read: async () => (({ data }) => data.payrollRun || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)) }, // #1808
+  record: { load: () => fetchItem(), read: async () => (({ data }) => data.payrollRun || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/run/${route.params.id}`)), heldAs: { periodStart: 'period', periodEnd: 'period' } }, // #1808
 })
 
 const formActions = computed<FormAction[]>(() => {
@@ -151,7 +151,8 @@ async function handleSubmit(): Promise<boolean> {
     const payload = { name: form.value.name, period: { from: form.value.periodStart, to: form.value.periodEnd }, currency: form.value.currency }
     if (isEdit.value) {
       if (!(await mayWrite())) return false
-      await httpClient.put(`${appStore.orgUrl()}/payroll/run/${route.params.id}`, payload)
+      const { data } = await httpClient.put(`${appStore.orgUrl()}/payroll/run/${route.params.id}`, payload)
+      noteRead(data.payrollRun || data)
     } else {
       const { data } = await httpClient.post(`${appStore.orgUrl()}/payroll/run`, payload)
       const newId = data.payrollRun?._id || data._id

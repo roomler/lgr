@@ -55,7 +55,9 @@ export function openKept(entry: KeptEntry, router: Router): void {
   // A route this router knows, by name: an entry from before a page moved (`appId: 'pos'`, the till's old paths)
   // reopens at the page's new home.
   if (entry.routeName && router.hasRoute(entry.routeName)) {
-    void router.push(keptRoute(entry))
+    const at = router.resolve(keptRoute(entry)).fullPath
+    // #1815: the address is still the entry's while its record has not loaded: pressed again, it is opened again.
+    void (at === router.currentRoute.value.fullPath ? openAfresh(at, router) : router.push(keptRoute(entry)))
     return
   }
   const url = pendingRestoreUrl(entry)

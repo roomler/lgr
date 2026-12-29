@@ -192,11 +192,12 @@ async function handleSubmit() {
     const payload = { ...form.value }
     if (isEdit.value) {
       if (!(await mayWrite())) return
-      await store.updateTimesheet(route.params.id as string, payload)
+      noteRead(await store.updateTimesheet(route.params.id as string, payload))
     } else {
       const result = await store.createTimesheet(payload)
       const newId = result?._id
       if (newId) {
+        noteRead(result)
         markSaved()
         succeeded()
         showSuccess(t('common.savedSuccessfully'))

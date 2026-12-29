@@ -211,11 +211,12 @@ async function handleSubmit() {
   try {
     if (isEdit.value) {
       if (!(await mayWrite())) return
-      await updateWarehouse(route.params.id as string, body())
+      noteRead((await updateWarehouse(route.params.id as string, body())).warehouse)
     } else {
       const { warehouse } = await createWarehouse(body())
       const newId = warehouse._id
       if (newId) {
+        noteRead(warehouse)
         markSaved()
         succeeded()
         showSuccess(t('common.savedSuccessfully'))

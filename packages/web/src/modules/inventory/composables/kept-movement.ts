@@ -24,16 +24,17 @@ const NO_REVISION = -1
 
 /**
  * `editable`: this person may edit the completed movement (`editsBooked`). An entry from before #1801 says nothing of the
- * movement: it was changed when its last edit is later than the entry, and it opens in editing.
+ * movement: one edited since it was booked may have been changed after it (never told by this computer's clock, #1815), and
+ * it opens in editing.
  */
 export function keptStanding(
-  entry: Pick<PendingChangeEntry, 'record' | 'capturedAt'>, now: Pick<StockMovementDetail, 'status' | 'revision' | 'editedAt'>, editable: boolean,
+  entry: Pick<PendingChangeEntry, 'record'>, now: Pick<StockMovementDetail, 'status' | 'revision' | 'editedAt'>, editable: boolean,
 ): KeptStanding {
   const revision = now.revision ?? 0
   const on = entry.record as KeptOn | undefined
   if (now.status !== 'completed') return { changed: !!on?.status && on.status !== now.status, revision, editing: false }
   const wasBooked = on?.status === 'completed'
-  const changed = on ? !wasBooked || on.revision !== revision : !!now.editedAt && new Date(now.editedAt) > new Date(entry.capturedAt)
+  const changed = on ? !wasBooked || on.revision !== revision : !!now.editedAt
   return {
     changed,
     revision: !changed ? revision : wasBooked ? on?.revision ?? NO_REVISION : NO_REVISION,

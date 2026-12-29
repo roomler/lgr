@@ -155,6 +155,7 @@ async function handleSubmit() {
       if (!(await mayWrite())) return
       const { product } = await updateProduct(route.params.id as string, payload)
       // The form stays open on what it saved, on the current tab: an edit from here is unsaved again (FR-31.1).
+      noteRead(product)
       markSaved()
       keepStored(product)
       succeeded()
