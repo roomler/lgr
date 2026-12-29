@@ -37,7 +37,7 @@ import { config } from 'config'
 import { logger } from '../../logger/logger.js'
 import { leftForDatabase, roomSaid, uploadsDisk } from './upload-disk.js'
 import { MergePlaces, type Place } from './merge-places.js'
-import { isOwnName } from '../files/place-file.js'
+import { fileAt, isOwnName } from '../files/place-file.js'
 import { flushToDisk, hasItsEnd, openPart, shaOf, statOrNull, writeZstdFile, type BeforeWriting, type PartFile } from './whole-file.js'
 
 export const FILES_SIDECAR_FORMAT = 'lgr-backup-files-1'
@@ -116,8 +116,9 @@ async function walk(root: string, prefix = '', skipTop: Set<string> = new Set())
     if (!prefix && skipTop.has(e.name)) continue
     const rel = prefix ? join(prefix, e.name) : e.name
     if (e.isDirectory()) out.push(...await walk(root, rel))
-    // #1812: a name of our own that a stopped server left is no file of the organisation's: it is not packed, moved or counted.
-    else if (e.isFile() && !isOwnName(e.name)) out.push(rel)
+    // #1812: a name of our own that a stopped server left is not packed, moved or counted. ⚠ But where it is the file's only name: it
+    // can be all there is of a paper.
+    else if (e.isFile() && (!isOwnName(e.name) || (await fileAt(join(root, rel)))?.names === 1)) out.push(rel)
   }
   return out
 }

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { config } from 'config'
@@ -255,6 +255,18 @@ describe('a backup and a move', () => {
       const built = await buildFilesSidecar(s.orgId, `b-${root}`, { root })
       expect([built.count, built.contentBytes]).toEqual([1, 3])
       rmSync(path)
+    }
+  })
+
+  it('take it where it is the only name a paper has: the backup is all there is of it on an empty disk', async () => {
+    const s = await shop()
+    const { abs } = await s.up('one')
+    const path = ownName(s.docs)
+    renameSync(abs, path)
+    for (const root of ['docs', 'org'] as const) {
+      expect(await sizeToPack(s.orgId, root === 'org')).toMatchObject({ all: 3 })
+      const built = await buildFilesSidecar(s.orgId, `only-${root}`, { root })
+      expect([built.count, built.contentBytes]).toEqual([1, 3])
     }
   })
 
