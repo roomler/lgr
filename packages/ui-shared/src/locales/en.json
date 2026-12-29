@@ -5617,6 +5617,7 @@
       "title": "A delivery with this number was entered by hand. Choose before you book. | {n} deliveries with this number were entered by hand. Choose before you book.",
       "same": "It is the same delivery: the file is kept with it, nothing is booked",
       "sameOrPart": "It is the same delivery or a part of it: the file is kept with it, nothing is booked",
+      "togetherOf": "Together they are this delivery: quantity {quantity} of {paper} on the document",
       "together": "Together they are this delivery: quantity {quantity}",
       "another": "It is another delivery: this document is booked",
       "draft": "It is the same delivery, but it is not confirmed: confirm it or delete it first",

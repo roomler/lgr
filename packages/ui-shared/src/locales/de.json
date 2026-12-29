@@ -5617,6 +5617,7 @@
       "title": "Eine Lieferung mit dieser Nummer wurde von Hand erfasst. Wählen Sie, bevor Sie buchen. | {n} Lieferungen mit dieser Nummer wurden von Hand erfasst. Wählen Sie, bevor Sie buchen.",
       "same": "Es ist dieselbe Lieferung: Die Datei wird bei ihr abgelegt, nichts wird gebucht",
       "sameOrPart": "Es ist dieselbe Lieferung oder ein Teil davon: Die Datei wird bei ihr abgelegt, nichts wird gebucht",
+      "togetherOf": "Zusammen sind sie diese Lieferung: Menge {quantity} von {paper} laut Beleg",
       "together": "Zusammen sind sie diese Lieferung: Menge {quantity}",
       "another": "Es ist eine andere Lieferung: Dieser Beleg wird gebucht",
       "draft": "Es ist dieselbe Lieferung, aber sie ist nicht bestätigt: Bestätigen oder löschen Sie sie zuerst",

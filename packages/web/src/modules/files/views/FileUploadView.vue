@@ -120,7 +120,7 @@
             <!-- What answers it is not on this page: „Allow duplicates" is on Documents. A delivery entered by hand is answered under this. -->
             <div v-if="!current._analysis.duplicate.hand?.length"><router-link :to="{ name: 'files.documents' }" class="font-weight-medium">{{ $t('files.toAllowDuplicates') }}</router-link></div>
           </v-alert>
-          <HandDeliveries :hand="current._analysis?.duplicate?.hand" :answers="current._hand" :disabled="current._busy" @answer="current._hand = $event" />
+          <HandDeliveries :hand="current._analysis?.duplicate?.hand" :paper="paperQuantity(current._analysis?.mapped)" :answers="current._hand" :disabled="current._busy" @answer="current._hand = $event" />
           <v-alert v-if="current._analysis?.readFrom === 'scan' || current._analysis?.readFrom === 'unknown'" type="warning" density="compact" variant="tonal" class="mb-1">
             <DocReadFrom :from="current._analysis.readFrom" :prices="showsPrices" class="mr-1" />
             {{ $t(readFromHint(current._analysis.readFrom, showsPrices)) }}
@@ -246,7 +246,7 @@ import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
-import { handAnswered, handBody } from '../hand-deliveries'
+import { handAnswered, handBody, paperQuantity } from '../hand-deliveries'
 import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { kindText, notComparedText, questionOf, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'

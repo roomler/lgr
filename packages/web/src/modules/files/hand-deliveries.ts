@@ -9,10 +9,20 @@ export const handAnswered = (hand: HandDelivery[] | undefined, answers: HandAnsw
 /** Each has its own answer: a delivery may have come in parts, and then several are this one (#1770). */
 export const answerHand = (answers: HandAnswers | undefined, id: string, says: 'same' | 'another'): HandAnswers => ({ ...answers, [id]: says })
 
-/** #1770: the parts of it that are in stock, where there is more than one, and how much they are together: one press says that they are this delivery. */
-export function handTogether(hand: HandDelivery[] | undefined): { quantity: number; answers: HandAnswers } | null {
+/** How much the paper says came, as it would be booked; undefined where that is not read. */
+export function paperQuantity(mapped: { lines?: { quantity?: unknown }[] } | null | undefined): number | undefined {
+  const all = (mapped?.lines ?? []).map(l => (l.quantity == null ? NaN : Number(l.quantity)))
+  return all.length && all.every(Number.isFinite) ? +all.reduce((s, q) => s + q, 0).toFixed(6) : undefined
+}
+
+/**
+ * #1770: the parts of it that are in stock, where there is more than one, and how much they are together: one press says that they are
+ * this delivery. ⚠ Not where they are more than the paper: one of them is another delivery then, and the person says which.
+ */
+export function handTogether(hand: HandDelivery[] | undefined, paper?: number): { quantity: number; answers: HandAnswers } | null {
   const parts = (hand ?? []).filter(h => !h.draft)
-  return parts.length < 2 ? null : { quantity: +parts.reduce((s, h) => s + h.quantity, 0).toFixed(6), answers: Object.fromEntries(parts.map(h => [h.id, 'same' as const])) }
+  const quantity = +parts.reduce((s, h) => s + h.quantity, 0).toFixed(6)
+  return parts.length < 2 || quantity > (paper ?? Infinity) ? null : { quantity, answers: Object.fromEntries(parts.map(h => [h.id, 'same' as const])) }
 }
 
 /** What the import of one document takes along of the answers. */

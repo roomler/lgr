@@ -2,7 +2,7 @@
   <v-alert v-if="hand?.length" type="warning" variant="tonal" density="compact" class="my-2 text-left" data-testid="hand-deliveries">
     <!-- The page's own ink: the alert's orange is hard to read on white. -->
     <div class="text-body-2 text-high-emphasis">{{ $t('files.hand.title', { n: hand.length }, hand.length) }}</div>
-    <v-btn v-if="together" variant="outlined" size="small" class="wrap mt-2 text-high-emphasis" :disabled="disabled" data-testid="hand-together" @click="emit('answer', together.answers)">{{ $t('files.hand.together', { quantity: formatQuantity(together.quantity) }) }}</v-btn>
+    <v-btn v-if="together" variant="outlined" size="small" class="wrap mt-2 text-high-emphasis" :disabled="disabled" data-testid="hand-together" @click="emit('answer', together.answers)">{{ $t(paper === undefined ? 'files.hand.together' : 'files.hand.togetherOf', { quantity: formatQuantity(together.quantity), paper: formatQuantity(paper ?? 0) }) }}</v-btn>
     <div v-for="h in hand" :key="h.id" class="mt-2 text-high-emphasis">
       <div class="text-body-2 one">
         <a :href="router.resolve({ name: 'inventory.movements.view', params: { id: h.id } }).href" target="_blank" rel="noopener" class="font-weight-medium">{{ h.number }}</a>
@@ -23,10 +23,10 @@ import { useRouter } from 'vue-router'
 import { formatDate, formatQuantity } from 'ui-shared/format'
 import { answerHand, handTogether, type HandAnswers, type HandDelivery } from '../hand-deliveries'
 
-const props = defineProps<{ hand?: HandDelivery[]; answers?: HandAnswers; disabled?: boolean }>()
+const props = defineProps<{ hand?: HandDelivery[]; answers?: HandAnswers; disabled?: boolean; /** How much the paper says came (`paperQuantity`). */ paper?: number }>()
 const emit = defineEmits<{ answer: [answers: HandAnswers] }>()
 const router = useRouter()
-const together = computed(() => handTogether(props.hand))
+const together = computed(() => handTogether(props.hand, props.paper))
 </script>
 
 <style scoped>
