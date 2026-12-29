@@ -291,6 +291,8 @@ export async function runBackupForOrg(
 
   const started = Date.now()
   try {
+    // Before it is made, so that what a dead run left on the disk goes also where this one then finds no room (#1744).
+    await pruneUploads(orgId)
     const coversTo = new Date()
     // FR-13.12 wants the covered WINDOW, not just its end. The previous completed run for
     // this org and kind is where this one picks up; the first ever run covers from the org's
@@ -378,7 +380,6 @@ export async function runBackupForOrg(
     // Prune AFTER the new bundle is written and verified, never before: the retention rule
     // must never be able to remove an old copy on a night that then fails to produce a new one.
     const pruned = await pruneBundles(orgId, kind)
-    await pruneUploads(orgId)   // #1729
     if (pruned.length) {
       // The rows stay — they are the history and the audit trail — but they must stop
       // claiming an artifact that is gone, or `/download` becomes a lie.

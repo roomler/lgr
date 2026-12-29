@@ -559,6 +559,11 @@ organisation or a larger file (#1744). Its file **MUST** have its name only once
 or that finds no room, leaves no file that looks whole, and **MUST** be told as failed. What a bundle unpacks to stays what it
 was, so a server of an older release reads it.
 
+*How many stay (2026-12-29, #1744).* `BACKUP_KEEP_PER_ORG` (14) is a number of nights: a night with its files is one backup, and its two
+files **MUST** stay and go together. A bundle taken before an update **MUST NOT** take a night's place; it stays while a night as old does,
+as many of them at most. What a run whose server ended left on the disk **MUST** be cleared by the next run an hour later,
+whether that one succeeds or not.
+
 **FR-13.15** Endpoints, admin-only, following the FR-11 digest controller's raw role guard:
 `POST /org/:orgId/backup/run` (kind, force), `GET /org/:orgId/backup/runs` (history + sizes +
 checksums), `GET /org/:orgId/backup/:id/download` (streams the artifact), `POST
@@ -712,9 +717,14 @@ connection is cut **MUST** be followed by the screen to its end. One whose serve
 safety copy and what to do; a second restore of the same organisation **MUST** be refused while one works.
 
 *A backup and its files (2026-12-29, #1744).* A backup with its files is two files, and both may be uploaded, in either order. The restore
-**MUST** find the files bundle by the backup's name, and **MUST** refuse in words one of another organisation or one larger than the server
-reads. A role-holder's **MUST** only add files that are missing. A field that holds bytes (the logo) **MUST** come back with the same
+**MUST** find the files bundle by the backup's name, and **MUST** refuse in words one of another organisation or one the disk has no
+room for. A role-holder's **MUST** only add files that are missing. A field that holds bytes (the logo) **MUST** come back with the same
 bytes, from a backup made before too.
+
+*The files come back in pieces (2026-12-29, #1744).* A restore **MUST NOT** take more memory for a larger file. A file **MUST** have its name
+only once it is whole, so a restore that is cut leaves none that looks whole and is not, and a second one ends it. Where the disk has no room
+for the files that **MUST** be said before anything is written, the rows too. A files bundle that was cut **MUST** be told as cut, with how
+many files came back. The page **MUST** offer both files of a backup to download to who may restore it.
 
 *Nobody works meanwhile (2026-12-29, #1744).* Before a restore starts the page **MUST** say that nobody may work in the organisation until
 it has ended, and why.

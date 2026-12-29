@@ -24,7 +24,22 @@ What was built, release by release: [`docs/history/files.md`](../../../docs/hist
   since the header says each section's count and checksum; a file over 8 MiB is read twice, for its checksum and then for its content.
 - ⚠ **The bytes a bundle unpacks to are its format** (`backup-in-pieces.flow.test.ts` holds them): servers of older releases read it.
 - ⚠ **A `running` BackupRun may be dead** (`backup-runner.service.ts#toldRuns`): an hour after its start a page reads it as failed. It is
-  told so and never written so, and the next try of a night takes a night over.
+  told so and never written so, and the next try of a night takes a night over. The digest reads it the same way (`readOrgBackupRun`).
+- ⚠ **What a dead run left goes before the next one begins** (`pruneUploads` in `runBackupForOrg`), once it is an
+  hour old, or a full disk fails every later night.
+
+## The files come back in pieces, and a backup counts once (2026-12-29, #1744)
+
+- ⚠ **A restore holds no file whole, and none has its name before it is whole** (`whole-file.ts#openPart`): it waits as `.<id>.part` in the
+  organisation's `backups/`, which no backup packs and `pruneUploads` sweeps. Never a `writeFile` onto a place in `docs/`.
+- ⚠ **The runtime unpacks a zstd file that was cut and says nothing**: it gives what is there and ends. Ask `whole-file.ts#hasItsEnd`; a cut
+  between two entries shows nowhere else. The page says a cut in its own words, by `RestoreRun.filesCut`.
+- ⚠ **Room for the files is asked before the rows are written** (`assertRoomForFiles`, `restore_files_no_room`), once more by a move.
+- ⚠ **Retention counts backups, not files** (`bundlesPastKeeping`): a night's two files stay and go together, a bundle before an update takes
+  no night's place. **It deletes: a change to it is proven by the table and the random folders of `unit/backup-retention.test.ts`**, never
+  fewer nights than before in any row.
+- ⚠ A shop's own server needs twice the room for its backups that it took: it packs its files every night.
+- The files bundle is downloaded by who is Administrator and may restore, both: on a master it holds the whole upload tree.
 
 ## One mail for one backup (2026-12-27, #1684)
 
@@ -125,7 +140,7 @@ there; a secret's model stays out of a bundle (`bundleExclusion`). A bundle made
 - ⚠ **A field of bytes stands in a bundle as base64** (#1744), and the model's own cast takes the letters for the bytes:
   `restore-cast.ts#withBytes` reads it back first, at the top level of a row. One inside a list or a sub-row needs more, and
   `unit/restore-keeps-bytes.test.ts` fails until it is listed.
-- ⚠ **A files bundle a person uploaded is read only past `assertUploadedSidecar`** (#1744): its organisation, its longest line, its room.
+- ⚠ **A files bundle a person uploaded is read only past `assertUploadedSidecar`** (#1744): its organisation, its room.
   `backup-uploads.ts#filesBundlesOf` finds it by the backup's name without the time before it; a role-holder's only adds (`onlyMissing`).
 - ⚠ **A lost connection is not "nothing refused"** (`restore-insert.ts`): the driver throws the same `MongoBulkWriteError` for both, with
   no `writeErrors` for the first. Only a unique index's refusal is counted; anything else ends the restore (`putBack` is the way back).

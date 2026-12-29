@@ -71,7 +71,7 @@ this backup exists **only on the cluster volume**, which is the same disk as the
 | `BACKUP_GOOGLE_DRIVE_MIN_FREE_BYTES` | `536870912` (512 MB) | Headroom demanded before starting a transfer. `0` disables the pre-flight, which is what you want on a Drive whose quota this process cannot read. |
 | `BACKUP_CHECK_INTERVAL_MS` | `600000` (10 min) | How often the scheduler asks "is it any org's backup hour yet?". **`0` disables the whole thing** (tests set this). |
 | `BACKUP_HOUR` | `3` | Org-local hour the nightly run targets. `0` means midnight and is a real value. |
-| `BACKUP_KEEP_PER_ORG` | `14` | Generations kept on the **cluster volume**, separately from Drive. |
+| `BACKUP_KEEP_PER_ORG` | `14` | Nights kept on the **cluster volume**, separately from Drive. A night with its files counts once. |
 | `BACKUP_KEEP_MANUAL_PER_ORG` | `5` | Bundles made with "Create backup now" kept on the cluster volume, per org. Counted apart from the nights: pressing the button never pushes a night out. |
 | `BACKUP_MANUAL_PER_DAY` | `3` | How many backups an org's own admin may start in 24 hours. Theirs hold the rows only, stay on the cluster volume and are **not** sent to Drive or mailed; a system administrator (`BACKUP_SYS_ADMINS`) is not limited, and theirs go to every destination. |
 | `BACKUP_EMAIL_ATTACH_BUNDLE` | `false` | Whether the daily mail carries the bundle. What it attaches is the **sealed** artifact — there is no setting that mails a plaintext one. The manifest is mailed either way. |

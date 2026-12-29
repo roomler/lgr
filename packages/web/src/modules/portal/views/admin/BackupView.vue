@@ -103,6 +103,15 @@
               @click="store.download(item._id)"
               :title="$t('backup.download')"
             />
+            <!-- #1744: a backup with its files is two files, and a restore elsewhere takes both. -->
+            <v-btn
+              v-if="store.canCreate && store.canRestore && item.filesFilename"
+              icon="mdi-folder-download" size="x-small" variant="text"
+              :disabled="item.artifactPruned"
+              :title="$t('backup.downloadFiles')"
+              data-testid="backup-download-files"
+              @click="store.download(item._id, true)"
+            />
             <v-btn
               icon="mdi-shield-check" size="x-small" variant="text"
               :disabled="item.artifactPruned || !item.filename"
@@ -322,6 +331,10 @@
         <v-alert v-if="store.lastRestore.danglingFileCount" type="warning" variant="tonal" density="compact" class="mb-2">
           {{ $t('backup.dangling', { n: store.lastRestore.danglingFileCount }) }}
           <div class="text-caption mt-1">{{ (store.lastRestore.danglingFiles || []).slice(0, 10).join(', ') }}</div>
+        </v-alert>
+
+        <v-alert v-if="store.lastRestore.filesCut != null" type="error" variant="tonal" density="compact" class="mb-2" data-testid="restore-files-cut">
+          {{ $t('backup.filesCut', { n: store.lastRestore.filesCut }) }}
         </v-alert>
 
         <v-alert v-for="(w, i) in store.lastRestore.warnings" :key="i" type="warning" variant="tonal" density="compact" class="mb-2">

@@ -736,7 +736,7 @@ export const config = {
      * Without this the per-org bundles grow without bound on the uploads PV — the one
      * resource §2.4 has under real pressure (5 Gi, crossed in year 7 before backups existed).
      * Counted per org and per kind, so a run of failed nights cannot age out the last good
-     * bundle.
+     * bundle. A night with its files is one of them (#1744, `bundlesPastKeeping`).
      */
     keepPerOrg: Number(process.env.BACKUP_KEEP_PER_ORG) || 14,
     /**

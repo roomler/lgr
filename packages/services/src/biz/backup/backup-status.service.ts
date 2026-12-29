@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { config } from 'config'
 import { BackupRun } from 'db/models'
+import { toldRuns } from './backup-runner.service.js'
 import type {
   DigestArchiveTrigger,
   DigestBackups,
@@ -159,11 +160,13 @@ export async function readBackupStatus(maxAgeHours = config.backup.statusMaxAgeH
  */
 export async function readOrgBackupRun(orgId: string): Promise<DigestOrgBackupRun | undefined> {
   try {
-    const run: any = await BackupRun.findOne({ orgId })
+    const held: any = await BackupRun.findOne({ orgId })
       .sort({ startedAt: -1 })
       .lean()
       .exec()
-    if (!run) return undefined
+    if (!held) return undefined
+    // As the page tells it (#1744): one whose server ended does not go on saying that it is running.
+    const run: any = toldRuns([held])[0]
 
     const started = new Date(run.startedAt).getTime()
     return {
@@ -174,6 +177,7 @@ export async function readOrgBackupRun(orgId: string): Promise<DigestOrgBackupRu
       documentCount: run.documentCount || undefined,
       sha256: run.sha256 || undefined,
       reason: run.reason || undefined,
+      ...(run.status !== held.status ? { serverEnded: true } : {}),
       attempts: run.attempts || undefined,
       maxAttempts: config.backup.maxAttemptsPerDay,
       emailed: run.emailed,
