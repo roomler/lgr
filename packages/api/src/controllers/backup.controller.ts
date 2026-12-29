@@ -736,7 +736,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     return { runs: (await asTold(runs)).map(r => forViewer(r, user, orgId)), total: runs.length }
   }, { isSignIn: true })
 
-  /** #1812: the safety copies that are there to be restored, for whoever may restore. One is restored as any backup is: inspected first. */
+  /** #1812: the safety copies that are there to be restored, for whoever may restore. Each is restored as every backup is: inspected first. */
   .get('/safety-copies', async ({ params: { orgId }, user, status }) =>
     requireRestorer(user, orgId, status) ?? { copies: await safetyCopies(orgId) }, { isSignIn: true })
 

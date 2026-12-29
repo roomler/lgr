@@ -26,6 +26,8 @@ export const useBackupStore = defineStore('backup', () => {
 
   const runs = ref<any[]>([])
   const restores = ref<any[]>([])
+  /** #1812: the safety copies that can be restored, the newest first. */
+  const safetyCopies = ref<Array<{ filename: string; path: string; at: string; mode: string; files: boolean }>>([])
   /** Whether the server would let this caller use §5.7 at all. Presentation only. */
   const sysAdmin = ref(false)
   /** False when `BACKUP_SYS_ADMINS` is unset on the server — nobody can, not just this user. */
@@ -139,6 +141,16 @@ export const useBackupStore = defineStore('backup', () => {
     }
   }
 
+  async function listSafetyCopies() {
+    if (!orgId() || !canRestore.value) return
+    try {
+      const { data } = await httpClient.get(`${base()}/safety-copies`)
+      safetyCopies.value = data.copies || []
+    } catch {
+      safetyCopies.value = []
+    }
+  }
+
   /** FR-13.29 — dispatches a `BackgroundTask` and returns its id; it never blocks. */
   async function createArchive(variant: 'data' | 'full') {
     return guarded(async () => {
@@ -219,7 +231,7 @@ export const useBackupStore = defineStore('backup', () => {
       cutOff.value = true
       const followed = await followRestore(ask, before, async () => (orgId() === org ? read() : null), r => { cutOff.value = r })
       if (followed.ended !== 'finished') throw coded(followed.ended === 'not_begun' ? 'restore_not_begun' : 'restore_outcome_unknown')
-      if (followed.run.status === 'completed') return followed.run
+      if (['completed', 'incomplete'].includes(followed.run.status)) return followed.run
       if (followed.run.status === 'stopped' && ask.mode === 'inspect') throw coded('inspect_stopped')
       const advice = adviceFor(followed.run)
       if (advice) {
@@ -265,13 +277,14 @@ export const useBackupStore = defineStore('backup', () => {
     } else {
       await listRestores()   // a failed one is in the history too, and one whose outcome is not known may be
     }
+    await listSafetyCopies()   // it made one, and the oldest may be gone
     return data
   }
 
   return {
-    runs, restores, sysAdmin, configured, canCreate, createPerDay, canRestore, canUpload, loading, busy, error, errorCode, errorRoom, room, inspection, lastRestore,
+    runs, restores, safetyCopies, sysAdmin, configured, canCreate, createPerDay, canRestore, canUpload, loading, busy, error, errorCode, errorRoom, room, inspection, lastRestore,
     uploadMaxBytes, uploadPercent, working, ahead, cutOff, stopped,
-    checkAccess, listArchives, listRestores, createArchive, taskStatus, download,
+    checkAccess, listArchives, listRestores, listSafetyCopies, createArchive, taskStatus, download,
     verifyArchive, uploadBundle, inspect, restoreArchive,
   }
 })

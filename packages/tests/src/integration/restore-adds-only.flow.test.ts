@@ -23,6 +23,7 @@ import * as placing from 'services/biz/files/place-file'
 import { resolveStored, toStored } from 'services/biz/files/stored-path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
+import { captureRejection } from '../helpers/capture-rejection'
 
 /**
  * #1804: a merge only adds. A file that stands is never written over, whatever the backup has; each document's row opens its own paper;
@@ -685,6 +686,35 @@ describe('a Replace whose files are not all good, or do not all come (#1812)', (
     writeFileSync(join(bundleDir(s.orgId), readdirSync(bundleDir(s.orgId)).find(f => f.endsWith('.files.ndjson.zst'))!), 'no such file')
     const { json } = await s.restore(source, 'replace')
     expect([json.status, json.filesStopped]).toEqual(['incomplete', { done: 0 }])
+  })
+})
+
+describe('a move\'s files (#1812)', () => {
+  it('ask for the room of those it keeps, but of none that an earlier round kept', async () => {
+    const s = await shop('keeps')
+    await s.store('invoicem_1.pdf', 'n'.repeat(1024 * 1024))
+    await s.backup()
+    const packed = join(bundleDir(s.orgId), readdirSync(bundleDir(s.orgId)).find(f => f.endsWith('.files.ndjson.zst'))!)
+    const at = s.at(`${DAY}/invoicem_1.pdf`)
+    const mine = 'm'.repeat(6 * 1024 * 1024)
+    writeFileSync(at, mine)
+    const keepDiffering = join(s.root, 'backups', 'moves', 'move-x.kept')
+    const { restoreFilesSidecar } = await import('services/biz/backup/backup-files.service')
+    const { uploadsDisk } = await import('services/biz/backup/upload-disk')
+    const size = spyOn(uploadsDisk, 'size').mockImplementation(async () => 100 * 1024 * 1024)
+    // 4 MiB beside the database's part.
+    const free = spyOn(uploadsDisk, 'free').mockImplementation(async () => 14 * 1024 * 1024)
+    try {
+      expect((await captureRejection(restoreFilesSidecar(packed, s.orgId, { keepDiffering }))).code).toBe('restore_files_no_room')
+      expect([readFileSync(at, 'utf8') === mine, existsSync(keepDiffering)]).toEqual([true, false])
+      const kept = join(keepDiffering, 'docs', DAY, 'invoicem_1.pdf')
+      mkdirSync(dirname(kept), { recursive: true })
+      writeFileSync(kept, mine)
+      expect((await restoreFilesSidecar(packed, s.orgId, { keepDiffering })).written).toBe(1)
+    } finally {
+      size.mockRestore()
+      free.mockRestore()
+    }
   })
 })
 
