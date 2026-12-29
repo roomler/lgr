@@ -188,7 +188,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 ## Reverting a movement (2026-12-07, #1086)
 
-- ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`).
+- ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`), the void of a
+  bill among them (#1822, `invoicing/stock-links.md`).
   Every other booking takes goods out at the average and must keep doing so: a dispatch or a write-off leaving at its
   line's price would move the average of what stays.
 - ⚠ **The claim is the lock.** The original's `reversedBy` is set by a conditional update on
@@ -211,8 +212,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A voided document is never simply left out of the holders** (#1618, `movement-holder.service#movementHolder`, the
   one answer for a revert, an edit and a change of party). One MADE FROM the movement (`stockSource.movementIds`) or
   that only asked for it (a transfer) moved nothing: voided, it holds the movement no more. One that BOOKED it has
-  undone it by its void's own movement, which carries the same `invoiceId` and no `reversalOf`: neither of the two is
-  ever reverted or edited (409 `movement_document_undone`), or the goods would move twice. A void whose deliveries
+  undone it by its void's own movement, which carries the same `invoiceId`: neither of the two is
+  ever reverted or edited (409 `movement_document_undone`, or, where the void marked them, #1822,
+  `revert_already_reverted` / `revert_is_reversal`), or the goods would move twice. A void whose deliveries
   still stand (FR-35 R5) holds until they are reversed (`movement_void_unfinished`). A new field of a document that
   names a movement is added there, with what its void does to the goods. The DELETE of a draft keeps its own list,
   voided documents included: it asks who names the draft, not who holds stock.

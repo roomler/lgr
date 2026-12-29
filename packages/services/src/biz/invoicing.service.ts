@@ -5,9 +5,12 @@ import { QUOTE_TYPES, isQuoteType } from 'config/constants'
 import { roundPrice } from 'config/price-precision'
 import { Org, Reservation, Product, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
-import { confirmMovement, costsAt, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
+import { announceMovementConfirmed, confirmMovement, costsAt, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
 import { loadAllocationSupply } from './reservation.service.js'
-import { restoreCostLayers } from './costing.service.js'
+import { costingOfArticles, restoreCostLayers } from './costing.service.js'
+import { averagesAround } from './average-history.js'
+import { levelsOf } from './files/doc-average.js'
+import { inTransaction } from './transaction.js'
 import { netPriceOf } from './bill-net-price.js'
 import { createNumberedMovement } from './movement-number.js'
 import { movementLineValue, movementTotal, orgRoundsLines } from './line-rounding.js'
@@ -724,11 +727,78 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
       createdBy: userId,
     } as any, { session })
 
-    booked.push(await confirmMovement(movement.id, r, { session }))
+    // #1822: what came in keeps what it found, which taking it back gives back (`average-history`).
+    booked.push(await confirmMovement(movement.id, r, { session, keepsLevel: stockSide === 'to' }))
   }
 
   logger.info({ invoiceId: invoice.id, movementType }, 'Invoice stock movement created')
   return booked
+}
+
+/**
+ * #1822: takes out again the goods a document brought in (a bill's, a debit note's, a customer's credit note's), each at what
+ * it came in at, so that the average is as if they had never come. ⚠ Taken out at the average, as until then, 10 at a misread
+ * 30.00 left the 100 beside them at 4.55 instead of 2.00.
+ *
+ * Every movement gets its mirror, and each names the other (`reversalOf`, `reversedBy`): the booking then takes the goods out
+ * at their own cost (`moveLevel`), the mirror's journal entry is the first one's, swapped, and every reader of what is in
+ * stock passes both over. ⚠ Not one with an article in layers or at a standard cost: those leave at another cost than they
+ * came in at, and an entry swapped would say otherwise. All of it is one transaction: a void that fails has moved nothing.
+ */
+async function takeBackOut(invoice: IInvoice, brought: IStockMovement[], userId: string, r: RepositoryRegistry, opts?: { allowNegative?: boolean; note?: string }): Promise<void> {
+  const orgId = String(invoice.orgId)
+  const out = brought.filter(m => !m.reversedBy)
+  // ORD-linked bill voids pass allowNegative: the goods being dispatched back out are the very stock whose receipt
+  // created the reservation holds — the next order sync re-balances the holds. An org that allows negative stock (#1240)
+  // takes them out below zero too.
+  if (!opts?.allowNegative && !(await orgAllowsNegativeStock(orgId))) {
+    await validateStockAvailability(orgId, out.flatMap(m => m.lines.map(l => ({ productId: String(l.productId), warehouseId: String(m.toWarehouseId), quantity: l.quantity }))), r)
+  }
+  const rounds = await orgRoundsLines(orgId) // #1537
+  const costing = await costingOfArticles(orgId, out.flatMap(m => m.lines.map(l => l.productId)), r)
+  const averaged = (productId: unknown) => (costing.get(String(productId))?.method ?? 'wac') === 'wac'
+
+  const booked = await inTransaction(async (session) => {
+    const mirrors: IStockMovement[] = []
+    for (const m of out) {
+      const marked = m.lines.every(l => averaged(l.productId))
+      const settle = await averagesAround(orgId, m, averaged, session)
+      // A line booked before a booking wrote its cost leaves at the average, as it always did.
+      const silent = m.lines.filter(l => l.resolvedUnitCost == null).map(l => l.productId)
+      const today = silent.length ? await levelsOf(orgId, silent.map(String), m.toWarehouseId, session) : null
+      const lines = m.lines.map(l => ({
+        productId: l.productId, quantity: l.quantity,
+        // The document's price, as on the movement it takes back: what the goods are worth is `resolvedUnitCost`.
+        unitCost: l.unitCost, totalCost: movementLineValue(l.quantity, l.unitCost, rounds),
+        // ⚠ A line below zero took goods out, at the average it found, whatever its price.
+        resolvedUnitCost: (l.quantity < 0 ? l.levelBefore?.avgCost : undefined) ?? l.resolvedUnitCost ?? today?.get(String(l.productId))?.avgCost ?? 0,
+      }))
+      const mirror = await createNumberedMovement(r, orgId, {
+        type: 'dispatch',
+        status: 'draft',
+        date: new Date(),
+        fromWarehouseId: m.toWarehouseId,
+        contactId: invoice.contactId || undefined,
+        invoiceId: invoice.id,
+        lines,
+        totalAmount: movementTotal(lines, rounds),
+        notes: opts?.note ?? `Reversal for voided invoice ${invoice.invoiceNumber}`,
+        ...(marked ? { reversalOf: String(m.id) } : {}),
+        createdBy: userId,
+      }, { session })
+      if (marked) {
+        // ⚠ The claim, as a revert's, on the version it read: taken back twice at once, the goods would be gone twice.
+        const claimed = await StockMovement.updateOne({ _id: m.id, orgId, status: 'completed', reversedBy: null, revision: m.revision ?? null }, { $set: { reversedBy: mirror.id, reversedAt: new Date() } }, { session }).exec()
+        if (!claimed.matchedCount) throw new Error(`${m.movementNumber} was changed or reverted a moment ago. Nothing was voided: try again`)
+      }
+      mirrors.push(await confirmMovement(mirror.id, r, { session, atOwnCost: true }))
+      await settle(null)
+    }
+    return mirrors
+  })
+  // After the commit (FR-29.7).
+  for (const m of booked) announceMovementConfirmed(m)
+  logger.info({ invoiceId: invoice.id, movements: booked.length }, 'Invoice stock movement reversed at its own cost')
 }
 
 export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: string, repos?: RepositoryRegistry, opts?: { allowNegative?: boolean; note?: string }): Promise<void> {
@@ -745,6 +815,10 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
     logger.info({ invoiceId: invoice.id, status: invoice.status }, 'reverseInvoiceStockMovement: the document booked no stock — nothing to reverse')
     return
   }
+  // What it brought in goes out as it came. Taken back already (a void cut short before it wrote its document), nothing does.
+  const kind = stockKindOf(invoice)
+  const brought = kind.side !== 'to' ? [] : originalMovements.filter((m: IStockMovement) => m.status === 'completed' && m.type === kind.type && m.toWarehouseId && !m.fromWarehouseId && !m.reversalOf && !m.recordOnly)
+  if (brought.length) return takeBackOut(invoice, brought, userId, r, opts)
   // Symmetric with the booking above: what never moved must not be restocked on a void.
   const tracked = await stockTrackedIds(invoice.orgId, invoice.lines as any)
   const productLines = invoice.lines.filter(l => l.productId && l.warehouseId && tracked.has(String(l.productId)))

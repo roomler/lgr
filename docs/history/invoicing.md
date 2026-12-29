@@ -1688,3 +1688,26 @@ or deleted; a supplier's documents keep working as before.
 - **The contact's ledger shows a line with its part of the document's discount off**, so a document's rows are its total.
 - Beside a line's own discount a last rest of a few cents cannot be told from its rounding (`readDiscounts`), and is not written.
 - Tests: `unit/note-discount.test.ts`, `integration/note-discount.flow.test.ts`, `e2e/tests/bill-discount.spec.ts`.
+
+## A voided bill leaves the average as if it had never been (2026-12-29, #1822)
+
+- Until this the goods of a voided bill left at the average, which the bill itself had made: 100 at 2.00 and a bill of 10 at a
+  misread 30.00, voided, left the 100 at 4.55. A receipt that is reverted was right since #1086, a removed document's since #1602.
+  Documents voided before keep what they left behind: nothing is worked out again.
+
+| What takes a document's goods back | Cost and mark until #1822 | Since |
+|---|---|---|
+| Void of a bill, an order's bill, a debit note (the page, a Files removal) | the average; none | what they came in at; both marked |
+| Void of a customer's credit note | the average; none | what they came back at; both marked |
+| A warehouse taken off a booked bill | what they came in at; both marked | the same, and an empty shelf gets its average back |
+| Edit of a booked bill, its discounts and its rate | what they came in at; the movement is booked again in place | the same, and an empty shelf gets its average back |
+| Void of a sale, of a till day, of a supplier's credit note | what they left at; none | the same |
+| A till's return, and its goods taken out again | what they left at; the second marks both | the same |
+| Removal of a stock document in Files, a new version of it | what they came in at (#1602) | the same |
+| Void of a document made from receipts or notes, or of a quote | moves nothing | the same |
+
+- **Who reads the mark**: the void's entry is the bill's own, swapped, so the two come to nothing also after an edit, whose
+  entry stays as posted (it was valued at the average). The supplier's ledger and prices left a voided bill out already. The
+  pairing of receipts with filed purchases, the question about a delivery entered by hand and the averages of a Files removal
+  now pass over goods that a void took out. The page of either movement links the other, and offers no revert.
+- Tests: `integration/voided-bill-average.flow.test.ts` (random orders against a plain model; `AVERAGE_RUNS=160` runs more).

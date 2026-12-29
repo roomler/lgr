@@ -157,7 +157,10 @@ export function billingStateOf(movement: any, invoices: Map<string, any>): Recei
   if (movement.type !== 'receipt') return { billable: false, reason: 'not_a_receipt' }
   if (movement.status !== 'completed') return { billable: false, reason: 'receipt_not_completed' }
   // Rolled back with its document: it stays completed, and the goods have left again.
-  if (movement.reversedBy) return { billable: false, reason: 'receipt_rolled_back' }
+  // ⚠ The one a voided bill booked is marked too (#1822), and still says which bill: the last answer below.
+  const booker = invoices.get(idOf(movement.invoiceId))
+  const voidedBill = !!booker && RELEASED.includes(booker.status) && !linkedMovementIds(booker).includes(idOf(movement._id))
+  if (movement.reversedBy && !voidedBill) return { billable: false, reason: 'receipt_rolled_back' }
   if (movement.reversalOf || isRemovalReversalNote(movement.notes)) return { billable: false, reason: 'receipt_is_reversal' }
   if (!movement.contactId && noteSaysNoDelivery(movement.notes)) return { billable: false, reason: 'receipt_not_a_delivery' }
   const free: ReceiptBillingState = movement.contactId ? { billable: true } : { billable: true, needsSupplier: true }

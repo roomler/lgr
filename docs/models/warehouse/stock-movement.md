@@ -70,9 +70,9 @@ export interface IStockMovement extends TenantEntity {
 | totalAmount | number | Yes | `0` | Sum total of all line costs |
 | notes | string | No | - | Free-text notes |
 | journalEntryId | string | No | - | Ref to JournalEntry (accounting cross-module) |
-| reversedBy | string | No | - | The movement that took this one's stock back (a revert, or the Files rollback's mirror). The original stays `completed` |
+| reversedBy | string | No | - | The movement that took this one's stock back (a revert, the Files rollback's mirror, or the void of the bill that booked it, #1822). The original stays `completed` |
 | reversedAt | Date | No | - | When it was taken back |
-| reversalOf | string | No | - | On a revert's mirror: the movement it took back |
+| reversalOf | string | No | - | On a revert's or a bill's void's mirror: the movement it took back |
 | revision | number | No | - | How many times the booked movement was edited. An edit and a revert each claim the revision they read |
 | editedAt | Date | No | - | When it was last edited after booking |
 | editedBy | string | No | - | Ref to the User who last edited it after booking |
@@ -129,7 +129,7 @@ A warehouse marked `isExternal` (see [Warehouse](warehouse.md)) is another site'
 `POST /:id/revert` (`services/biz/movement-revert.service.ts`) takes a completed movement back by booking its mirror image as a new, completed movement, in one transaction with the original's `reversedBy` and, for an adjustment, the cancellation of its inventory count.
 
 - **The mirror** (`reversalShape`): a transfer goes back the way it came; a receipt goes out as a `return` from its warehouse, a dispatch comes back as a `return` into its warehouse, a `return` is undone by a receipt or a dispatch; `production_in` and `production_out` swap; an adjustment INTO a warehouse is mirrored by the same lines with their quantities negated, a write-off (From) puts the quantities back in.
-- **The cost.** Each line goes back at the cost it moved at (`resolvedUnitCost`), and what the reversal takes out of a level takes that value with it (`moveLevel`'s `restoreAverage`, reversals only: `avg = (Q·A − |q|·c) / (Q − |q|)`), so an average pulled down by goods booked at 0 goes back up. Goods sold in between keep what they were sold at: the shelf ends with the value it would have had. Every other booking still takes goods out at the average.
+- **The cost.** Each line goes back at the cost it moved at (`resolvedUnitCost`), and what the reversal takes out of a level takes that value with it (`moveLevel`'s `restoreAverage`, reversals only, the void of a bill or of a customer's credit note among them since #1822: `avg = (Q·A − |q|·c) / (Q − |q|)`), so an average pulled down by goods booked at 0 goes back up. Goods sold in between keep what they were sold at: the shelf ends with the value it would have had. Every other booking still takes goods out at the average.
 - **The books**: the mirror's journal entry is the original's with debit and credit swapped (`createMovementReversalEntry`, from `post-entries#postMovementReversal`). A movement reverted before its entry was made gets none, nor does its mirror.
 - No bill or sales invoice is made from a mirror (`receipt_is_reversal` / `dispatch_is_reversal`), and it carries no contact, as the Files rollback's mirror does not.
 - **Refused** (409/422, a `code` the page words in four languages, `warehouse.refusals.revert_*`): not completed; itself a reversal; already reverted (claimed conditionally on `reversedBy` absent, so two reverts at once give one mirror); a record of another movement's goods (`recordOnly`); nothing booked; held by a document (an invoice, a bill, a till sale, a Files import, a production order: undone there, with its document); an article not on weighted average; and a mirror that would take away more than a warehouse holds, unless the org allows negative stock.
@@ -156,7 +156,7 @@ A warehouse marked `isExternal` (see [Warehouse](warehouse.md)) is another site'
 | `backfill` | migration `0029-movement-price-snapshot` | Once, for each movement booked before the release: the catalogue as it stood when it ran |
 
 - **Never on a print.** The print reads what the movement kept, and the catalogue only where it kept nothing (a draft, or a movement no writer has reached yet).
-- **Kept as they were**: a reverted movement and its reversal, and every movement of a voided or cancelled document (a void books its reversal under the document's `invoiceId` and marks neither side), whatever the document's later saves.
+- **Kept as they were**: a reverted movement and its reversal, and every movement of a voided or cancelled document (a void books its reversal under the document's `invoiceId`; it marks the two, `reversedBy` / `reversalOf`, where it takes out goods the document brought in, #1822), whatever the document's later saves.
 - **An article the catalogue no longer holds** keeps what its line held: a figure is never dropped for a price that cannot be read.
 - **What a role reads**: every answer that carries lines (the page, a create and its replay, a draft's edit, a confirm, an edit of the booked movement, a revert's mirror) gives each level only to a role that sees it (`redactMovement` / `redactMovementLine`, `capOfMovementPrice`): `selling` with `products.price:selling`, `Доставна цена` with `products.costs`, a slot with its own. The audit trail does the same with a create entry's lines (`audit-visible`). The list, the product and contact ledgers, the reports and a bill's list of its receipts never carry a line whole.
 

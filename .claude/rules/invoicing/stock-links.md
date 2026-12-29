@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/services/src/biz/{receipt-bill*,bill-*,dispatch-invoice*,issue-document*,invoicing.service.ts}"
+  - "packages/services/src/biz/{receipt-bill*,bill-*,dispatch-invoice*,issue-document*,invoicing.service.ts,average-history.ts}"
   - "packages/services/src/biz/document/**"
   - "packages/services/src/biz/doc-import/**"
   - "packages/services/src/biz/files/doc-delete.service.ts"
@@ -231,3 +231,17 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   ⚠ Only those whose cost is not the bill's: goods booked again at the cost they have move the average, once more of the
   article was sold since than was there beside them.
   Never set it on a document that no edit touched: goods booked before a discount counted would be costed again.
+
+## What a document brought in leaves at its own cost when it is voided (2026-12-29, #1822)
+
+- ⚠ **A void takes out what came in, each movement by its mirror** (`invoicing.service#takeBackOut`: a bill, a supplier's debit
+  note, a customer's credit note): at the movement's `resolvedUnitCost`, never at the average, and never read off the
+  document's lines again. The two name each other (`reversalOf`, `reversedBy`), so the entry is the first one's, swapped, and
+  whoever passes over a reverted movement passes over both. All of it is one transaction. ⚠ Not marked: one with an article in
+  layers or at a standard cost, which leaves at another cost than the entry says.
+- **A voided sale and a supplier's voided credit note are not marked**: their goods come back at what they left at, as ever.
+- ⚠ **At 0 or below a level holds no value to take a cost out of.** So a document's goods keep what they found
+  (`levelBefore`), and `average-history.ts` works the average out again over what was booked since: after a void, an edit
+  and a warehouse taken off. ⚠ It writes nothing where goods left since (the rule of a reverted receipt), nor where that story does not
+  give the level as it stood. An edit keeps the first `levelBefore`, never the one its own re-booking finds. A new writer
+  that takes back a document's goods calls `averagesAround` before and after, in its transaction.
