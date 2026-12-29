@@ -289,6 +289,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -830,7 +831,7 @@ async function backToList() { await router.push({ name: 'inventory.movements' })
 
 /** The movement may be saved as it is: its fields are valid, its warehouses fit, and none at all is what the person means. */
 async function fits(action: 'save' | 'confirm'): Promise<boolean> {
-  if (!(await formRef.value.validate()).valid) return false
+  if (!(await checkForm(formRef.value)).valid) return false
   const misfit = warehouseRefusal()
   if (misfit) { refused(misfit); return false }
   return !hasNoWarehouse() || await askNoWarehouse(action)

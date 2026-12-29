@@ -457,6 +457,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../invoicing/store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../../invoicing/api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { firstLineText } from 'ui-shared/composables/kept-preview'
@@ -778,7 +779,7 @@ async function onSave() { if (await save()) await backToList() }
 /** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
 async function save(step = false): Promise<boolean> {
   if (readonly.value) return saveSuppliers()
-  const { valid } = (await formRef.value?.validate()) || { valid: true }
+  const { valid } = formRef.value ? await checkForm(formRef.value) : { valid: true }
   if (!valid) return false
   saving.value = true
   try {

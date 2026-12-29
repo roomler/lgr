@@ -364,6 +364,7 @@ import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import {
   convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
   updateInternalOrder, type InternalOrderRead,
@@ -725,7 +726,7 @@ async function onSave() { if (await save()) await backToList() }
  */
 async function save(quiet = false): Promise<boolean> {
   if (partyOnly.value) return saveParty()
-  const { valid } = (await formRef.value?.validate()) || { valid: true }
+  const { valid } = formRef.value ? await checkForm(formRef.value) : { valid: true }
   if (!valid) return false
   if (!form.lines.some((l) => l.productId && (Number(l.quantity) || 0) > 0)) {
     refused(t('invoicing.linesRequired'))

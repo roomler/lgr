@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Specified 2026-11-16. Slices A (FR-30.1 to .4), B (FR-30.6 to .10), C (FR-30.11 to .13), D (FR-30.14 to .16), E (FR-30.17), F (FR-30.19, .20) and G (FR-30.21 to .27) built, §11. Slice E was built by [FR-33](FR-33-stock-count-product-search.md) slice A: #848 had merged into a branch whose own pull request had already merged, and never reached master. The defaults in §9 stand unless the owner answers otherwise on the issue. |
+| **Status** | Specified 2026-11-16. Slices A (FR-30.1 to .4), B (FR-30.6 to .10), C (FR-30.11 to .13), D (FR-30.14 to .16), E (FR-30.17), F (FR-30.19, .20) and G (FR-30.21 to .27) built, and FR-30.31 (#1802), §11. Slice E was built by [FR-33](FR-33-stock-count-product-search.md) slice A: #848 had merged into a branch whose own pull request had already merged, and never reached master. The defaults in §9 stand unless the owner answers otherwise on the issue. |
 | **Builds on** | FR-05 and FR-22 (`ListScaffold`, `usePaginatedTable`, grid state in the URL, the click-budget walks), FR-28 (the product search, its explain test and request-count test), FR-06 (the reports registry), FR-24 (one SPA, `scripts/check-web-bundle.ts`), the lowered search mirrors (`db/src/plugins/lowered-fields.plugin.ts`) |
 | **Touches** | `db` (indexes on `Product`, `Invoice`, `StockLevel`, `StockMovement`; the lowered-fields plugin), `packages/migrations` (dropping indexes), `dal-mongo` and `services` (pagination, search, the stock-levels report, the contact ledger, dashboards), `invoicing-api` and `warehouse-api` (list endpoints), `reporting` (PDF), `ui-shared` (the list engine, the icon set, locales), `invoicing-ui` and `inventory-ui` (document open, the count form), `portal-api` (static files, two small endpoints), `packages/server` (the on-prem master's static files) |
 | **Tracking** | [gjovanov/lgr#795](https://github.com/gjovanov/lgr/issues/795) |
@@ -228,6 +228,10 @@ Production's sign-in page, anonymous, over HTTP/2 with brotli: 22 requests, 843 
 - What is saved is what the plain table saved: the count's payload is unchanged.
 
 **FR-30.18 — Count lines held by the server (MAY).** Only if FR-30.17's budget cannot be met in the browser.
+
+**FR-30.31 — The check of a form with lines (MUST).** (#1802)
+- One press of Save reads each field of the form a fixed number of times, however many lines there are. A test counts the reads, so a later version of the library cannot undo it in silence.
+- What is checked, refused, shown, focused and sent is what the form's own check did.
 
 ### 3.6 PDFs (slice F)
 
@@ -551,3 +555,21 @@ First built on 2026-11-17 in #848 (`a34e3d30`), which merged into a stale stacke
 **Measured.** The icon font: 393.8 KB → 17.4 KB. The bundle's figures are what CI's `check:web` prints on the pull request (recorded there).
 
 **Tests.** `unit/icon-subset.test.ts`, `integration/static-cache.flow.test.ts` (hash detection, immutable and not, Brotli and gzip with their types, both static modes), `e2e/first-load.spec.ts` (a clean sign-in page, one language, the picker's chunk only on opening it, the cache headers), `integration/sign-in-with-lgr.flow` (the 200).
+
+### FR-30.31 (#1802), 2026-12-29
+
+`ui-shared/composables/check-form.ts#checkForm` asks every field of a `<v-form>` at once. Vuetify's `validate()` asks one after
+the other, and its watcher reads the whole form after each. Milliseconds from the click on Save to the request, production build,
+headless Chromium, before → after:
+
+| Form | Fields a line | 50 lines | 100 | 200 | 300 |
+|---|---|---|---|---|---|
+| Sales invoice (a proforma and an offer have the same fields and close figures) | 4 | 184 → 24 | 657 → 31 | 2 618 → 66 | 7 735 → 117 |
+| Purchase bill with the product update | 9 | 796 → 37 | 3 210 → 65 | 16 311 → 191 | 41 470 → 418 |
+| Customer order | 4 | 208 → 49 | 699 → 92 | 2 668 → 193 | 6 115 → 284 |
+| Supplier order | 4 | 250 → 86 | 758 → 165 | 3 794 → 335 | 6 215 → 545 |
+| Journal entry | 4 | 201 → 9 | 656 → 19 | 2 443 → 50 | 6 049 → 93 |
+| Movement | 3 | 97 → 9 | 344 → 15 | 1 570 → 36 | 3 115 → 60 |
+| Stock count (its long lists draw only the rows in view) | 1 | 17 → 5 | 49 → 7 | 157 → 11 | 8 → 4 |
+
+What still grows faster than the lines is small: each field finds itself in the library's list by walking it.
