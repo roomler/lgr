@@ -135,7 +135,7 @@ test('two kept edits of one draft: after the newer is saved, the older says that
   await apiDelete(s, `/invoicing/internal-orders/${id}`)
 })
 
-test('a colleague\'s discount of the whole invoice is said and stays; a payment is no change (#1815)', async ({ page }) => {
+test('a colleague\'s discount of the whole invoice is said, and stays (#1815)', async ({ page }) => {
   const s = await apiLogin()
   const g = await goods(s, 'customer')
   const line = { productId: g.product, description: g.name, quantity: 5, unit: 'pcs', unitPrice: 6, taxRate: 20, taxAmount: 6, lineTotal: 36 }

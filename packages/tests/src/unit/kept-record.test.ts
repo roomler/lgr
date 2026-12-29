@@ -338,7 +338,7 @@ describe('#1808: every form whose guard reads its record', () => {
   it('and one that stays open after its save hands over the answer (#1815)', () => {
     for (const f of ['inventory/views/CategoryFormView.vue', 'inventory/views/WarehouseFormView.vue', 'inventory/views/InventoryCountFormView.vue', 'inventory/views/ProductFormView.vue', 'payroll/views/payroll/PayrollRunFormView.vue', 'payroll/views/payroll/TimesheetFormView.vue']) {
       const text = files.find(x => x.f === f)!.text
-      expect([f, /mayWrite\(\)\)\) return[\s\S]{0,400}?noteRead\(/.test(text)]).toEqual([f, true])
+      expect([f, /mayWrite\(\)\)\) return(?:(?!\} else)[\s\S])*?noteRead\(/.test(text)]).toEqual([f, true])
     }
   })
 
