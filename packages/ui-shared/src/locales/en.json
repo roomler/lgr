@@ -2588,6 +2588,7 @@
     "discountTotal": "Discount Total",
     "wholeDiscount": "Discount on the whole document",
     "wholeDiscountTooLarge": "The discount is more than the lines come to.",
+    "wholeDiscountNegative": "A discount cannot be below zero.",
     "taxTotal": "Tax Total",
     "taxTotalWithRate": "Tax Total ({rate}%)",
     "tree": {

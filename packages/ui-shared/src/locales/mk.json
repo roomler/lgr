@@ -3490,6 +3490,7 @@
     "discountTotal": "Вкупен Попуст",
     "wholeDiscount": "Попуст на целиот документ",
     "wholeDiscountTooLarge": "Попустот е поголем од вредноста на ставките.",
+    "wholeDiscountNegative": "Попустот не може да биде под нула.",
     "taxTotal": "Вкупен ДДВ",
     "taxTotalWithRate": "Вкупен ДДВ ({rate}%)",
     "tree": {

@@ -87,7 +87,8 @@ export const DECLARED_SERVER_OWNED = {
     fields: ['status', 'createdBy', 'postedBy', 'postedAt', 'postingKey', 'postingHash', 'heldBack', 'fiscalPeriodId', 'reverses'],
   },
   // What the till and the printer made of a document: its УНП, its receipt's number and state, the fiscal memory it is in (#1650).
-  Invoice: { controller: 'api/src/invoicing/controllers/invoice.controller.ts', fields: ['register'] },
+  // And that its goods wait to be booked again (`recostDue`, #1789).
+  Invoice: { controller: 'api/src/invoicing/controllers/invoice.controller.ts', fields: ['register', 'recostDue'] },
 } as const satisfies Record<string, { controller: string; fields: readonly string[] }>
 
 const isEmpty = (v: unknown) => v === undefined || v === null || v === ''

@@ -53,6 +53,26 @@ test('a discounted bill is shown whole, and a save of its note alone moves no am
   expect(await amounts(s, id)).toEqual([60, 11, 9.8, 58.8, 10])
 })
 
+test('a note for a part of the bill takes its share of the discount, until the person types their own', async ({ page }) => {
+  const s = await apiLogin()
+  const id = await discountedBill(s)
+  await okJson(await apiPost(s, `/invoices/${id}/receive`, {}))
+  await loginForApp(page)
+  await page.goto(`/invoicing/bills/new?type=credit_note&relatedInvoiceId=${id}`)
+  const totals = page.getByTestId('document-totals')
+  const whole = page.getByTestId('whole-discount').locator('input')
+  await expect(whole).toHaveValue(/^5[.,]00$/, { timeout: 15000 })
+  await expect(totals).toContainText('58.80')
+  const quantity = page.locator('table tbody tr').first().locator('input[type=number]').first()
+  await quantity.fill('1')
+  await expect(whole).toHaveValue(/^0[.,]50?$/)
+  await expect(totals).toContainText('5.88')
+  await whole.fill('0.2')
+  await quantity.fill('2')
+  await expect(totals).toContainText('12.72') // 10.80 less 0.20, and its VAT
+  await expect(whole).toHaveValue(/^0[.,]20?$/)
+})
+
 test('the discount of the whole bill is typed, counted at once, kept, printed, and refused when it is more than the lines', async ({ page }) => {
   const s = await apiLogin()
   const id = await discountedBill(s)

@@ -51,7 +51,8 @@ describe('a backup and what no read shows', () => {
   it('every such field of an org\'s rows is named here: a new one is decided on, never left out in silence', () => {
     const hidden = Object.fromEntries(tenantCollections().map(name => [name, bundledHiddenPaths(name)] as const).filter(([, paths]) => paths.length))
     // ⚠ A secret must not come in here: keep its model out of a bundle (`bundleExclusion`).
-    expect(hidden).toEqual({ DocFile: ['committedContactId'], Invoice: ['lines.unitCost'] })
+    // A bill's `recostDue` (#1789) goes with it: the stock beside it in the bundle still waits for that re-booking.
+    expect(hidden).toEqual({ DocFile: ['committedContactId'], Invoice: ['lines.unitCost', 'recostDue'] })
   })
 
   it('a restore in Replace leaves the cost of each line, and the supplier a file was booked with', async () => {
