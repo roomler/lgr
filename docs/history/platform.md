@@ -54,6 +54,19 @@ server is asked of the app now. lgrai.app's own server cut a request to an org's
 org's server allowed it: it has 300 s there, and the tunnel's own limit for silence went from 120 to 150 s, so that a
 refusal after 120 s of waiting still arrives with its words.
 
+## Three tests that failed by chance (2026-12-29, #1787)
+
+Each was the test, not the product; each was made to fail on purpose first.
+
+- `audit-create-values.flow`: `/8\.75/` over a JSON text found the seconds of `changedAt` (`…:58.752Z`), about once in a thousand
+  runs. It looks for the figure outside a time now, and so does the 41.5 beside it. `import-withheld-costs.flow` excluded
+  every figure after a `:`, which also hid `"price":4.64` from it: it excludes a time only.
+- `restore-alive.flow`: of two restores of one server, the second is refused its place in the line (`restore_in_line`); the first
+  restores, or is refused with `restore_running` while it still reads the second one's row. The test asked for the second
+  outcome only. Both start together by a barrier now, and the check two servers share has a test of its own.
+- `till-session-auto-close.flow`: the other pod's presence was only begun when the close went on to read it. Read first, the
+  close owes the Z, which is right. The row is written before the close goes on now, as the test beside it did.
+
 ## Known Issues, resolved
 
 The entries of `CLAUDE.md`'s Known Issues that are resolved, moved here whole by FR-32.13. The open ones stay in `CLAUDE.md`.
