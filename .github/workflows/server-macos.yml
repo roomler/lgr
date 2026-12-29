@@ -86,6 +86,7 @@ jobs:
       - uses: swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           workspaces: packages/server
+          cache-on-failure: true
       # Not pinned with the other systems' yet (B27, runtime.lock.json): held to the sum its vendor publishes.
       - name: Fetch the database
         run: |
@@ -103,11 +104,14 @@ jobs:
       - name: Tests, those on a real database too
         working-directory: packages/server
         run: LGR_SERVER_TEST_MONGOD="$MONGOD" cargo test
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      # Both are said in one run, whichever fails: a second run of a Mac costs more than these minutes.
+      - if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: server-package-for-macos
           path: ${{ runner.temp }}
       - name: A server under launchd
+        if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: |
           (cd packages/server && cargo build)

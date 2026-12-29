@@ -18,6 +18,8 @@ pointed at a version, and a started path was taken for the version's own folder,
 - `launchd.rs`: launchd's answers in the words the helper already judges by. No rule of an update changed, and its tests run on all three.
 - Measured on macOS 26.7 before it was written: `ExitTimeOut` is capped at 60 s, a crash after 5 s is started again at once,
   `kickstart` waits out the throttle, `bootout` returns before the process has ended. Each is in the module's head.
+- A request held at a switch whose client goes is never sent on (FR-20.124): nothing watched the client on a Mac, which the first run
+  of the crate's tests there showed. The connection's own state is asked there now.
 - `.github/workflows/server-macos.yml`: the crate's lint and tests on a Mac, then `scripts/macos-service-lane.sh`: installed, a switch
   confirmed, a crashing version gone back from, a killed supervisor, removed with the data kept. A Mac starts once for each content of the crate.
 
