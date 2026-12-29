@@ -178,9 +178,13 @@ describe('an organisation whose first journaling is cut (#1681)', () => {
     // A row the first attempt wrote is kept.
     const kept = cut[10]
     expect((await rowsOf(orgId)).find(x => String(x.docId) === String(kept.docId))?.seq).toBe(kept.seq)
+    // ⚠ With the stream at rest: a document whose change is journaled between two pages goes twice, first at its old number and
+    // then at its new one, which is right. At rest a second one is a fault.
+    await stopCapture()
     // What lgrai.app is sent: each document once, as it is now, and the deleted ones as gone.
     const sent = (await allPages(orgId)).filter(x => x.coll === 'contacts')
-    expect(new Set(sent.map(x => String(x.id))).size).toBe(sent.length)
+    const ids = sent.map(x => String(x.id))
+    expect(sent.filter((x, i) => ids.indexOf(String(x.id)) !== i).map(x => `${x.op} ${x.id}`)).toEqual([])
     const BSON = mongoose.mongo.BSON
     const doc = (id: unknown) => BSON.deserialize((sent.find(x => String(x.id) === String(id))!.doc as any).buffer)
     expect(sent.filter(x => x.op === 'u').length).toBe(MANY - 1)
