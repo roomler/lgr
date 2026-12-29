@@ -212,6 +212,23 @@ Built: the question, its words and the word that the till sells (`till-yes-alone
 [the protocol](../architecture/the-turn-protocol.md), section 3). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
+## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)
+
+**The requirement (FR-20.142):** the installer of a per-machine Y keeps X in `previous\`, one version deep, before it removes X, and an
+install that fails leaves X and `previous\` as they were. It changes nothing while the till sells, and never goes on by itself
+once a shell has acknowledged its question: it goes on by that shell's word, or ends with "try later".
+
+- `packages/desktop/installer`: a DLL and a WiX fragment beside Tauri's own template, not a template of ours. Windows Installer refuses a
+  scripted action before `RemoveExistingProducts` (error 2613), unless an `InstallExecute` stands between them.
+- **Shown on a hosted Windows runner, as SYSTEM** (`desktop-installer.yml`, `test-installers.ps1`): the plain order is refused with 2613; X is kept, then
+  removed; a Y and a Z that fail after their files are rolled back, `previous\` with them; nothing is installed over a till that sells, or on a
+  "no" 7 seconds after the acknowledgement; an uninstall leaves nothing. The till's side was a user with standard rights.
+- **Found there:** an install by SYSTEM does not end a program of the user's session, though its log says "Successfully shut down all
+  applications". Y's file is put in place beside the running one. So the shell itself has to end and start again once the installer's object is gone.
+- The shell of a per-machine till holds its object while the hub says that the till sells, while a command is in flight and for 75 seconds after it.
+- **Not built yet:** the shell's answer (its rules are in `ask.rs`, with their tests; nothing calls them), the start guard's third way, and the line in
+  `tauri.conf.json` that puts the fragment into a release. No installer that ships asks or keeps anything.
+
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 
 **The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that

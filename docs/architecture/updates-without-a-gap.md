@@ -1641,7 +1641,9 @@ before the offered one and serves them by version (`packages/services/src/biz/de
   From the wait's true answer it refuses every new command for its devices and
   answers the hub that the till is updating, until the install ends or is called off, as at an
   install's step 5: on this path the time between its word and the installer's close of the shell
-  is seconds. With no yes in the 50 seconds, no answer from the hub, a command that still runs, or
+  is seconds. (Shown on a runner on 2026-12-29: an installer that is SYSTEM in session 0 does not close
+  a program of the user's session, it puts Y's file beside the running one. So the shell ends itself, and
+  starts again, once the installer's object is gone.) With no yes in the 50 seconds, no answer from the hub, a command that still runs, or
   no acknowledgement of `installing` in its 50 seconds, it carries commands again, gives the yes
   back if it had one, keeping that word until the hub has acknowledged it, and tells the installer
   to end with "try later". So the shell has its word within 110 seconds of its acknowledgement,
