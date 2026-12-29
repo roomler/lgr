@@ -193,7 +193,7 @@ describe('#1789: several notes for one document', () => {
 
   it('a stored note follows its lines on where its amount is their share, and keeps one a person gave', async () => {
     db.inv1 = bill()
-    db.n1 = part('n1', 10, 10, 4, { status: 'draft' })
+    db.n1 = part('n1', 10, 10, 4)
     const follows = await noteForm('purchase_credit_note', db.n1)
     expect(follows.form.documentDiscount).toBe(4) // its own discount is not another note's
     follows.form.lines = [row('a', 1, 6, 10)]
@@ -220,11 +220,11 @@ describe('#1789: several notes for one document', () => {
 
   it('in the invoice\'s currency, and in another one', async () => {
     db.inv1 = bill('purchase_invoice', { currency: 'USD', exchangeRate: 0.9 })
-    db.n1 = part('n1', 1, 0, 0.21, { currency: 'USD', exchangeRate: 0.8 })
+    db.n1 = part('n1', 1, 0, 0.5, { currency: 'USD', exchangeRate: 0.8 }) // the dollar of another day is still a dollar
     const { form } = await opened('purchase_credit_note')
     form.lines = [row('a', 9, 6, 10), row('b', 10, 5)]
     await settle()
-    expect([form.currency, form.exchangeRate, form.documentDiscount]).toEqual(['USD', 0.9, 3.79])
+    expect([form.currency, form.exchangeRate, form.documentDiscount]).toEqual(['USD', 0.9, 3.5])
     // A bill in leva from before the euro, its notes in euro: 19.5583 leva are 10.00.
     const lev = 1.95583
     db.inv1 = stored('purchase_invoice', 'inv1', [row('a', 10, 6 * lev), row('b', 10, 5 * lev)], 11, { currency: 'BGN', exchangeRate: 1 / lev })
@@ -233,6 +233,12 @@ describe('#1789: several notes for one document', () => {
     Object.assign(second.form, { currency: 'EUR', exchangeRate: 1, lines: [row('a', 5, 6), row('b', 10, 5)] })
     await settle()
     expect(second.form.documentDiscount).toBe(4.09) // 11.00 leva are 5.62
+    // Its prices in euro are to the cent, so its lines come to a little less than the bill: still the whole of it.
+    db = { inv1: stored('purchase_invoice', 'inv1', [row('a', 10, 11.74), row('b', 10, 9.78)], 100, { currency: 'BGN', exchangeRate: 1 / lev }) }
+    const third = await opened('purchase_credit_note')
+    Object.assign(third.form, { currency: 'EUR', exchangeRate: 1, lines: [row('a', 10, 6), row('b', 10, 5)] })
+    await settle()
+    expect(third.form.documentDiscount).toBe(51.13)
   })
 
   it('any split of any document: never more than its discount, and the last note takes the rest', () => {
