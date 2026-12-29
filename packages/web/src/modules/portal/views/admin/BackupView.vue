@@ -134,7 +134,7 @@
 
         <!-- 1. Source -->
         <div class="text-subtitle-2 mb-2">{{ $t('backup.step1') }}</div>
-        <v-row dense align="center">
+        <v-row dense align="start">
           <v-col cols="12" sm="6">
             <v-text-field
               :model-value="sourceLabel"

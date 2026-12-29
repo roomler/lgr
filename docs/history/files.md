@@ -506,6 +506,20 @@ its paper is booked again.
 - Before a Replace the page says how many invoices have a cost of their lines here and none in the backup (`costsLacking`, #1773): a backup
   made before 2026-12-29 holds none, and a Replace takes it from the live rows.
 
+## The logo, the files beside a backup, and who waits (2026-12-29, FR-13.30, #1744)
+
+- **The logo** came back from a restore as the text of its bytes, so no picture showed. A bundle's line holds bytes as base64, and the cast
+  took that text as it stood. `restore-cast.ts#withBytes` reads it back into bytes first. The backups were right all along: one made before
+  restores the logo too. `OrgLogo.data` is the only field of bytes a bundle carries, and `unit/restore-keeps-bytes.test.ts` lists them.
+  An organisation whose logo a restore brought back before this restores it again, or uploads it anew.
+- **A files bundle uploaded beside its backup** is found (`backup-uploads.ts#filesBundlesOf`): an upload's name begins with the time it
+  came, so the two never had one name. They are matched by the name without it, whichever came first; of two the newest is read. The page
+  says that a backup with its files is two files, keeps the chosen backup when the second comes, and ticks the files.
+- Such a file is a person's own: it must be of the backup's organisation, none of its files may pass 128 MiB as a line, and it may take half
+  of the free disk. Without the right to act for the whole server it adds the files that are missing and changes none.
+- **Before a restore starts** the page says that nobody may work in the organisation until it has ended: what is sold or entered meanwhile
+  is lost in a Replace, and in a restore that goes back. The organisation is not closed for that time.
+
 ## A delivery entered by hand, and its paper (2026-12-28, FR-20.133, #1763, #1764)
 
 A shop enters about one receipt in six by hand (57 of 283 and 40 of 331 since 1 November). Its paper, scanned later, was ticked for booking
