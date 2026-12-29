@@ -713,6 +713,17 @@ export interface AppliedAdminEdit {
 const changed = (next: string | undefined, current: string | undefined) =>
   next !== undefined && (next || undefined) !== (current || undefined)
 
+/**
+ * #1835: what a form sends back as the member was read is no change, and is not written: a name the person gave
+ * themselves between the read and the write stays, on the membership as on the person.
+ */
+export function unchangedPersonFields(member: IUser, edit: AdminIdentityEdit): ('email' | 'firstName' | 'middleName' | 'lastName')[] {
+  return [
+    ...(edit.email === member.email ? ['email' as const] : []),
+    ...(['firstName', 'middleName', 'lastName'] as const).filter(f => !changed(edit[f], member[f])),
+  ]
+}
+
 /** Who makes an admin's edit: the person the session names (`iid`), when it names one. */
 export interface AdminEditCaller {
   iid?: string
@@ -829,7 +840,7 @@ export async function planAdminIdentityEdit(
     mirror.email = email
   }
   for (const field of ['firstName', 'middleName', 'lastName'] as const) {
-    if (edit[field] !== undefined) {
+    if (changed(edit[field], member[field])) {
       set[field] = edit[field]
       mirror[field] = edit[field]
     }

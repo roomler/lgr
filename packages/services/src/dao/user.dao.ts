@@ -63,9 +63,9 @@ class UserDaoClass extends BaseDao<IUser> {
    * org — so `/org/<mine>/user/<yours>` read, rewrote and deactivated another org's users,
    * password included. The org is part of the lookup now, so a foreign id is simply not found.
    */
-  async findInOrg(id: string, orgId: string): Promise<IUser | null> {
+  async findInOrg(id: string, orgId: string, session?: ClientSession): Promise<IUser | null> {
     if (!mongoose.Types.ObjectId.isValid(id)) return null
-    return this.model.findOne({ _id: id, orgId }).select(USER_PUBLIC_PROJECTION).exec()
+    return this.model.findOne({ _id: id, orgId }).session(session ?? null).select(USER_PUBLIC_PROJECTION).exec()
   }
 
   /** `findInOrg`'s write twin: updates only a user of `orgId`, and never returns the hash. */
