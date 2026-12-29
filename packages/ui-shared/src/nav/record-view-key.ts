@@ -74,3 +74,24 @@ export function useRecordViewKey(): ComputedRef<number> {
   const view = computed<RecordView>((was) => nextRecordView(was, route))
   return computed(() => view.value.key)
 }
+
+let opening: string | null = null
+
+/**
+ * #1801: `move` goes to `address`, and the view there is mounted afresh after it, though it is the one on screen
+ * (`open-page#openAfresh`). To the router such a move only changes the query, or nothing: the form's guard could not tell
+ * that the form goes, and what was typed in it was dropped without a question.
+ */
+export async function openingAfresh<T>(address: string, move: () => Promise<T>): Promise<T> {
+  opening = address
+  try {
+    return await move()
+  } finally {
+    if (opening === address) opening = null
+  }
+}
+
+/** Whether a move is one after which its view is mounted afresh. */
+export function opensAfresh(to: { fullPath: string }): boolean {
+  return to.fullPath === opening
+}

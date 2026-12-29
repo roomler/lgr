@@ -50,6 +50,8 @@ export interface StockMovement {
   notes?: string
   /** Raised by each edit of the booked movement (`movement-edit.service`); absent on one never edited. */
   revision?: number
+  /** When it was last edited, once booked. */
+  editedAt?: string
 }
 
 /**

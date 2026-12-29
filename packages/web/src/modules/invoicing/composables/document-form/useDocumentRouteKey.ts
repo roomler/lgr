@@ -1,6 +1,11 @@
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
+/** What a new document is told by, in its address: its type, and what it starts from (an invoice, a copy, an article). */
+export function newDocumentKey(query: Record<string, unknown>): string {
+  return [query.type === 'invoice' ? '' : query.type, query.relatedInvoiceId, query.copyOf, query.productId].map((v) => String(v || '')).join(':')
+}
+
 /**
  * Which document a form view shows, as a `:key` for its form (FR-22.16).
  *

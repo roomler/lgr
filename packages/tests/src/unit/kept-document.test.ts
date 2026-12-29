@@ -172,3 +172,79 @@ describe('#1793: kept before the deploy', () => {
     }
   })
 })
+
+describe('#1801: unsaved work of a document is not lost in silence', () => {
+  /** The panel after the form is left, the question answered with OK. */
+  async function leave(f: Awaited<ReturnType<typeof open>>, to = '/elsewhere') {
+    const store = usePendingChangesStore()
+    const moving = f.router.push(to)
+    await settle()
+    const asked = store.leaveDialogOpen
+    if (asked) store.resolveLeaveDecision('ok')
+    await moving
+    return { asked, kept: store.entries as any[] }
+  }
+
+  it('the two print notes count as typed, are kept, and come back', async () => {
+    const f = await open('invoice', '')
+    f.doc.printNote.value = 'Deliver to the back door'
+    f.doc.companionNote.value = 'Batch 7'
+    const { asked, kept } = await leave(f)
+    f.unmount()
+    expect(asked).toBe(true)
+    expect([kept[0].formData.printNote, kept[0].formData.companionNote]).toEqual(['Deliver to the back door', 'Batch 7'])
+    const g = await open('invoice', '?restore=e1', { entityType: 'salesInvoice', formData: kept[0].formData })
+    expect([g.doc.printNote.value, g.doc.companionNote.value]).toEqual(['Deliver to the back door', 'Batch 7'])
+    // They are the document's own refs, never fields of the form, which go out with a save as they are.
+    expect(Object.keys(g.form).filter((k) => /printNote|companionNote/.test(k))).toEqual([])
+    g.unmount()
+  })
+
+  it('a stored document\'s entry from before keeps the notes the document has; one with notes of its own shows them', async () => {
+    db.inv3 = invoice('inv3', { printNote: 'stored', companionNote: 'stored too' })
+    const formData = note({ relatedInvoiceId: '' })
+    for (const [over, shown] of [[{}, ['stored', 'stored too']], [{ printNote: 'typed', companionNote: '' }, ['typed', '']]] as const) {
+      const f = await open('invoice', '/doc/inv3?restore=e1', { entityType: 'salesInvoice', formData: { ...formData, ...over } })
+      expect([f.doc.printNote.value, f.doc.companionNote.value]).toEqual([...shown])
+      f.unmount()
+    }
+  })
+
+  // Issue, Print and Send save a form that differs from what is stored first: opened again, it said it did not, and the
+  // stored figures were issued under the ones on the screen.
+  it('a stored document opened again from the panel says it is not stored; one just read does not', async () => {
+    db.inv4 = invoice('inv4', { issueDate: '2026-12-20', dueDate: '2026-12-30' })
+    const formData = note({ relatedInvoiceId: '' })
+    for (const [at, kept, dirty] of [['/doc/inv4?restore=e1', true, true], ['/doc/inv4', false, false]] as const) {
+      const f = await open('invoice', at, kept ? { entityType: 'salesInvoice', formData } : undefined)
+      expect([at, f.doc.isDirtyNow.value]).toEqual([at, dirty])
+      f.unmount()
+    }
+  })
+
+  it('it is known by its party and its first article', async () => {
+    const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note({ lines: [line('a', 3, 4.5), line('b', 1, 1)] }) })
+    f.form.lines[0].quantity = 2
+    const { kept } = await leave(f)
+    expect(kept[0].previewFields.map((p: any) => p.value).filter(Boolean)).toEqual(['By id', 'a +1'])
+    expect(kept[0].entityType).toBe('creditNote')
+    f.unmount()
+  })
+
+  it('another type, or a new one made from something else, asks about what was typed; the default type said aloud does not', async () => {
+    for (const [to, asks] of [['/new?type=credit_note', true], ['/new?copyOf=inv1', true], ['/new?productId=a', true], ['/new?type=invoice', false], ['/new?tab=files', false]] as const) {
+      const f = await open('invoice', '')
+      f.form.reason = 'typed'
+      expect([to, (await leave(f, to)).asked]).toEqual([to, asks])
+      f.unmount()
+    }
+  })
+
+  it('nobody typed: what an invoice, a copy or an article filled in is no edit', async () => {
+    for (const [docType, query] of [['invoice', ''], ['invoice', '?copyOf=inv1'], ['credit_note', '?relatedInvoiceId=inv1'], ['purchase_credit_note', '?relatedInvoiceId=inv1'], ['proforma', '?copyOf=inv1']] as const) {
+      const f = await open(docType, query)
+      expect([docType, query, (await leave(f, '/new?type=other')).asked]).toEqual([docType, query, false])
+      f.unmount()
+    }
+  })
+})

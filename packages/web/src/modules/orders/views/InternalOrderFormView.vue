@@ -369,6 +369,7 @@ import {
 } from '../../invoicing/api/internal-orders'
 import { repeatReservation } from '../../invoicing/api/reservations'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
@@ -700,8 +701,10 @@ const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } =
   icon: 'mdi-account-clock-outline',
   getFormData: () => JSON.parse(JSON.stringify(form)),
   getPreviewFields: () => [
+    { label: t('invoicing.orderNumber'), value: orderNumber.value },
+    { label: t('invoicing.client'), value: contactNames.value[form.contactId] || '' },
+    { label: t('common.description'), value: firstLineText(form.lines) },
     { label: t('common.date'), value: form.issueDate || '' },
-    { label: t('invoicing.lineItems'), value: String(form.lines.length) },
   ],
   setFormData: (data) => Object.assign(form, data),
   isEdit: () => isEdit.value,

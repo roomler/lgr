@@ -171,6 +171,7 @@ import { reportError } from 'ui-shared/composables/report-error'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { intlLocale } from 'ui-shared/format'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
@@ -297,7 +298,9 @@ const { markSaved, markLoaded, tryRestore, isDirty } = usePendingChanges({
   icon: 'mdi-clipboard-check',
   getFormData: () => ({ ...form.value }),
   getPreviewFields: () => [
+    { label: t('warehouse.warehouse'), value: warehouses.value.find(w => w._id === form.value.warehouseId)?.name || '' },
     { label: t('common.type'), value: countTypes.value.find(c => c.value === form.value.type)?.title ?? form.value.type },
+    { label: t('warehouse.product'), value: firstLineText(form.value.lines) },
     { label: t('common.date'), value: form.value.date },
   ],
   setFormData: (data) => { form.value = { ...form.value, ...data } },
