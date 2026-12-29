@@ -404,7 +404,7 @@ describe('a move onto another record under the same route is a leave (#1274)', (
     h.unmount()
   })
 
-  it('a change of query on the same record (a deep link to a line, a restore) asks nothing, and the edit stays', async () => {
+  it('a change of query on the same record (a deep link to a line) asks nothing, and the edit stays', async () => {
     const h = await openForm('/items/w1', { load: one })
     await settle()
     h.form.name = 'One edited'
@@ -423,5 +423,61 @@ describe('a move onto another record under the same route is a leave (#1274)', (
     expect(await moveTo(h, '/items/w2', 'ok')).toEqual({ asked: true, moved: true })
     expect(h.store.entries.map((e) => [e.entityId, e.formData.name])).toEqual([['w1', 'Main store']])
     h.unmount()
+  })
+
+  describe('a restore from the panel onto the form that is open (#1793)', () => {
+    // The shell mounts the form afresh for it (`nav/record-view-key`), so the edits in it go: it is a leave.
+    const kept = (id: string, name: string, over: object = {}) => ({
+      id, orgId: 'no-org', userId: 'anon', appId: 'inventory', entityType: 'warehouse', mode: 'create' as const, routeName: 'items.new', routePath: '/items/new',
+      formData: { name, code: '', lines: [] }, previewFields: [], capturedAt: '', ...over,
+    })
+    const names = (h: Harness) => h.store.entries.map(e => [e.id === 'e1' || e.id === 'e2' ? e.id : 'new', e.formData.name])
+
+    it('the edits are asked about, and kept beside the entry that is asked for, never in its place', async () => {
+      const h = await openForm('/items/new')
+      h.store.load('no-org', 'anon')
+      h.store.entries = [kept('e1', 'Kept')]
+      h.form.name = 'Typed since'
+      expect(await moveTo(h, '/items/new?restore=e1', 'cancel')).toEqual({ asked: true, moved: false })
+      expect(names(h)).toEqual([['e1', 'Kept']])
+      expect(await moveTo(h, '/items/new?restore=e1', 'ok')).toEqual({ asked: true, moved: true })
+      expect(names(h)).toEqual([['new', 'Typed since'], ['e1', 'Kept']])
+      h.unmount()
+    })
+
+    it('from another page of the module too: a leave does not drop the entry that is asked for', async () => {
+      const h = await openForm('/items/new')
+      h.store.load('no-org', 'anon')
+      h.store.entries = [kept('e1', 'Kept')]
+      h.form.name = 'Typed since'
+      expect(await moveTo(h, '/items?restore=e1', 'ok')).toEqual({ asked: true, moved: true })
+      expect(names(h)).toEqual([['new', 'Typed since'], ['e1', 'Kept']])
+      h.unmount()
+    })
+
+    it('a form left untouched is not asked, and dropping the restore from the address asks nothing', async () => {
+      const h = await openForm('/items/new')
+      expect(await moveTo(h, '/items/new?restore=e1')).toEqual({ asked: false, moved: true })
+      h.form.name = 'Typed'
+      expect(await moveTo(h, '/items/new')).toEqual({ asked: false, moved: true })
+      expect(await moveTo(h, '/items/new?type=x')).toEqual({ asked: false, moved: true })
+      h.unmount()
+    })
+
+    it('a restored entry changed and left again takes its own place, not another of its kind', async () => {
+      const first = await openForm('/items/new')
+      first.store.load('no-org', 'anon')
+      first.store.entries = [kept('e1', 'One'), kept('e2', 'Two')]
+      localStorage.setItem('lgr_pending_changes_no-org_anon', JSON.stringify(first.store.entries))
+      first.unmount()
+      const h = await openForm('/items/new?restore=e2')
+      await settle()
+      expect(h.form.name).toBe('Two')
+      h.form.name = 'Two, changed'
+      expect(await h.leave('ok')).toEqual({ asked: true, left: true })
+      expect(names(h)).toEqual([['new', 'Two, changed'], ['e1', 'One']])
+      h.unmount()
+      localStorage.clear()
+    })
   })
 })

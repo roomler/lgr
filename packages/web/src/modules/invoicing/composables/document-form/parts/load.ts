@@ -6,7 +6,7 @@
  * ⚠ `mountForm` registers the form's `onMounted`, and `useDocumentForm` calls it LAST, where the hook always was:
  * after `usePendingChanges`'s own (`state.ts`), so the clean state is taken when the load resolves (FR-31 A1).
  */
-import { onMounted, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
 import { reportError } from 'ui-shared/composables/report-error'
@@ -28,7 +28,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
   const { seedUnseededLines, fetchGRCategories } = gr
   const {
     ensureSelectedContactLoaded, ensureSelectedRelatedInvoiceLoaded, fetchContacts, fetchWarehouses, fetchInvoices,
-    followInvoiceDiscount, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
+    followInvoiceDiscount, takeKept, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
   } = party
 
   /**
@@ -236,6 +236,12 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     }
   }
 
+  /**
+   * #1793: this new invoice was kept from a note, which the panel used to bring back as an invoice. It says which invoice
+   * it corrected, and nothing says whether it was a credit or a debit note: the form tells the person.
+   */
+  const keptFromNote = ref(false)
+
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */
   function mountForm() {
     onMounted(async () => {
@@ -248,6 +254,9 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // #1391: a stored document restored from the panel reads its state first (`readRecordState`).
       if (isEdit.value && route.query.restore && !(await readRecordState())) return
       if (tryRestore()) {
+        takeKept()
+        keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
+        if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does
         syncDocLevelFromLines()
         void seedUnseededLines()
         return
@@ -284,7 +293,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     })
   }
 
-  return { applyImportedDocument, loadDocument, mountForm }
+  return { applyImportedDocument, loadDocument, mountForm, keptFromNote }
 }
 
 export type FormLoad = ReturnType<typeof useFormLoad>

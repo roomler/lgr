@@ -3352,6 +3352,8 @@
   },
   "invoicing": {
     "priceUnstated": "Der Beleg nennt keinen Preis für: {items}. Die Ware wird mit ihren Durchschnittskosten bewertet, sonst mit dem Einkaufspreis des Artikels. Fehlt beides, wird sie mit 0 bewertet.",
+    "keptFromNote": "Das war eine Gutschrift oder eine Lastschrift und kam aus „Ausstehende Änderungen“ als Rechnung zurück. Nichts davon sagt, welche der beiden es war. Speichern Sie es nicht als Rechnung, sondern beginnen Sie den Beleg neu aus der Rechnung, die er berichtigt.",
+    "keptFromNoteOpen": "Diese Rechnung öffnen",
     "documentType": "Belegart",
     "docType": {
       "invoice": "Rechnung",
