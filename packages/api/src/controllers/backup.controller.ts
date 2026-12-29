@@ -320,19 +320,25 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     }
   }, { isSignIn: true })
 
-  /** Stream the artifact. Authenticated, org-scoped, and audited (FR-13.24, FR-13.25). */
-  .get('/:id/download', async ({ params: { orgId, id }, user, status, set }) => {
-    const denied = guard(user, orgId, status)
+  /**
+   * Stream the artifact. Authenticated, org-scoped, and audited (FR-13.24, FR-13.25).
+   *
+   * `files`: the files bundle beside it (#1744), without which a restore elsewhere has the rows alone. ⚠ On a master it holds the whole
+   * upload tree, the exports of moves too, so it takes who may restore as well as the Administrator.
+   */
+  .get('/:id/download', async ({ params: { orgId, id }, query, user, status, set }) => {
+    const denied = guard(user, orgId, status) ?? (query.files ? requireRestorer(user, orgId, status) : null)
     if (denied) return denied
     if (badId(id)) return status(404, { message: 'No such backup' })
 
     const run: any = await BackupRun.findOne({ _id: id, orgId }).lean().exec()
-    if (!run?.filename) return status(404, { message: 'No such backup' })
+    const filename = query.files ? run?.filesFilename : run?.filename
+    if (!filename) return status(404, { message: 'No such backup' })
 
     // `bundleDir(orgId)` + the stored basename. The row is fetched by `{_id, orgId}`, so one
     // org cannot name another's artifact — and `buildBundle` now refuses to write a filename
     // that escapes this directory, so the stored value cannot point outside it either.
-    const absolute = join(bundleDir(orgId), run.filename)
+    const absolute = join(bundleDir(orgId), filename)
     try {
       await stat(absolute)
     } catch {
@@ -341,19 +347,19 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         message: run.artifactPruned
           ? 'This backup has been rotated out by retention'
           : 'The artifact is no longer on disk',
-        detail: run.filename,
+        detail: filename,
       })
     }
 
     createAuditEntry({
       orgId, userId: user!.id, action: 'export', module: 'admin',
-      entityType: 'backup', entityId: String(run._id), entityName: run.filename,
+      entityType: 'backup', entityId: String(run._id), entityName: filename,
     })
 
     set.headers['content-type'] = 'application/zstd'
-    set.headers['content-disposition'] = `attachment; filename="${run.filename}"`
+    set.headers['content-disposition'] = `attachment; filename="${filename}"`
     return Bun.file(absolute)
-  }, { isSignIn: true })
+  }, { isSignIn: true, query: t.Object({ files: t.Optional(t.Literal('1')) }) })
 
   /**
    * Mail the latest bundle's manifest to the CALLER ONLY, never to a configured list.
@@ -692,7 +698,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         // live data is where it started — but the rollback state has to travel with it, since
         // "it failed" and "it failed and your data is back" are different facts.
         return status(422, {
-          ...(['restore_running', 'restore_way_back_failed', ...IN_LINE].includes(e?.code) ? { code: e.code } : {}),
+          ...(['restore_running', 'restore_way_back_failed', 'restore_files_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code } : {}),
           message: 'The restore did not complete',
           detail: e?.message,
           restoreRunId: e?.restoreRunId,

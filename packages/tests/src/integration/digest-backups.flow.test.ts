@@ -342,6 +342,26 @@ describe('the org’s own bundle in the digest (FR-13.6, Layer 2)', () => {
     expect(html).toContain('#c62828')
   })
 
+  it('a bundle whose server ended is told in the words of each language, not as still running (#1744)', async () => {
+    writeReport()
+    const org = await orgWithBackups(true)
+    const orgId = String(org._id as Types.ObjectId)
+    await BackupRun.create({ orgId, kind: 'full', date: DAY, status: 'running', startedAt: new Date(Date.now() - 2 * 3_600_000), attempts: 3 })
+    const d = await buildDailyDigest(orgId, DAY)
+    expect(d.allClear).toBe(false)
+    const told: Record<string, [string, string]> = {
+      bg: ['сървърът е спрял, докато архивът се е правел', 'все още се изпълнява'],
+      de: ['der Server wurde beendet, während sie erstellt wurde', 'läuft noch'],
+      en: ['the server ended while it was being made', 'still running'],
+      mk: ['серверот запрел додека архивот се правел', 'сè уште се извршува'],
+    }
+    for (const [locale, [ended, running]] of Object.entries(told)) {
+      const html = renderDigestHtml({ ...d, locale }, locale)
+      expect(html).toContain(ended)
+      expect(html).not.toContain(running)
+    }
+  })
+
   it('says nothing at all when the org has never had a Layer-2 run', async () => {
     writeReport()
     const org = await orgWithBackups(true)

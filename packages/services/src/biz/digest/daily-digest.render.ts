@@ -119,6 +119,7 @@ export interface DigestStrings {
   backupOrgBundleFailed: string
   backupOrgBundleRunning: string
   backupOrgBundleAttempts: string
+  backupOrgBundleServerEnded: string
   backupOffsiteCopy: string
   backupOrgOffsiteNone: string
   backupOffsiteReconsent: string
@@ -194,6 +195,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'THIS ORGANISATION’S OWN BACKUP FAILED',
     backupOrgBundleRunning: 'still running',
     backupOrgBundleAttempts: 'attempt {n} of {max}',
+    backupOrgBundleServerEnded: 'the server ended while it was being made',
     backupOffsiteCopy: 'Off-site copy',
     backupOrgOffsiteNone: 'This backup exists only on the cluster volume — it has NO off-site copy.',
     backupOffsiteReconsent: 'needs re-consent — no off-site copy was made',
@@ -264,6 +266,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'АРХИВЪТ НА ТАЗИ ОРГАНИЗАЦИЯ НЕ УСПЯ',
     backupOrgBundleRunning: 'все още се изпълнява',
     backupOrgBundleAttempts: 'опит {n} от {max}',
+    backupOrgBundleServerEnded: 'сървърът е спрял, докато архивът се е правел',
     backupOffsiteCopy: 'Копие извън клъстера',
     backupOrgOffsiteNone: 'Този архив съществува само върху тома на клъстера — НЯМА копие извън него.',
     backupOffsiteReconsent: 'изисква ново разрешение — копие извън клъстера не беше направено',
@@ -334,6 +337,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'DIE SICHERUNG DIESER ORGANISATION IST FEHLGESCHLAGEN',
     backupOrgBundleRunning: 'läuft noch',
     backupOrgBundleAttempts: 'Versuch {n} von {max}',
+    backupOrgBundleServerEnded: 'der Server wurde beendet, während sie erstellt wurde',
     backupOffsiteCopy: 'Externe Kopie',
     backupOrgOffsiteNone: 'Dieses Backup liegt nur auf dem Cluster-Volume — es gibt KEINE externe Kopie.',
     backupOffsiteReconsent: 'erfordert eine neue Zustimmung — es wurde keine externe Kopie erstellt',
@@ -404,6 +408,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'АРХИВОТ НА ОВАА ОРГАНИЗАЦИЈА НЕ УСПЕА',
     backupOrgBundleRunning: 'сè уште се извршува',
     backupOrgBundleAttempts: 'обид {n} од {max}',
+    backupOrgBundleServerEnded: 'серверот запрел додека архивот се правел',
     backupOffsiteCopy: 'Копија надвор од кластерот',
     backupOrgOffsiteNone: 'Овој бекап постои само на волуменот на кластерот — НЕМА копија надвор од него.',
     backupOffsiteReconsent: 'бара нова согласност — копија надвор од кластерот не е направена',
@@ -692,8 +697,9 @@ function renderBackups(b: DigestBackups, L: DigestStrings): string {
       const attempts = r.attempts && r.maxAttempts
         ? ` · ${fmt(L.backupOrgBundleAttempts, { n: r.attempts, max: r.maxAttempts })}`
         : ''
+      const reason = r.serverEnded ? L.backupOrgBundleServerEnded : r.reason
       out.push(banner(
-        `${L.backupOrgBundleFailed}: ${detail}${attempts}${r.reason ? ` — ${r.reason}` : ''}`,
+        `${L.backupOrgBundleFailed}: ${detail}${attempts}${reason ? ` — ${reason}` : ''}`,
         true,
       ))
     } else {

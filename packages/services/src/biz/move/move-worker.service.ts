@@ -419,8 +419,8 @@ export async function importCopy(m: MoveView, held: { people: string[] }, paths:
   })
   // K7b: every move keeps a file here whose other bytes lgrai.app's replace, as the newer ones may be only here.
   const files = await restoreFilesSidecar(paths.files, m.orgId, { keepDiffering: join(config.upload.dir, m.orgId, keptFilesFolder(m)) })
-  if (files.checksumFailures.length || files.refused.length) {
-    throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
+  if (files.checksumFailures.length || files.refused.length || files.unreadable || files.cut) {
+    throw new Error(`${files.checksumFailures.length + files.unreadable} files arrived damaged and ${files.refused.length} were refused${files.cut ? ', and their bundle was cut' : ''}`)
   }
   // What changed about these people on lgrai.app while the copy travelled reaches them next.
   await forgetFeedCursors()
@@ -829,8 +829,8 @@ async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Ke
     await discardMoveImport(db, orgId)
     const imported = await importMoveBundle(db, orgId, bundlePath, { applyCredentials: items => applyCredentialChanges(items, seal, nodeId) })
     const files = await restoreFilesSidecar(filesPath, m.orgId)
-    if (files.checksumFailures.length || files.refused.length) {
-      throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
+    if (files.checksumFailures.length || files.refused.length || files.unreadable || files.cut) {
+      throw new Error(`${files.checksumFailures.length + files.unreadable} files arrived damaged and ${files.refused.length} were refused${files.cut ? ', and their bundle was cut' : ''}`)
     }
     // What changed about these people on lgrai.app while this server was behind reaches them next.
     await forgetFeedCursors()

@@ -223,6 +223,34 @@ test.describe('a restore on a cut connection, and an upload (#1729)', () => {
     await expect.poll(() => asked).toMatchObject({ source: { type: 'upload', path: 'uploads/2-shop.ndjson.zst' }, restoreFiles: true })
   })
 
+  test('a files bundle that was cut and a disk with no room are said in words; both files of a backup can be downloaded (#1744)', async ({ page }) => {
+    await page.route('**/backup/runs**', route => route.fulfill({ json: { total: 2, runs: [
+      { _id: '6a99000000000000000000b1', date: '2026-12-02', startedAt: '2026-12-02T02:00:00.000Z', status: 'completed', variant: 'full', filename: 'shop.ndjson.zst', filesFilename: 'shop.files.ndjson.zst', bytes: 10, documentCount: 7 },
+      { _id: '6a99000000000000000000b2', date: '2026-12-01', startedAt: '2026-12-01T02:00:00.000Z', status: 'completed', variant: 'data', filename: 'older.ndjson.zst', bytes: 10, documentCount: 7 },
+    ] } }))
+    await page.reload({ waitUntil: 'networkidle' })
+    await expect(page.getByTestId('backup-download-files')).toHaveCount(1)
+    const asked = page.waitForRequest(/6a99000000000000000000b1\/download\?.*files=1/)
+    await page.route('**/backup/*/download**', route => route.fulfill({ contentType: 'application/zstd', headers: { 'content-disposition': 'attachment; filename="shop.files.ndjson.zst"' }, body: 'x' }))
+    await page.getByTestId('backup-download-files').click()
+    await asked
+
+    await pick(page, 1000)
+    await expect.poll(() => uploaded.length).toBe(1)
+    const inspect = async () => {
+      await page.route('**/backup/restore/inspect', route => route.fulfill({ json: run({ status: 'completed', warnings: [], collections: [{ name: 'Contact', inBundle: 7, inLive: 5, missing: 2, differing: 0 }] }) }))
+      await page.getByRole('button', { name: 'Inspect', exact: true }).click()
+      await expect(page.getByRole('cell', { name: 'Contact', exact: true })).toBeVisible()
+    }
+    await inspect()
+    await page.route('**/backup/restore/apply', route => route.fulfill({ status: 422, json: { code: 'restore_files_no_room', message: 'The restore did not complete', detail: 'need 8 MB' } }))
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+    await expect(page.getByTestId('backup-error')).toContainText(/not enough free disk space for the files.*nothing was changed/i)
+    await page.route('**/backup/restore/apply', route => route.fulfill({ json: run({ _id: '6a99000000000000000000f6', mode: 'merge', status: 'completed', warnings: [], filesCut: 0 }) }))
+    await page.getByRole('button', { name: 'Restore missing documents', exact: true }).click()
+    await expect(page.getByTestId('restore-files-cut')).toContainText(/its end is missing.*from what is there: 0/i)
+  })
+
   test('a refusal of a restore is said as before, and nothing is followed', async ({ page }) => {
     await pick(page, 1000)
     await expect.poll(() => uploaded.length).toBe(1)

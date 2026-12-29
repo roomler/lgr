@@ -200,6 +200,39 @@ describe('who reaches §5.7 (FR-13.26 P2)', () => {
   })
 })
 
+describe('the two files of a backup (#1744)', () => {
+  it('both are given to who may take them somewhere else and restore them there, and only then the one with the files', async () => {
+    const a = await orgWithRestorer('two-files')
+    const b = await orgWithRestorer('two-files-b')
+    config.backup.sysAdmins = []
+    mkdirSync(join(config.upload.dir, a.orgId, 'docs'), { recursive: true })
+    writeFileSync(join(config.upload.dir, a.orgId, 'docs', 'a.txt'), 'a paper')
+    expect((await runBackupForOrg(a.orgId, DAY, { variant: 'full' }))?.status).toBe('completed')
+    const run: any = await BackupRun.findOne({ orgId: a.orgId }).lean().exec()
+    const path = `/org/${a.orgId}/backup/${run._id}/download`
+    const get = async (p: string, token: string) => {
+      const res = await app.handle(new Request(`http://localhost${p}`, { headers: { authorization: `Bearer ${token}` } }))
+      return { status: res.status, name: res.headers.get('content-disposition'), bytes: Buffer.from(await res.arrayBuffer()) }
+    }
+    // The Administrator downloads the rows as before; the files take who may restore, too, and neither alone is enough.
+    expect((await get(path, a.adminToken)).name).toBe(`attachment; filename="${run.filename}"`)
+    for (const token of [a.adminToken, a.restorerToken, a.memberToken, b.adminToken]) expect((await get(`${path}?files=1`, token)).status).toBe(403)
+    await Role.updateOne({ orgId: a.org._id, all: true }, { $set: { caps: [RESTORE] }, $inc: { version: 1 } }).exec()
+    const { forgetRole } = await import('services/biz/access/live')
+    forgetRole((await Role.findOne({ orgId: a.org._id, all: true }).lean().exec())!._id)
+    const got = await get(`${path}?files=1`, a.adminToken)
+    expect([got.status, got.name]).toEqual([200, `attachment; filename="${run.filesFilename}"`])
+    expect(got.bytes.equals(readFileSync(join(bundleDir(a.orgId), run.filesFilename)))).toBe(true)
+
+    // A backup without its files has none to give, and one that retention took says so.
+    expect((await runBackupForOrg(a.orgId, '2026-09-04', { variant: 'data' }))?.status).toBe('completed')
+    const rows: any = await BackupRun.findOne({ orgId: a.orgId, date: '2026-09-04' }).lean().exec()
+    expect((await get(`/org/${a.orgId}/backup/${rows._id}/download?files=1`, a.adminToken)).status).toBe(404)
+    rmSync(join(bundleDir(a.orgId), run.filesFilename))
+    expect((await get(`${path}?files=1`, a.adminToken)).status).toBe(410)
+  })
+})
+
 describe('a role-holder restores this org\'s own data, and nothing else (FR-13.26 P2)', () => {
   it('restores what was deleted from the org\'s own bundle, and the audit log names them', async () => {
     const a = await orgWithRestorer('role-merge')

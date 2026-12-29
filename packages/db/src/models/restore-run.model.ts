@@ -116,6 +116,8 @@ export interface IRestoreRun extends Document {
   rollbackDetail?: string
   /** #1773: of an inspection: the invoices whose lines have a cost here and none in the bundle. A Replace takes it from them. */
   costsLacking?: number
+  /** #1744: of a restore whose files bundle was cut: how many files stood before the cut and came back. Absent for a whole one. */
+  filesCut?: number
   /** Non-fatal observations: an older bundle, a `differing` count Merge left alone, and so on. */
   warnings: string[]
   /**
@@ -200,6 +202,7 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     rolledBack: Boolean,
     rollbackDetail: String,
     costsLacking: Number,
+    filesCut: Number,
     warnings: [String],
     admits: {
       type: new Schema({

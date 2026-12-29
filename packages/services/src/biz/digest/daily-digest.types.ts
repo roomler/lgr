@@ -296,6 +296,8 @@ export interface DigestOrgBackupRun {
   sha256?: string
   /** Present on a failure — the message that stopped it. */
   reason?: string
+  /** #1744: it failed because its server ended while it was made. The mail says that in its own language, not by `reason`. */
+  serverEnded?: boolean
   /** How many times today's run has been attempted, and the ceiling it stops at. */
   attempts?: number
   maxAttempts?: number

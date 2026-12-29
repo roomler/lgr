@@ -230,7 +230,8 @@ describe('on a master (FR-20.21)', () => {
     ])
     expect(r.written).toBe(1)
     expect(existsSync(join(config.upload.dir, 'escaped.txt'))).toBe(false)
-    expect(existsSync(join(config.upload.dir, target, 'backups'))).toBe(false)
+    // Nothing is in it: a file on its way waits there (#1744), and has gone to its place.
+    expect(readdirSync(join(config.upload.dir, target, 'backups'))).toEqual([])
   })
 
   it('reads the files back the way a restore would, and says what is wrong when they do not', async () => {
