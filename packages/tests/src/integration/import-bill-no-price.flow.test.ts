@@ -305,6 +305,17 @@ describe('the draft bill, which a person saves and receives', () => {
     expect((await level(id))![0]).toBe(21)
   })
 
+  it('a discount of the whole document, worked into the price as it was read, is not taken off again (#1782)', async () => {
+    const id = await article('Отстъпен', { avgCost: 4 })
+    const doc = bill([item('Отстъпен', 10, 6)])
+    Object.assign(doc.draft.extraction, { net_total: 54, vat_total: 10.8, gross_total: 64.8 })
+    doc.text += '\nСума: 60.00\nОтстъпка: 6.00\nДанъчна основа: 54.00'
+    const [d] = await analyze('bill', doc)
+    const [r] = await commit('bill', [d])
+    expect(await received(r.id)).toEqual([[10, 5.4, 5.4]])
+    expect(await level(id)).toEqual([20, 4.7])
+  })
+
   it('a price a person puts on the line is its cost', async () => {
     const id = await article('Оценен', { avgCost: 3 })
     const [d] = await analyze('bill', bill([item('Оценен', 10)]))

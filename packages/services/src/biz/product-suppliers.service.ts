@@ -2,6 +2,7 @@ import { QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { mongoose } from 'db/connection'
 import { Contact, Invoice, Order, Org, Product, StockMovement } from 'db/models'
 import { can, type AccessCaller } from './access/evaluate.js'
+import { netPriceOf, type PricedBill } from './bill-net-price.js'
 import { BILL_RECEIVED_STATUSES } from './reservation.service.js'
 import { findRecordedProductIds, findRecordedProductIdsBySuppliers, getRecordedPreferred } from './recorded-suppliers.service.js'
 
@@ -22,8 +23,8 @@ type ObjectId = InstanceType<typeof Types.ObjectId>
  *
  * What counts as "procured through supplier S" (§2.2):
  *   1. A BILL: an incoming `invoice` in a received status (`BILL_RECEIVED_STATUSES`) naming S, for each of
- *      its lines that names the article. Date: `issueDate`. Price: the line's `unitPrice`, in the bill's
- *      currency.
+ *      its lines that names the article. Date: `issueDate`. Price: what the bill charges for one, the line's `unitPrice`
+ *      less the bill's discounts (#1782, `bill-net-price`), in the bill's currency.
  *   2. A RECEIPT no bill covers: a completed `receipt` movement naming S that no document holds. Date: the
  *      movement's `date`. Price: the line's `unitCost`, in the organization's base currency.
  *
@@ -170,10 +171,24 @@ const onlyLinesOf = (pids: ObjectId[]) => ({
   $filter: { input: '$lines', as: 'l', cond: { $in: ['$$l.productId', pids] } },
 })
 
+/** What reading a bill's discounts takes of it, beside the line that is priced. */
+const DISCOUNT_FIELDS = { 'lines.quantity': 1, 'lines.unitPrice': 1, 'lines.discount': 1, roundsLines: 1, discountTotal: 1, taxTotal: 1, total: 1 }
+
+/**
+ * The price of each of these lines, less its bill's discounts. A discount of the whole bill is spread over all its lines,
+ * so a bill that has one is read again, whole; a bill without a discount, nearly every one, costs no read.
+ */
+async function netPrices(orgId: string, rows: { bill: unknown; discountTotal?: unknown; line?: { quantity?: number; unitPrice?: number; discount?: number } }[]): Promise<(number | undefined)[]> {
+  const discounted = rows.filter(r => num(r.discountTotal) || num(r.line?.discount)).map(r => r.bill)
+  const bills = discounted.length ? await Invoice.find({ orgId: oid(orgId), _id: { $in: discounted } }, DISCOUNT_FIELDS).lean<(PricedBill & { _id: unknown })[]>().exec() : []
+  const netOf = new Map(bills.map(b => [idStr(b._id), netPriceOf(b)]))
+  return rows.map(({ bill, line }) => (line?.unitPrice == null ? undefined : netOf.get(idStr(bill))?.(line) ?? num(line.unitPrice)))
+}
+
 async function billEvidence(orgId: string, pids: ObjectId[]): Promise<Evidence[]> {
   const rows: any[] = await Invoice.aggregate([
     { $match: { ...billEvidenceFilter(orgId), 'lines.productId': { $in: pids } } },
-    { $project: { contactId: 1, issueDate: 1, currency: 1, invoiceNumber: 1, lines: onlyLinesOf(pids) } },
+    { $project: { contactId: 1, issueDate: 1, currency: 1, invoiceNumber: 1, discountTotal: 1, lines: onlyLinesOf(pids) } },
     { $unwind: '$lines' },
     { $sort: { issueDate: -1, _id: -1 } },
     {
@@ -182,17 +197,19 @@ async function billEvidence(orgId: string, pids: ObjectId[]): Promise<Evidence[]
         quantity: { $sum: '$lines.quantity' },
         docs: { $addToSet: '$_id' },
         at: { $first: '$issueDate' },
-        price: { $first: '$lines.unitPrice' },
+        line: { $first: { quantity: '$lines.quantity', unitPrice: '$lines.unitPrice', discount: '$lines.discount' } },
+        discountTotal: { $first: '$discountTotal' },
         currency: { $first: '$currency' },
         id: { $first: '$_id' },
         number: { $first: '$invoiceNumber' },
       },
     },
-    { $project: { quantity: 1, documents: { $size: '$docs' }, at: 1, price: 1, currency: 1, id: 1, number: 1 } },
+    { $project: { quantity: 1, documents: { $size: '$docs' }, at: 1, line: 1, discountTotal: 1, currency: 1, id: 1, number: 1 } },
   ]).exec()
-  return rows.map((r) => ({
+  const prices = await netPrices(orgId, rows.map((r) => ({ bill: r.id, discountTotal: r.discountTotal, line: r.line })))
+  return rows.map((r, i) => ({
     productId: idStr(r._id.p), supplierId: idStr(r._id.s), at: r.at, quantity: num(r.quantity), documents: r.documents,
-    price: r.price == null ? undefined : num(r.price), currency: r.currency || undefined,
+    price: prices[i], currency: r.currency || undefined,
     kind: 'bill' as const, id: idStr(r.id), number: r.number || '',
   }))
 }
@@ -443,13 +460,14 @@ export async function getRecentSupplierDocuments(
     { $match: { ...billEvidenceFilter(orgId), 'lines.productId': { $in: pids } } },
     { $sort: { issueDate: -1, _id: -1 } },
     { $limit: limit },
-    { $project: { contactId: 1, issueDate: 1, currency: 1, invoiceNumber: 1, lines: onlyLinesOf(pids) } },
+    { $project: { contactId: 1, issueDate: 1, currency: 1, invoiceNumber: 1, discountTotal: 1, lines: onlyLinesOf(pids) } },
   ]).exec()
-  for (const b of bills) {
+  const prices = await netPrices(orgId, bills.map((b) => ({ bill: b._id, discountTotal: b.discountTotal, line: b.lines?.[0] })))
+  for (const [i, b] of bills.entries()) {
     rows.push({
       kind: 'bill', id: idStr(b._id), number: b.invoiceNumber || '', date: b.issueDate, supplierId: idStr(b.contactId),
       quantity: roundTo((b.lines || []).reduce((s: number, l: any) => s + num(l.quantity), 0), QTY_DECIMALS),
-      unitPrice: b.lines?.[0]?.unitPrice == null ? undefined : num(b.lines[0].unitPrice), currency: b.currency || undefined,
+      unitPrice: prices[i], currency: b.currency || undefined,
     })
   }
   if (opts.includeReceipts !== false) {

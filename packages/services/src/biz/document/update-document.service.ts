@@ -345,7 +345,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   // #1365: the movements the document booked itself are booked again as its lines say now. The document is saved by now,
   // and what could refuse was refused above: a failure here is logged, and the next save of its lines puts it right.
-  if (linesEdited && updated) {
+  // #1782: so is a received bill's whose header alone gave or took back a discount: its goods cost what it charges.
+  const discountEdited = !linesEdited && existing.status !== 'draft' && round2(updated?.discountTotal ?? 0) !== round2(existing.discountTotal ?? 0)
+  if ((linesEdited || discountEdited) && updated) {
     await followDocumentStock(orgId, existing, updated, user.id)
       .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
   }
