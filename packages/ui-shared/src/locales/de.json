@@ -5728,7 +5728,7 @@
       "noneStale": "Kein ausgewähltes Dokument hat eine veraltete Buchung.",
       "noCost": "Die Differenz wurde nicht gebucht: Die Kosten einer eingehenden Ware sind nicht bekannt. Bitten Sie jemanden, dessen Rolle Kosten sieht, sie zu buchen oder den Einkaufspreis des Artikels einzutragen, und versuchen Sie es dann erneut.",
       "unmatchedBlock": "{n} Zeile(n) ohne Produktzuordnung — was diese Produkte jetzt halten sollen, ist unbekannt, nicht null. Anwenden könnte eine noch korrekte Buchung zurücknehmen. Zuerst die Zuordnung korrigieren.",
-      "otherStore": "Die Ware dieses Belegs wurde gebucht in: {booked}. Diese Version nennt: {named}. Sie wird nicht gebucht. Entfernen Sie den Beleg (mit dem Häkchen „{force}“), laden Sie ihn dann erneut hoch und buchen Sie ihn (mit dem Häkchen „{duplicate}“).",
+      "otherStore": "Die Ware dieses Belegs wurde gebucht in: {booked}. Diese Version nennt: {named}. Sie wird nicht gebucht. Entfernen Sie den Beleg (mit dem Häkchen „{force}“), laden Sie ihn dann erneut hoch und buchen Sie ihn.",
       "whoseTitle": "Eine weitere Lagerbewegung hat dieselbe Nummer, und es ist nicht sicher, zu welchem Beleg sie gehört. Wählen Sie, bevor Sie buchen. | {n} weitere Lagerbewegungen haben dieselbe Nummer, und es ist nicht sicher, zu welchem Beleg sie gehören. Wählen Sie für jede, bevor Sie buchen.",
       "whoseUnrecorded": "Die Datei sagt nicht, welche davon sie gebucht hat.",
       "whoseMine": "Zu diesem Beleg: zählt mit",

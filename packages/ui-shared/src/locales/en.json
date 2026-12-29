@@ -5728,7 +5728,7 @@
       "noneStale": "No selected document has an out-of-date booking.",
       "noCost": "The difference was not booked: the cost of goods that come in is not known. Ask somebody whose role sees costs to book it, or to enter the article's purchase price, then try again.",
       "unmatchedBlock": "{n} line(s) could not be matched to a product, so what they should now hold is unknown — not zero. Applying this could reverse a booking that is still correct. Fix the mapping first.",
-      "otherStore": "The goods of this document were booked in: {booked}. This version names: {named}. It is not booked. Remove the document (with “{force}” ticked), then upload it again and book it (with “{duplicate}” ticked).",
+      "otherStore": "The goods of this document were booked in: {booked}. This version names: {named}. It is not booked. Remove the document (with “{force}” ticked), then upload it again and book it.",
       "whoseTitle": "Another stock movement has the same number, and it is not certain whose it is. Choose before you book. | {n} other stock movements have the same number, and it is not certain whose they are. Choose for each before you book.",
       "whoseUnrecorded": "The file does not say which of them it booked.",
       "whoseMine": "Of this document: count it",

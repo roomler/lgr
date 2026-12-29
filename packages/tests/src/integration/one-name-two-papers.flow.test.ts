@@ -16,7 +16,7 @@ import * as place from 'services/biz/files/place-file'
 import { hold, letGo, settle } from 'services/biz/files/settle-file'
 import { assignDateAfterOcr, getVersions, resolveDownload, storeDocument } from 'services/biz/files/doc-store.service'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
-import * as keep from 'services/biz/files/doc-keep'
+import * as trashing from 'services/biz/files/doc-trash'
 import { removeDocument } from 'services/biz/files/doc-trash'
 
 /**
@@ -561,8 +561,8 @@ describe('the other places that move or write a paper', () => {
 /** #1812: a removal begins with what was booked, which can take long. `meanwhile` runs whole before it comes to the file. */
 describe('a removal takes the document\'s own file, whatever lies at its path by then', () => {
   async function during(s: Awaited<ReturnType<typeof shop>>, id: string, meanwhile: () => Promise<unknown>) {
-    const real = keep.unmarkByHand
-    const spy = spyOn(keep, 'unmarkByHand').mockImplementationOnce(async (...a: Parameters<typeof real>) => { await meanwhile(); return real(...a) })
+    const real = trashing.removeDocument
+    const spy = spyOn(trashing, 'removeDocument').mockImplementationOnce(async (...a: Parameters<typeof real>) => { await meanwhile(); return real(...a) })
     try { return await s.remove(id) } finally { expect(spy).toHaveBeenCalledTimes(1); spy.mockRestore() }
   }
   const trash = (s: Awaited<ReturnType<typeof shop>>) => s.files().filter(f => f.startsWith('docs/_deleted/')).map(f => readFileSync(join(TMP, s.orgId, f), 'utf8'))

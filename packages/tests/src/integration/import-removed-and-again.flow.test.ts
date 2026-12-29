@@ -5,6 +5,7 @@ import { config } from 'config'
 import { DocFile, File as FileModel, Product, StockMovement } from 'db/models'
 import { duplicateFor } from 'services/biz/doc-import/duplicate-view'
 import { storeDocument } from 'services/biz/files/doc-store.service'
+import * as trashing from 'services/biz/files/doc-trash'
 import { WARNING_KEYS, warningKey } from 'ui-shared/composables/docWarningText'
 import { KINDS, closeFilesPage, filesPage, openFilesPage, receiptOf, type Page, type Row } from '../helpers/files-page'
 import { moved } from '../helpers/import-shop'
@@ -181,20 +182,12 @@ describe('a document that lost to a booking which was taken back since', () => {
 describe('a newer version that comes while the document is removed', () => {
   const during = async (rollback: boolean) => {
     const s = await filesPage(), { id } = await s.enter(receiptOf(N, PAPER)), newer = receiptOf(N, [['Болт', 17, 3]])
-    // In the moment after the plan is made and before the row goes.
-    const real = DocFile.findOne.bind(DocFile)
-    let came = false
-    const spy = spyOn(DocFile, 'findOne').mockImplementation(((filter: any, ...rest: any[]) => {
-      if (!filter?.currentChecksum || came) return real(filter, ...rest)
-      came = true
-      const query = real(filter, ...rest), lean = query.lean.bind(query)
-      ;(query as any).lean = async () => {
-        const bytes = new TextEncoder().encode(newer.bytes as string)
-        await storeDocument(s.orgId, s.uid, { name: newer.name, type: 'application/pdf', size: bytes.length, arrayBuffer: async () => bytes.buffer as ArrayBuffer })
-        return lean()
-      }
-      return query
-    }) as any)
+    const real = trashing.removeDocument
+    const spy = spyOn(trashing, 'removeDocument').mockImplementationOnce(async (...a: Parameters<typeof real>) => {
+      const bytes = new TextEncoder().encode(newer.bytes as string)
+      await storeDocument(s.orgId, s.uid, { name: newer.name, type: 'application/pdf', size: bytes.length, arrayBuffer: async () => bytes.buffer as ArrayBuffer })
+      return real(...a)
+    })
     try { return { s, id, done: await s.remove([id], { rollback }) } } finally { spy.mockRestore() }
   }
 

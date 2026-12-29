@@ -304,7 +304,7 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
   company numbers are not two suppliers: a misread ЕИК makes a contact of its own. Names alike, or the same document, are asked.
 - ⚠ **A person corrects a booked document's supplier or number, and its paper comes again**: one number and one total (a delivery: day
   and goods) are asked about, however sound both ЕИК are, and so is a number the document had before (`numberedBefore`, the trail).
-- ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), never
+- ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), and where the earlier booking was taken back (`TAKEN_BACK`, `SINCE_UNSURE`, #1818), never
   under `PAPER_UNSURE`: a second copy would be booked. What differs is said after it; a new word needs its row in `DIFFERS` (`docWarningText`).
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
   `movementsMarked` (whole, no limit) and leave out another supplier's, as a new version in Files does (`ownMovements`).

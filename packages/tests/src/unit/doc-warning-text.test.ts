@@ -162,13 +162,13 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect([message, `42: ${message}`].map(warningKey)).toEqual([{ key: 'stockBusy', params: {} }, { key: 'stockBusyOf', params: { number: '42' } }])
   })
 
-  it('#1602: another store, with the way, whose two ticks are named as the screens name them', () => {
+  it('#1602: another store, with the way, whose tick is named as the screen names it', () => {
     const t = (k: string, p: Record<string, string>) => (k === 'files.reconcile.otherStore' ? JSON.stringify(p) : `<${k}>`)
     expect(JSON.parse(reconcileRefusedText({ blocked: true, unmatchedLines: 0, otherStore: { booked: 'Main', named: 'Two' } }, t)!))
-      .toEqual({ booked: 'Main', named: 'Two', force: '<files.delete.optForce>', duplicate: '<files.batch.allowDuplicate>' })
+      .toEqual({ booked: 'Main', named: 'Two', force: '<files.delete.optForce>' })
     for (const l of ['en', 'bg', 'de', 'mk']) {
       const s: string = JSON.parse(source(`ui-shared/src/locales/${l}.json`)).files.reconcile.otherStore
-      expect([l, [...s.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort()]).toEqual([l, ['booked', 'duplicate', 'force', 'named']])
+      expect([l, [...s.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort()]).toEqual([l, ['booked', 'force', 'named']])
     }
   })
 

@@ -213,7 +213,7 @@ export function reconcileRefusedText(r: { refused?: string; reference?: string; 
   // Its own sentence: there is no import to repeat, and what is booked is the difference.
   if (r.refused === 'no_cost') return `${r.reference ? `${r.reference}: ` : ''}${t('files.reconcile.noCost', {})}`
   if (r.refused) return refusedText(r, t)
-  if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}), duplicate: t('files.batch.allowDuplicate', {}) })
+  if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}) })
   if (r.blocked && r.others?.some(o => !o.whose)) return t('files.reconcile.whoseFirst', {})
   return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
 }
