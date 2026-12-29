@@ -207,9 +207,11 @@ follows by itself, stands on its Overview until "Open LGR" is pressed, and is pa
 
 **The requirement (FR-20.141):** before the installer of a per-machine till closes its shell, the hub has said yes to that
 till's own question, given only while it does not sell and no receipt is open on its devices; from that yes until the till
-says `started`, gives it back, or 2 minutes pass with no `installing`, nothing prints on its devices.
+says `started`, gives it back, or 2 minutes pass with no `installing`, nothing prints on its devices; and a till that says
+nothing for 15 minutes after its `installing` is seen on the Desktops page, where an administrator releases its devices.
 Built: the question, its words and the word that the till sells (`till-yes-alone.service.ts`, `websocket/desktop.ts`;
-[the protocol](../architecture/the-turn-protocol.md), section 3). **Not built yet:** the shell's end, the installer's own
+[the protocol](../architecture/the-turn-protocol.md), section 3). The Desktops page shows such a till from its `installing`; once it has
+said nothing for 15 minutes, as silent, and an administrator releases its devices (`till-yes-end.ts`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
 ## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)

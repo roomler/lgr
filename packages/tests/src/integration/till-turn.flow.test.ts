@@ -27,6 +27,7 @@ import {
   deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, noteReportedVersion, printerProven, takeTurnWord,
   tillRefusedBy, turnFree, turnQuiet, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
+import { NO_END } from 'services/biz/desktop/till-yes-end'
 import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
 import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { PROOF_EVERY_MS, healthyAnswer, printerAsk, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
@@ -1320,7 +1321,7 @@ describe('the rollout\'s record and the gate\'s answer', () => {
     const w = await world()
     expect(await tillTurnForGate()).toEqual({ held: false, installSince: null, installSecsAgo: null })
     const at = new Date(Date.now() - 60_000)
-    await DesktopRollout.create({ orgId: w.org._id, version: '1.2.3', yeses: [{ name: 'per-machine', desktopId: w.tillB.id, deviceIds: [w.deviceId], at, until: new Date(Date.now() + 60_000) }] })
+    await DesktopRollout.create({ orgId: w.org._id, version: '1.2.3', yeses: [{ name: 'per-machine', desktopId: w.tillB.id, deviceIds: [w.deviceId], at, until: NO_END }] })
     const gate = await tillTurnForGate()
     expect(gate.held).toBe(true)
     expect(gate.installSince).toBe(at.toISOString())

@@ -3,12 +3,14 @@ import { Desktop, DesktopRollout } from 'db/models'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
-import { TAKE_BACK_MS, deviceRefusedBy, tillRefusedBy } from 'services/biz/desktop/till-turn.service'
+import { releaseTillDevices, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
+import { TAKE_BACK_MS, deviceRefusedBy, releaseSilentRefused, tillRefusedBy } from 'services/biz/desktop/till-turn.service'
 import type { ConfirmCtx, YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { NO_END, confirmAlone, takeAloneWord } from 'services/biz/desktop/till-yes-alone.service'
 import { createApiApp } from '../../../api/src/api.js'
 import { handleDesktopClose, handleDesktopMessage, handleDesktopOpen, tellSells, tickDesktops } from '../../../api/src/websocket/desktop.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { captureRejection } from '../helpers/capture-rejection'
 import { createTestFiscalDevice, createTestOrg, createTestWarehouse } from '../helpers/factories'
 
 /**
@@ -122,6 +124,64 @@ describe('the second question with no turn', () => {
     expect(await deviceRefusedBy(w.deviceId)).toBe(Q2)
     expect(await w.say('give_back', Q2)).toMatchObject({ ack: true, acted: true })
     expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+  })
+})
+
+describe('a till that says nothing after `installing` (row 41)', () => {
+  const MIN = 60_000
+  const shown = async (w: any, now: number) => (await rolloutsOf(w.orgId, now)).find(r => r.version === Y)?.alone ?? []
+  async function installing() {
+    const w = await world()
+    await w.ask(Q1)
+    await w.say('installing', Q1)
+    return { ...w, id: String(w.till._id) }
+  }
+  /** The till's `installing` was `minutes` ago. */
+  const back = (w: any, minutes: number) => DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { 'yeses.0.at': new Date(Date.now() - minutes * MIN) } }).exec()
+
+  it('the page shows it from its `installing`, and as silent after 15 minutes, whatever newer rollouts there are', async () => {
+    const w = await world()
+    await w.ask(Q1)
+    expect(await shown(w, Date.now())).toEqual([])
+    await w.say('installing', Q1)
+    const id = String(w.till._id)
+    expect(await shown(w, Date.now())).toMatchObject([{ desktopId: id, silent: false }])
+    for (const version of ['2.0.0', '2.0.1', '2.0.2']) await DesktopRollout.create({ orgId: w.orgId, version })
+    expect(await shown(w, Date.now() + 16 * MIN)).toMatchObject([{ desktopId: id, silent: true }])
+    await w.say('started', Q1)
+    expect(await shown(w, Date.now() + 16 * MIN)).toEqual([])
+  })
+
+  it('an administrator releases it after 15 minutes and not before; its late `started` is acknowledged and changes nothing', async () => {
+    const w = await installing()
+    expect(await captureRejection(releaseTillDevices(w.orgId, w.id))).toMatchObject({ statusCode: 409, code: 'still_installing' })
+    expect(await deviceRefusedBy(w.deviceId)).toBe(Q1)
+    await back(w, 16)
+    expect(await releaseTillDevices(w.orgId, w.id)).toEqual([Y])
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(await tillRefusedBy(w.orgId, { desktopId: w.id })).toBeNull()
+    expect(await w.v1('/self', 'PUT', { appVersion: Y, turn: { step: 'started', turn: Q1, version: Y } })).toMatchObject({ turn: { ack: true, acted: false } })
+    expect(await captureRejection(releaseTillDevices(w.orgId, w.id))).toMatchObject({ statusCode: 409, code: 'nothing_refused' })
+  })
+
+  it('a till revoked frees its device at once, and a device moved off it is refused no more, the till still is', async () => {
+    const w = await installing()
+    await releaseSilentRefused(w.orgId, w.id, [w.deviceId])
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(await tillRefusedBy(w.orgId, { desktopId: w.id })).not.toBeNull()
+    const v = await installing()
+    await releaseSilentRefused(v.orgId, v.id, undefined, true)
+    expect(await deviceRefusedBy(v.deviceId)).toBeNull()
+    expect((await tillTurnForGate()).held).toBe(true)
+    expect(await tillRefusedBy(v.orgId, { desktopId: v.id })).toBeNull()
+  })
+
+  it('the gate times the install from `installing`, and waits for a yes under which none has begun', async () => {
+    const w = await world()
+    await w.ask(Q1)
+    expect(await tillTurnForGate()).toEqual({ held: true, installSince: null, installSecsAgo: null })
+    await w.say('installing', Q1)
+    expect((await tillTurnForGate()).installSecsAgo).toBeLessThan(5)
   })
 })
 
