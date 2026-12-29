@@ -104,6 +104,16 @@ test.describe('Payroll', () => {
     }
     await step(/save/i, 'POST', /\/payroll\/run$/)
     await step(/calculate/i, 'POST', /\/calculate$/)
+
+    // #1814: with another period saved the run is a draft again, and the page says so and offers the way on.
+    await page.getByLabel(/period end/i).fill('2026-03-30')
+    await expect(page.getByTestId('run-period-changed')).toBeVisible()
+    await step(/save/i, 'PUT', /\/payroll\/run\/[0-9a-f]{24}$/)
+    await expect(page.getByTestId('run-back-to-draft')).toBeVisible()
+    await expect(page.getByRole('button', { name: /approve/i })).toHaveCount(0)
+    await step(/calculate again/i, 'POST', /\/calculate$/)
+    await expect(page.getByTestId('run-back-to-draft')).toHaveCount(0)
+
     await step(/approve/i, 'POST', /\/approve$/)
 
     await page.goto(`/payroll/runs?search=${encodeURIComponent(name)}`)
