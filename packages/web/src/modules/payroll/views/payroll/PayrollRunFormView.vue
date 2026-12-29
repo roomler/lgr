@@ -95,7 +95,7 @@ const employees = ref<any[]>([])
 
 const form = ref({ _id: '', name: '', periodStart: '', periodEnd: '', currency: 'EUR' })
 
-const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead, unsaved } = usePendingChanges({
   appId: 'payroll',
   entityType: 'payrollRun',
   icon: 'mdi-calculator',
@@ -118,7 +118,7 @@ const formActions = computed<FormAction[]>(() => {
     actions.push({ label: t('payroll.calculate'), color: 'info', icon: 'mdi-calculator', handler: calculate, cap: ['payroll-runs.create', 'payroll-runs.edit'] })
   }
   if (isEdit.value && runStatus.value === 'calculated') {
-    actions.push({ label: t('payroll.approve'), color: 'success', icon: 'mdi-check-circle', handler: approve, cap: 'payroll-runs.approve' })
+    actions.push({ label: t('payroll.approve'), color: 'success', icon: 'mdi-check-circle', handler: approve, cap: 'payroll-runs.approve', disabled: unsaved.value, disabledHint: unsaved.value ? t('keptRecord.saveFirst') : undefined })
   }
   return actions
 })
@@ -177,7 +177,8 @@ async function handleSubmit(): Promise<boolean> {
   }
 }
 
-// #1808: what is calculated or approved is the run on the screen: its period used to be the stored one.
+// #1808: what is calculated is the run on the screen: its period used to be the stored one. Approve saves nothing: the
+// amounts were calculated for the stored period, so with another on the screen it is not offered.
 async function calculate() {
   if (!(await saveFirst(handleSubmit))) return
   try {
@@ -191,7 +192,6 @@ async function calculate() {
 }
 
 async function approve() {
-  if (!(await saveFirst(handleSubmit))) return
   try {
     await store.approvePayroll(route.params.id as string)
     await fetchItem()

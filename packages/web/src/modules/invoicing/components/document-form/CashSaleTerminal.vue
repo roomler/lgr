@@ -83,11 +83,12 @@
         color="primary"
         prepend-icon="mdi-file-document-plus-outline"
         :disabled="isEdit && isDirtyNow"
+        :title="isEdit && isDirtyNow ? $t('keptRecord.saveFirst') : undefined"
         @click="invoiceDialog = true"
       >
         {{ $t('invoicing.cashSaleInvoice.action') }}
       </v-btn>
-      <v-btn variant="outlined" prepend-icon="mdi-printer" :loading="exportLoading" :disabled="isEdit && isDirtyNow" @click="showExportDialog = true">
+      <v-btn variant="outlined" prepend-icon="mdi-printer" :loading="exportLoading" :disabled="isEdit && isDirtyNow" :title="isEdit && isDirtyNow ? $t('keptRecord.saveFirst') : undefined" @click="showExportDialog = true">
         {{ $t('common.print') }}
       </v-btn>
     </div>

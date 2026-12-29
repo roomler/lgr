@@ -5272,6 +5272,7 @@
     "issued": "Dies ist kein Entwurf mehr: Es wurde ausgestellt oder bestätigt, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Wenn Sie sie speichern, ändert sich das bereits Ausgestellte, auch der Bestand.",
     "unsaved": "Hier sehen Sie Ihre ungespeicherte Bearbeitung. Sie kann nicht mehr gespeichert werden: Der Status lässt es nicht zu. Öffnen Sie den gespeicherten Stand, um fortzufahren.",
     "otherField": "Ein anderes Feld",
+    "saveFirst": "Speichern Sie zuerst Ihre Änderungen.",
     "differs": "unterscheidet sich"
   },
   "pendingChanges": {

@@ -530,8 +530,6 @@ const {
     const affected = (data?.affectedInternalOrders || []).map((o: any) => o.orderNumber).filter(Boolean)
     return affected.length ? t('invoicing.cascade.cancelledReleased', { numbers: affected.join(', ') }) : undefined
   },
-  // Complete asks also when reservation changes are staged: a completed order is read-only, so they would be dropped.
-  completeAsks: () => hasStaged.value,
   saveFirst: () => saveFirst(() => save(true)),
   forget: () => markSaved(),
 })

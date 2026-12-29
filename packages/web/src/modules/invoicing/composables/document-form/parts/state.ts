@@ -342,8 +342,6 @@ export function useFormState(config: DocumentTypeConfig) {
     entityId: () => route.params.id as string,
     // #1808: a kept edit goes over the document as it is now, and says when somebody changed or issued it since.
     record: { load: () => reader.load(), read: async () => (await getDocument(String(route.params.id))).invoice },
-    // A copy, a note from its invoice or a document from an article takes no typing until it has filled itself in.
-    fillsItself: () => !route.params.id && !route.query.restore && !!(route.query.copyOf || (route.query.relatedInvoiceId && config.relatedInvoiceAutofill) || route.query.productId),
     // #1801: another type, or made from something else, is another new document: its form takes this one's place.
     opensAnother: (to, from) => !to.params.id && !from.params.id && newDocumentKey(to.query) !== newDocumentKey(from.query),
   })

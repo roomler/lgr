@@ -48,8 +48,14 @@ export interface PendingChangesConfig {
   }
   /** #1808: the record takes no such edit any more (a completed count), so a kept one can only be looked at. */
   locked?: () => boolean
-  /** #1808: a new record that fills itself in from another (a copy, a note from its invoice): it takes no typing until it has. */
-  fillsItself?: () => boolean
+}
+
+/** Calls back when the person types in a form's fields; what a load puts there raises no such event. Returns its end. */
+function onTyped(heard: () => void): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const hear = (e: Event) => { if (e.isTrusted && (e.target as Element | null)?.closest?.('.form-record-load, form')) heard() }
+  document.addEventListener('input', hear, true)
+  return () => document.removeEventListener('input', hear, true)
 }
 
 /** A copy of what a form holds, as it would be stored, or null when it cannot be written down. */
@@ -120,7 +126,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
    * (the orders take their clean state themselves), `markSaved()`, or a restore. A load that fails says so in the form
    * instead (`loadError`, FR-31.6), and its Retry ends it.
    */
-  const recordLoadPending = ref(config.isEdit() || !!config.fillsItself?.())
+  const recordLoadPending = ref(config.isEdit())
   provide(RECORD_LOAD_PENDING, readonly(recordLoadPending))
   function recordLoaded() {
     recordLoadPending.value = false
@@ -140,8 +146,12 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // While a load writes its values, whether something was typed before it began; null: no load is writing. A prefill that
   // had written its lines and still waited for their stock was asked about, though nobody had typed (#1801).
   let writing: boolean | null = null
+  // #1808: something was typed while a load wrote its values (a copy, a note from its invoice, an article's receipt: it takes
+  // typing all the while). The load's end cannot tell it from its own, so the form is unsaved until its next clean state.
+  let typedMeanwhile = false
 
   function isDirty(): boolean {
+    if (typedMeanwhile) return true
     if (writing !== null) return writing
     if (initialSnapshot === null) return false
     try {
@@ -155,6 +165,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
   let cleanOf: string | undefined
 
   function snapshot() {
+    typedMeanwhile = false
     cleanOf = config.entityId?.()
     try {
       initialSnapshot = JSON.stringify(config.getFormData())
@@ -173,7 +184,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
   const unsaved = computed(() => {
     void tick.value
     if (!config.isEdit() || storedSnapshot === null) return false
-    return JSON.stringify(config.getFormData()) !== storedSnapshot
+    return typedMeanwhile || JSON.stringify(config.getFormData()) !== storedSnapshot
   })
   /** The record is stored as the form shows it, saved now when it was not: an action that follows may run. */
   async function saveFirst(save: () => Promise<unknown>): Promise<boolean> {
@@ -301,6 +312,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   /** What the form shows now is its clean state: a form that takes it at the end of its own load (the orders). */
   function snapshotLoaded() {
+    restoredEntryId = null // as a load's end: a kept edit it wrote over stays in the panel, and a save from here is not its save
     snapshot()
     readTaken()
     recordLoaded()
@@ -327,14 +339,18 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (apply) restoredEntryId = null
     const edits = before && clean ? editsSince(before, clean) : null
     if (apply) writing = edits !== null
+    const heardEnough = apply ? onTyped(() => { typedMeanwhile = true }) : undefined
     try {
       if (apply) await apply()
       // The watchers the loaded values set off run first: what they settle is part of the load.
       await nextTick()
     } finally {
       writing = null
+      heardEnough?.()
     }
+    const typed = typedMeanwhile
     snapshot()
+    typedMeanwhile = typed
     readTaken()
     if (edits && clean && initialSnapshot !== null) {
       // A field the load did not write still holds what was typed: its clean value is the one before (#1801). Taken as

@@ -5272,6 +5272,7 @@
     "issued": "This is no longer a draft: it was issued or confirmed after you made this edit. What you see here is yours, and it is not saved. If you save it, what is already issued changes, its stock too.",
     "unsaved": "What you see here is your unsaved edit, and it can no longer be saved: the status does not allow it. Open what is stored to go on.",
     "otherField": "Another field",
+    "saveFirst": "Save your changes first.",
     "differs": "differs"
   },
   "pendingChanges": {

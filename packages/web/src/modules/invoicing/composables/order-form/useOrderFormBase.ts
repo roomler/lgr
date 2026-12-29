@@ -45,11 +45,9 @@ export interface OrderFormSpec {
   reload: (path: string) => Promise<void>
   /** What the message says after an action, when it says more than the action's own words. */
   actionSaid?: (data: any) => string | undefined
-  /** Complete asks first also when this says so (besides when it lets reservations go). */
-  completeAsks?: () => boolean
   /** #1808: the order is stored as the form shows it, saved now when it was not; false: refused, and no action follows. */
   saveFirst: () => Promise<boolean>
-  /** #1808: the order is gone: so is what the form held of it, and the entry it was opened from. */
+  /** #1808: the order is deleted or cancelled: so is what the form held of it, and the entry it was opened from. */
   forget: () => void
 }
 
@@ -267,6 +265,7 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     try {
       const data = await spec.routes.act(route.params.id as string, path)
       showSuccess(spec.actionSaid?.(data) || t(successKey))
+      if (path === 'cancel') spec.forget() // its question said that the unsaved changes go
       await spec.reload(path)
       return true
     } catch (e: any) {
@@ -287,12 +286,12 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
     cascade.error = ''
     cascade.open = true
   }
-  /** Cancel always asks: it cannot be undone. Complete asks when it lets reservations go (or when the form says so). */
+  /** Cancel always asks: it cannot be undone. Complete asks when it lets reservations go. */
   function cancelOrder() { openCascade('cancel') }
   async function completeOrder() {
     // #1808: what is completed is the order on the screen. It used to be the stored one, and the reload dropped the edit.
     if (!(await spec.saveFirst())) return
-    if (cascadeNow.value.count > 0 || spec.completeAsks?.()) openCascade('complete')
+    if (cascadeNow.value.count > 0) openCascade('complete')
     else void doAction('complete', 'invoicing.orderCompleted')
   }
   async function confirmCascade() {

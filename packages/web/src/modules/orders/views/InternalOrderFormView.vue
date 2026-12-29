@@ -711,10 +711,8 @@ const { markSaved, markClean, tryRestore, unsaved, saveFirst, mayWrite, noteRead
   setFormData: (data) => Object.assign(form, data),
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
-  // #1808: a kept edit goes over the order as it is now: its status, its figures, and whether somebody changed it since.
-  record: { load: () => loadOrder(), read: async () => (await getInternalOrder(route.params.id as string)).internalOrder },
-  // Past `confirmed` an order takes its client and nothing else.
-  locked: () => fieldsLocked.value && !partyMoved.value,
+  record: { load: () => loadOrder(), read: async () => (await getInternalOrder(route.params.id as string)).internalOrder }, // #1808
+  locked: () => fieldsLocked.value && !partyMoved.value, // a closed order takes its client and nothing else
 })
 
 // ── persistence ──
@@ -777,11 +775,9 @@ function canSaveOrder(): boolean {
 
 /**
  * What the form shows is what Confirm and Convert act on: an edit not saved yet (a price just chosen, a quantity) is
- * saved first, as Issue does on a document. Before, both acted on the stored order and the reload after them dropped
- * the edit without a word, so a price picked and converted at once was not the invoice's. False when the save was
- * refused: the action then does not run. An order that this person may not edit has nothing to save: the action runs on
- * the stored order, as it always did. #1808: figures brought back from Pending Changes are not saved either, so they
- * count; a closed order's client is saved alone (`saveParty`), and any other edit of one offers no action at all.
+ * saved first, as Issue does on a document; so are figures brought back from Pending Changes (#1808). False when the save
+ * was refused: the action then does not run. An order that this person may not edit has nothing to save: the action runs
+ * on the stored order. A closed order's client is saved alone (`saveParty`); any other edit of one offers no action.
  */
 async function saveIfNeeded(): Promise<boolean> {
   if (!canSaveOrder() && !partyMoved.value) return true

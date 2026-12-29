@@ -319,8 +319,9 @@ import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColu
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
+import { useStoredFirst } from '../composables/stored-first'
 import { movementDifferences, storedValues } from '../composables/kept-movement'
-import { costToSend, importedCost, storedCost, useMovementValues } from '../composables/useMovementValues'
+import { importedCost, storedCost, useMovementValues } from '../composables/useMovementValues'
 import { movementActionKeys, movementButton, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
 import { movementStateOf, notDocumentText, partyChanged, type MovementState } from '../composables/movement-state'
 import { billHref, saleHref } from '../composables/movement-links'
@@ -591,7 +592,7 @@ function onGrSwitch(on: boolean | null) {
 // Auto-disable the toggle when type changes away from receipt.
 watch(() => form.value.type, (t) => { if (t !== 'receipt') grWithUpdate.value = false })
 
-const { lineValue, computedTotal, noteLoaded } = useMovementValues(() => appStore.currentOrg, () => form.value.lines)
+const { lineValue, computedTotal, linesToSend, noteLoaded } = useMovementValues(() => appStore.currentOrg, () => form.value.lines)
 const { markSaved, markLoaded, tryRestore, discard, unsaved, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'stockMovement',
@@ -615,8 +616,6 @@ const { markSaved, markLoaded, tryRestore, discard, unsaved, mayWrite, noteRead 
   entityId: () => route.params.id as string, reloadsOnIdChange: true,
   // #1808: a draft's kept edit is compared as every form's is; a booked movement has its revision (`useBookedEdit`).
   record: { load: () => fetchItem(), read: async () => (await getMovement(route.params.id as string)).stockMovement, ownRule: () => stored.value?.status !== 'draft' },
-  // The draft or the article it starts from fills itself in: what is typed meanwhile was dropped on leaving (#1808).
-  fillsItself: () => !route.params.id && !route.query.restore && typeof route.query.productId === 'string',
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -656,9 +655,8 @@ const busy: Partial<Record<MovementActionKey, () => boolean>> = {
   'sales-invoice': () => !!invoicingPanel.value?.invoicing,
   'print': () => !!printing.value,
 }
-/** #1808: a kept edit nobody can save any more is on the screen: nothing is offered that would act on the stored movement. */
-const onlyShown = computed(() => !!kept.value && !bookedEditing.value && !movement.value.movesParty)
-const formActions = computed<FormAction[]>(() => onlyShown.value ? [] : movementActionKeys({
+// #1808: a kept edit nobody can save any more is on the screen: nothing is offered that would act on the stored movement.
+const formActions = computed<FormAction[]>(() => kept.value && !bookedEditing.value && !movement.value.movesParty ? [] : movementActionKeys({
   saved: isEdit.value, status: movement.value.status, type: form.value.type, billable: movement.value.billable,
   invoiceable: movement.value.invoiceable, revert: movement.value.revert, editsBooked: bookedEditable.value, bookedEditing: bookedEditing.value,
   partyChanged: partyChanged(movement.value, form.value.contactId),
@@ -788,12 +786,7 @@ async function save(): Promise<string | null> {
     contactId: form.value.contactId || undefined,
     notes: form.value.notes || undefined,
     totalAmount: computedTotal.value,
-    lines: form.value.lines.filter((l: any) => l.productId).map((l: any) => ({
-      productId: l.productId,
-      quantity: l.quantity,
-      ...costToSend(l),
-      totalCost: lineValue(l),
-    })),
+    lines: linesToSend(),
   }
 
   if (grWithUpdate.value && form.value.type === 'receipt' && !bookedEditing.value) {
@@ -835,12 +828,20 @@ async function showSaved(id: string) {
 /** #1264 (owner, 2026-12-15): „Запази" and „Запази и потвърди" return to the movements list once they went through. */
 async function backToList() { await router.push({ name: 'inventory.movements' }) }
 
-async function handleSubmit() {
-  const { valid } = await formRef.value.validate()
-  if (!valid) return
+/** The movement may be saved as it is: its fields are valid, its warehouses fit, and none at all is what the person means. */
+async function fits(action: 'save' | 'confirm'): Promise<boolean> {
+  if (!(await formRef.value.validate()).valid) return false
   const misfit = warehouseRefusal()
-  if (misfit) { refused(misfit); return }
-  if (hasNoWarehouse() && !(await askNoWarehouse('save'))) return
+  if (misfit) { refused(misfit); return false }
+  return !hasNoWarehouse() || await askNoWarehouse(action)
+}
+async function saveFailed(e: unknown) {
+  refused(stockRefusalMessage(e as Error, t))
+  await booked.changedSince(e)
+}
+
+async function handleSubmit() {
+  if (!(await fits('save'))) return
   saving.value = true
   try {
     if (!(await save())) return
@@ -848,60 +849,30 @@ async function handleSubmit() {
     showSuccess(t('common.savedSuccessfully'))
     await backToList()
   } catch (e: any) {
-    refused(stockRefusalMessage(e, t))
-    await booked.changedSince(e)
-  } finally {
-    saving.value = false
-  }
-}
-
-/**
- * #1808: what is on the screen is what an action acts on: a draft's unsaved edit, or a completed movement's partner
- * changed on its page, is saved first, and the page stays. Refused, the action does not run.
- */
-async function onStored(act: () => unknown) {
-  if (saving.value) return
-  if (unsaved.value && !(await saveStep())) return
-  await act()
-}
-async function saveStep(): Promise<boolean> {
-  const completed = movement.value.status !== 'draft'
-  if (completed && !partyChanged(movement.value, form.value.contactId)) return true
-  if (!completed) {
-    if (!(await formRef.value.validate()).valid) return false
-    const misfit = warehouseRefusal()
-    if (misfit) { refused(misfit); return false }
-    if (hasNoWarehouse() && !(await askNoWarehouse('save'))) return false
-  }
-  saving.value = true
-  try {
-    if (completed) {
-      await updateMovement(route.params.id as string, { contactId: form.value.contactId || null, revision: bookedRevision.value })
-      markSaved()
-    } else if (!(await save())) return false
-    succeeded()
-    return await fetchItem()
-  } catch (e: any) {
-    refused(stockRefusalMessage(e, t))
-    await booked.changedSince(e)
-    return false
+    await saveFailed(e)
   } finally {
     saving.value = false
   }
 }
 
 /** #1391: a completed movement no document holds saves its partner alone (`movesParty`): the body names nothing else. */
+async function putParty() {
+  await updateMovement(route.params.id as string, { contactId: form.value.contactId || null, revision: bookedRevision.value })
+  markSaved()
+}
+const onStored = useStoredFirst({
+  unsaved, saving, isDraft: () => movement.value.status === 'draft', partyMoved: () => partyChanged(movement.value, form.value.contactId),
+  fits: () => fits('save'), saveDraft: save, putParty, reload: () => fetchItem(), succeeded, failed: saveFailed,
+})
 async function saveParty() {
   saving.value = true
   try {
-    await updateMovement(route.params.id as string, { contactId: form.value.contactId || null, revision: bookedRevision.value })
-    markSaved()
+    await putParty()
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
     await backToList()
   } catch (e: any) {
-    refused(stockRefusalMessage(e, t))
-    await booked.changedSince(e)
+    await saveFailed(e)
   } finally {
     saving.value = false
   }
@@ -909,11 +880,7 @@ async function saveParty() {
 
 /** FR-22.29: save and book in one action, then the list (#1264). A refused confirm leaves the saved draft on screen. */
 async function saveAndConfirm() {
-  const { valid } = await formRef.value.validate()
-  if (!valid) return
-  const misfit = warehouseRefusal()
-  if (misfit) { refused(misfit); return }
-  if (hasNoWarehouse() && !(await askNoWarehouse('confirm'))) return
+  if (!(await fits('confirm'))) return
   saving.value = true
   let id: string | null = null
   try {
@@ -1190,15 +1157,10 @@ function onUnitCostChange(idx: number) {
  */
 function applyNewReceiptDefaults() {
   if (form.value.type !== 'receipt') return
-  const pinned = pinnedWarehouseId()
   // A warehouse pinned before it was made external is no place to receive goods: it keeps no stock.
-  const candidate = (pinned && warehouses.value.some(w => w._id === pinned && !w.isExternal) ? pinned : '')
-    || warehouses.value.find(w => w.isDefault && !w.isExternal)?._id
-    || null
-  if (candidate && !form.value.toWarehouseId) {
-    form.value.toWarehouseId = candidate
-    form.value.toGuessed = true
-  }
+  const keeps = warehouses.value.filter(w => !w.isExternal)
+  const candidate = keeps.find(w => w._id === pinnedWarehouseId())?._id || keeps.find(w => w.isDefault)?._id
+  if (candidate && !form.value.toWarehouseId) Object.assign(form.value, { toWarehouseId: candidate, toGuessed: true })
   if (grSwitchMemory.read()) grWithUpdate.value = true
 }
 
