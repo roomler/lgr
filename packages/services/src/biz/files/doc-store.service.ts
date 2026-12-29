@@ -134,13 +134,21 @@ export function isStaleBooking(d: any): boolean {
   return (Number(d.version) || 1) > (Number(d.committedVersion) || 1)
 }
 
+/** What the names of a document's earlier versions begin with: its own, cut where a disk that takes 255 bytes for a name has no room for the time behind it. */
+function versionBase(name: string): string {
+  const ext = extname(name)
+  const letters = [...name.slice(0, name.length - ext.length)]
+  while (Buffer.byteLength(`${letters.join('')}_2026-12-29T10-00-00-000Z${ext}`) > 255) letters.pop()
+  return letters.join('')
+}
+
 /** A name for an earlier version in the `versions` of its day, which no file has. */
 async function versionPath(orgId: string, docDate: string, name: string, at: Date): Promise<string> {
   const vdir = containedJoin(dateDir(orgId, docDate), 'versions')
   await mkdir(vdir, { recursive: true })
   const prior = safeFileName(name)
   const ext = extname(prior)
-  return freeName(containedJoin(vdir, `${prior.slice(0, prior.length - ext.length)}_${at.toISOString().replace(/[:.]/g, '-')}${ext}`))
+  return freeName(containedJoin(vdir, `${versionBase(prior)}_${at.toISOString().replace(/[:.]/g, '-')}${ext}`))
 }
 
 /** What stands where a new file belongs goes among the earlier versions, and the rows that name it follow it: `mine` is about to name the new one. */
@@ -420,7 +428,7 @@ export async function trashDocumentFile(orgId: string, doc: { docDate: string; o
   const name = safeFileName(doc.originalName)
   const ext = extname(name)
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dest = await freeName(containedJoin(dir, `${name.slice(0, name.length - ext.length)}_${stamp}${ext}`))
+  const dest = await freeName(containedJoin(dir, `${versionBase(name)}_${stamp}${ext}`))
   try {
     await rename(resolveStored(doc.currentPath, orgId), dest)
     return dest
@@ -438,7 +446,7 @@ export async function getVersions(orgId: string, docFileId: string) {
   const vdir = containedJoin(dateDir(orgId, doc.docDate), 'versions')
   let files: string[] = []
   try { files = await readdir(vdir) } catch { /* No versions folder: the file has no earlier version. */ }
-  const base = doc.originalName.replace(/\.[^.]+$/, '')
+  const base = versionBase(doc.originalName)
   const versions = []
   for (const f of files.filter(f => f.startsWith(base + '_'))) {
     try { const s = await stat(containedJoin(vdir, f)); versions.push({ name: f, size: s.size, archivedAt: s.mtime }) } catch { /* A version removed meanwhile is not listed. */ }
@@ -450,7 +458,7 @@ export async function getVersions(orgId: string, docFileId: string) {
 /** A document's earlier versions as a mirror knows them: the `File` rows that followed their bytes into `versions/`. */
 async function mirroredVersions(orgId: string, doc: any) {
   const prefix = `${toStored(containedJoin(dateDir(orgId, doc.docDate), 'versions'))}/`
-  const base = doc.originalName.replace(/.[^.]+$/, '')
+  const base = versionBase(doc.originalName)
   // A range, not a regex: the names are Cyrillic, and the prefix is a literal.
   const rows: any[] = await FileModel.find({ orgId, storagePath: { $gte: prefix, $lt: `${prefix}￿` } }, { storagePath: 1, size: 1, updatedAt: 1 }).lean()
   return rows

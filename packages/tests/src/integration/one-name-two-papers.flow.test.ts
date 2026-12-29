@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn
 import { createHash } from 'node:crypto'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { createTestFiscalYear, createTestOrg, createTestUser } from '../helpers/factories'
@@ -11,7 +11,7 @@ import { DocFile, File as FileModel } from 'db/models'
 import { archiveFiscalYear, rehydrateDocFile, unarchiveUnit } from 'services/biz/archive/archive.service'
 import { uploadFile } from 'services/biz/file.service'
 import { apartFile, intoPlace } from 'services/biz/move/fenced-files'
-import { assignDateAfterOcr, resolveDownload, storeDocument, trashDocumentFile } from 'services/biz/files/doc-store.service'
+import { assignDateAfterOcr, getVersions, resolveDownload, storeDocument, trashDocumentFile } from 'services/biz/files/doc-store.service'
 
 /**
  * Two papers with one name (`scan.pdf`, as a scanner calls them), #1797: whatever is done with them, each row opens its own paper, and
@@ -314,6 +314,22 @@ describe('the other places that move or write a paper', () => {
     const free = `${s.orgId}/docs/${DAY}/other.pdf`
     expect(await put(free)).toBe(true)
     expect([readFileSync(s.at(free), 'utf8'), existsSync(apartFile(dir, free))]).toEqual(['from the export', false])
+  })
+
+  it('a name as long as a disk takes: its earlier version is kept and listed, and it can be removed', async () => {
+    const s = await shop()
+    // 251 bytes on a Linux disk, which takes 255 for a name.
+    const name = `${'ф'.repeat(123)}1.pdf`
+    const { _id } = (await s.up('one', {}, name)).docFile
+    await s.up('two', {}, name)
+    const { versions } = await getVersions(s.orgId, String(_id))
+    expect(versions).toHaveLength(1)
+    const trash = await trashDocumentFile(s.orgId, await s.row(_id))
+    for (const f of [versions[0]!.name, basename(trash!)]) expect([Buffer.byteLength(f) <= 255, f.endsWith('Z.pdf'), f.startsWith('ффф')]).toEqual([true, true, true])
+    // A shorter one is called as it always was.
+    const short = (await s.up('three', {}, 'фактура 12.pdf')).docFile
+    await s.up('four', {}, 'фактура 12.pdf')
+    expect((await getVersions(s.orgId, String(short._id))).versions[0]!.name).toMatch(/^фактура 12_20[\dT-]+Z\.pdf$/)
   })
 
   it('two of one name removed at the same moment are both in the trash', async () => {

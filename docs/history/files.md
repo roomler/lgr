@@ -24,6 +24,8 @@ stored as it always was: same folder, same name.
 - **The other places** use the same (`files/place-file.ts`): the archive of a year finds a paper by its checksum and document, never by day and name, and one that
   comes back does not go over a paper that took its name meanwhile; attachments under the time and their name (two of one millisecond were one file); the
   trash; the import of a replaced server's files.
+- **A very long name** (some 114 to 125 Cyrillic letters, #1766): the time behind an earlier version's name made it longer than a Linux disk takes, and the
+  correction was refused. The name is cut for it (`versionBase`), and the list of earlier versions looks for the same.
 - Proven by `one-name-two-papers.flow`, its races 800 times each.
 
 ## Stored file paths (FR-20.24, plan step P0b-8)
