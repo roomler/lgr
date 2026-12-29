@@ -8,7 +8,7 @@
  * cancelled or taken back, or one a person said is another delivery (`another`).
  */
 import { MOVEMENT_MARKER_PREFIX, noteSaysNoDelivery } from 'config/movement-notes'
-import { Contact, DocFile, StockMovement, Warehouse } from 'db/models'
+import { Contact, DocFile, Invoice, StockMovement, Warehouse } from 'db/models'
 import { byAge, isDelivery, sameDay, sameGoods, senders, withArticles, type Own, type Paper } from './dedupe.js'
 import { clean } from './detect.js'
 import type { HandDelivery, MappedMovement } from './types.js'
@@ -24,6 +24,75 @@ const around = (date: unknown): Record<string, unknown> => {
 const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${['doc', 'reconcile', 'docdelete', ...Object.values(MOVEMENT_MARKER_PREFIX)].join('|')}):`, 'u')
 const DELIVERY = `${MOVEMENT_MARKER_PREFIX.goods_receipt}:`
 const STANDS = { type: 'receipt', status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null }
+
+const DAY_MS = 86_400_000
+/** The way a movement's goods go, by the stock they moved: a transfer from an external warehouse brings them in. */
+const comesIn = (m: any): boolean => m.type === 'receipt' || (!!m.toWarehouseId && !m.fromWarehouseId)
+/** How much of each of these articles a movement brought (`into`) or took. ⚠ A line of a correction or a count is signed: it is the difference, never the count itself. */
+function moves(m: any, articles: Map<string, number>, into: boolean): Map<string, number> {
+  const sums = new Map<string, number>()
+  for (const l of m.lines ?? []) {
+    const id = String(l.productId ?? '')
+    if (articles.has(id)) sums.set(id, (sums.get(id) ?? 0) + (comesIn(m) === into ? 1 : -1) * Number(l.quantity))
+  }
+  return sums
+}
+const NEAR = 1e-6
+/** Those of `rows` that make up `need` together, to the piece: a delivery may be entered in parts. ⚠ Too many ways to try: all of them, and a person looks. */
+function together(need: Map<string, number>, rows: Array<{ m: any; goods: Map<string, number> }>, tries = { left: 5000 }): any[] | null {
+  const open = [...need].find(([, q]) => q > NEAR)
+  if (!open) return []
+  if (tries.left-- <= 0) return rows.map(r => r.m)
+  const [id, quantity] = open
+  let rest = rows.filter(r => [...r.goods].every(([a, q]) => q <= need.get(a)! + NEAR))
+  for (const r of rest.filter(x => (x.goods.get(id) ?? 0) > NEAR)) {
+    if (rest.reduce((s, x) => s + Math.max(0, x.goods.get(id) ?? 0), 0) < quantity - NEAR) return null
+    rest = rest.filter(x => x !== r)
+    const more = together(new Map([...need].map(([a, q]) => [a, q - (r.goods.get(a) ?? 0)])), rest, tries)
+    if (more) return [r.m, ...more]
+  }
+  return null
+}
+
+/**
+ * #1818: other movements that brought (or took) this document's goods, whose own booking was taken back (`back`): by hand, by a bill, by a
+ * correction or a count, whole or in parts. Somebody may have entered the paper without its number. ⚠ Not only since then: the goods that
+ * a document doubled are the reason why somebody removes it, so the look begins a week before the paper, or before its first booking.
+ * Those of another document of Files, or of the shop's other imports, say by their mark whose they are.
+ */
+export async function goodsByOther(orgId: string, movements: MappedMovement[], back: any[], own: Own = {}): Promise<any[]> {
+  if (!back.length) return []
+  const first = (dates: unknown[]) => Math.min(...dates.map(d => new Date(d as string).getTime()).filter(Number.isFinite))
+  const booked = first(back.map(m => m.createdAt)), gone = first(back.map(m => m.reversedAt ?? m.createdAt))
+  // The paper may be scanned long after its goods came. A date that was misread looks no further than a supplier's number does.
+  const since = new Date(Math.max(Math.min(booked, first(movements.map(m => m.date))) - 7 * DAY_MS, booked - DAYS * DAY_MS))
+  // As the paper says them now, and as it said them when it was booked: a corrected one is the same delivery. ⚠ Not as another supplier's of its number did.
+  const whose = isDelivery(clean(movements[0]?.marker)) ? await senders(orgId, movements[0]!, back) : null
+  const before = back.filter(m => whose?.(m, { alike: false, differs: [] }).is !== 'other')
+  for (const of of [...await withArticles(orgId, movements), ...before]) {
+    const into = comesIn(of), need = new Map<string, number>(byArticle(of.lines.filter((l: any) => l.productId)).lines.map(l => [l.productId, l.quantity]))
+    if (!need.size) continue
+    const type = { $in: ['adjustment', 'transfer', into ? 'receipt' : 'dispatch'] }
+    const found: any[] = (await StockMovement.find({ orgId, type, status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null, createdAt: { $gte: since }, 'lines.productId': { $in: [...need.keys()] }, _id: { $nin: own.another ?? [] } }).sort({ _id: 1 }).lean())
+      .filter((m: any) => !MARKED.test(String(m.notes ?? '')))
+    // What a voided document moved was moved back. Nor is a sale this paper: what it took, or what of it came back.
+    const invoices = new Map((await Invoice.find({ orgId, _id: { $in: found.map(m => m.invoiceId).filter(Boolean) } }, { status: 1, direction: 1 }).lean()).map((i: any) => [String(i._id), i]))
+    const rows = found.filter((m) => {
+      const invoice = invoices.get(String(m.invoiceId))
+      return !invoice || (!['voided', 'cancelled'].includes(invoice.status) && (into ? invoice.direction === 'incoming' : m.type !== 'dispatch'))
+    }).map(m => ({ m, goods: moves(m, need, into) })).filter(r => [...r.goods.values()].some(q => q > NEAR))
+    // The stock was put right, or counted, while the paper's goods were out of it: whatever was found of them, it holds them now.
+    const right = rows.find(r => r.m.type === 'adjustment' && new Date(r.m.createdAt).getTime() >= gone)
+    if (right) return [right.m]
+    const whole = rows.find(r => together(need, [r])), parts = whole ? [whole.m] : together(need, rows)
+    if (parts) return parts
+    // As it came, and not as the paper says: a delivery that was short is entered by hand, and that is why its document is removed.
+    // One that shares fewer than half of the articles is another delivery. Those that brought most of them are named first.
+    const covered = [...need.keys()].filter(a => rows.some(r => (r.goods.get(a) ?? 0) > NEAR))
+    if (covered.length * 2 >= need.size) return [...rows].sort((a, b) => b.goods.size - a.goods.size).map(r => r.m)
+  }
+  return []
+}
 
 /** One line of each article: a delivery that came in parts has the paper's one line of it in two (#1770). */
 function byArticle(lines: any[]): { lines: any[] } {

@@ -205,11 +205,10 @@ describe('the store of a document', () => {
     expect([await s.level(B), await s.level(B, w)]).toEqual([[20, 10.2], [10, 0.4]])
     await remove(s, id, { force: true })
     expect([await s.level(B), await s.level(B, w), await s.inventory()]).toEqual([[10, 0.4], [10, 0.4], 0])
-    // The way it names, with its second tick: the marker of the goods that went back still reads as a booking of this number.
+    // The way it names: what the removal took back is not in the way of the paper (#1818).
     const again = await stored(s, [[B, 12, 2]], undefined, 'Two')
     await analyzeDocFile(s.orgId, s.uid, again)
-    expect((await commitDocFile(s.orgId, s.uid, again))!.duplicate).toBe(true)
-    expect((await commitDocFile(s.orgId, s.uid, again, { allowDuplicate: true }))!.ok).toBe(true)
+    expect((await commitDocFile(s.orgId, s.uid, again))!.ok).toBe(true)
     expect([await s.level(B), await s.level(B, w)]).toEqual([[10, 0.4], [22, 1.2727]])
   })
 

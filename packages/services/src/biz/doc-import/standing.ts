@@ -5,7 +5,7 @@
  *   whole       booked, or a draft or a booked document a person has worked on since: its state rules.
  *   half        an import made it and was cut, and nobody has touched it: the next import of the document finishes it.
  *   unfinished  it is not whole, and an import cannot tell what a person meant by it: named, never finished. So is one
- *               whose supplier cannot be told from this document's (#1700).
+ *               whose supplier cannot be told from this document's (#1700), and one whose booking was taken back (#1818).
  *   live        it may still be being made: by a release before the claim of `import-claim.ts`, or by a confirm.
  *
  * Since #1563 a stock document and an invoice are booked in one transaction, so what is found half made of them is of a
@@ -19,8 +19,8 @@ import { isPendingNumber } from '../cash-register/pending-number.js'
 import { isImportedDocument } from '../cash-register/imported-document.js'
 import { SETTLED_ON_ISSUE, settlesOnIssue } from '../cash-settlement.service.js'
 import { documentStockLines, stockKindOf } from '../invoicing.service.js'
-import { HAND_UNSURE, asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
-import { enteredByHand, shownDeliveries } from './hand-delivery.js'
+import { GOODS_UNSURE, HAND_UNSURE, TAKEN_BACK, asksWhose, findDuplicateCashSale, findDuplicateInvoice, findMovementsOf, markerWritten, sameGoods, type Own } from './dedupe.js'
+import { enteredByHand, goodsByOther, shownDeliveries } from './hand-delivery.js'
 import { IMPORT_CLAIM_MS } from './import-claim.js'
 import { clean } from './detect.js'
 import type { DuplicateHit, ImportTarget, MappedInvoice, MappedMovement } from './types.js'
@@ -63,16 +63,22 @@ const untouched = async (orgId: string, entityType: string, doc: any): Promise<b
   new Date(doc.updatedAt).getTime() - new Date(doc.createdAt).getTime() < SAVED_SINCE_MS && !await inTheTrail(orgId, entityType, doc._id)
 
 async function movementStanding(orgId: string, movements: MappedMovement[], own?: Own): Promise<Standing | null> {
-  const { rows: all, asks } = await findMovementsOf(orgId, movements, own)
+  const { rows: all, undone, asks } = await findMovementsOf(orgId, movements, own)
+  const stands = all.some(m => !m.reversedBy)
   // #1763: nothing an import booked is certainly this paper's; a person may have entered it.
-  if (!all.length || asks) {
+  if (!stands || asks) {
     const { rows, differs } = await enteredByHand(orgId, movements, own)
     if (rows.length) {
       const [first] = rows, reason = `${HAND_UNSURE}${differs.length ? `: ${differs.join(', ')}` : ''}`
       return { is: 'unfinished', hit: { id: String(first._id), number: first.movementNumber, status: first.status, reason, hand: await shownDeliveries(orgId, rows) }, ids: rows.map(m => String(m._id)) }
     }
   }
-  if (!all.length) return null
+  if (!stands) {
+    // #1818: its booking was taken back. Before it is booked again: are its goods in stock by another way?
+    const asked = (rows: any[], reason: string): Standing => ({ is: 'unfinished', hit: { id: String(rows[0]._id), number: `${rows.slice(0, 5).map(m => m.movementNumber).join(', ')}${rows.length > 5 ? ', …' : ''}`, status: rows[0].status, reason }, ids: rows.map(m => String(m._id)) })
+    const others = await goodsByOther(orgId, movements, [...undone, ...all], own)
+    return others.length ? asked(others, GOODS_UNSURE) : all.length ? asked(all.slice(0, 1), TAKEN_BACK) : null
+  }
   const found = await standingAmong(orgId, movements, all)
   return asks && (found.is === 'whole' || found.is === 'half')
     ? { is: 'unfinished', hit: { id: String(all[0]._id), number: all[0].movementNumber, status: all[0].status, reason: asks }, ids: all.map(m => String(m._id)) } : found
@@ -81,7 +87,9 @@ async function movementStanding(orgId: string, movements: MappedMovement[], own?
 /** `all`: every movement that carries the document's marker, another supplier's left out. */
 async function standingAmong(orgId: string, movements: MappedMovement[], all: any[]): Promise<Standing> {
   const key = clean(movements[0]!.marker), marker = `\\(${markerWritten(key)}\\)`, its = new RegExp(marker), noted = { $regex: marker }
-  const hit: DuplicateHit = { id: String(all[0]._id), number: all[0].movementNumber, status: all[0].status, reason: `already booked (${key})` }
+  // One that a person took back is not the one to look at, where another stands.
+  const named = all.find(m => !m.reversedBy) ?? all[0]
+  const hit: DuplicateHit = { id: String(named._id), number: named.movementNumber, status: named.status, reason: `already booked (${key})` }
   const rows = all.filter(m => its.test(String(m.notes)))
   const ids = rows.length ? rows.map(m => String(m._id)) : [hit.id]
   const drafts = rows.filter(m => m.status === 'draft')

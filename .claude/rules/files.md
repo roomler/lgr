@@ -51,6 +51,14 @@ folder, a worktree, a plan), open it by hand before you change what it covers.**
 
 - ⚠ **A removal takes the document's own file, by its checksum, never what lies at its path** (`files/doc-trash.ts#removeDocument`, #1812): giving back what was
   booked takes long, and another paper can have the name by then. The name in the trash, the document's row, its upload's row, then the name it had.
+- ⚠ **Only a movement that a document's removal reversed is out of the way of its paper** (`doc-import/dedupe.ts#undoneByRemoval`, #1818), by the note of the
+  reversal, and only while everything that removal booked stands. `reversedBy` alone is not enough: a person's own revert is asked about. Before a paper is
+  booked again, its goods by any other movement are asked about (`hand-delivery.ts#goodsByOther`). Loosen neither: each keeps a paper from being booked twice.
+- ⚠ **That look begins before the paper, not at its removal**: goods that a document doubled are why somebody removes it. It takes bills, corrections, counts and
+  parts together, from a week before the paper or its first booking, and asks from half of the paper's articles on, in any quantity (a short delivery is entered
+  as it came: by the piece alone, one bolt too few booked 20 articles twice). A count's line is the difference, signed, never the count: one that found any of them
+  after the removal is asked about, whatever the quantity. Voided documents, sales and papers of another number are not.
+- ⚠ **A "replaced" file is ticked by itself only where a removal took the winner back** (`doc-pipeline.service.ts#replacedSince`): a bill or a till day is not looked for by its goods.
 - ⚠ **Never take a name that a row still has** (`settle-file.ts#leaveName`): two documents can be of equal bytes. `takeName` alone only for a name made just now.
 - ⚠ **The sweep of `.<id>.part` names deletes** (`files/private-names.ts`): only `isOwnName`, a day old by its change time (a second name has its paper's dates),
   and only where a row opens the same bytes under a real name, read then and there. Each rule there has a test in `private-names.flow` that
@@ -301,7 +309,7 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
   company numbers are not two suppliers: a misread ЕИК makes a contact of its own. Names alike, or the same document, are asked.
 - ⚠ **A person corrects a booked document's supplier or number, and its paper comes again**: one number and one total (a delivery: day
   and goods) are asked about, however sound both ЕИК are, and so is a number the document had before (`numberedBefore`, the trail).
-- ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), never
+- ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), and where the earlier booking was taken back (`TAKEN_BACK`, `GOODS_UNSURE`, #1818), never
   under `PAPER_UNSURE`: a second copy would be booked. What differs is said after it; a new word needs its row in `DIFFERS` (`docWarningText`).
 - ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
   `movementsMarked` (whole, no limit) and leave out another supplier's, as a new version in Files does (`ownMovements`).

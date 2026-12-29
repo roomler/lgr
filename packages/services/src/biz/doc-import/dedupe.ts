@@ -20,7 +20,7 @@
  * from this one's is asked about (`asksWhose`), since either guess loses a bill or books one twice.
  */
 import { AuditLog, Contact, DocFile, File as FileModel, Invoice, StockMovement } from 'db/models'
-import { MOVEMENT_MARKER_PREFIX } from 'config/movement-notes'
+import { MOVEMENT_MARKER_PREFIX, isRemovalReversalNote } from 'config/movement-notes'
 import { resolveDocPrefix } from '../invoice-numbering.service.js'
 import { clean, digits } from './detect.js'
 import { foldHomoglyphs, matchProductsExact } from './matching.js'
@@ -39,7 +39,13 @@ export const PAPER_UNSURE = 'a document with this number is here, and it may be 
 export const OWN_UNSURE = 'an earlier version of this file is booked, and what it booked says something else now'
 /** #1763: of a delivery that a person entered in Movements, whose reference or note has the paper's number (`hand-delivery.ts`). */
 export const HAND_UNSURE = 'a delivery entered by hand has this number, and it may be this same one'
-export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE, HAND_UNSURE].some(q => String(reason ?? '').startsWith(q))
+/** #1818: of a document whose booking a person took back in Movements: they may not want it booked again, and only they know. */
+export const TAKEN_BACK = 'booked before, and taken back by hand'
+/** #1818: of a document whose booking was taken back, by a removal or by hand, where its goods are in stock by another movement (`hand-delivery.ts#goodsByOther`). */
+export const GOODS_UNSURE = 'its booking was taken back, and there are the same goods by another movement'
+/** #1818: of a file that lost to another booking, which no removal took back since: a person did, or changed it. The review asks; an import finds nothing in its way. */
+export const REPLACED_SINCE = 'replaced by another booking, which was voided or changed since'
+export const asksWhose = (reason: unknown): boolean => [SUPPLIER_UNSURE, PAPER_UNSURE, OWN_UNSURE, HAND_UNSURE, TAKEN_BACK, GOODS_UNSURE, REPLACED_SINCE].some(q => String(reason ?? '').startsWith(q))
 
 /** What an import knows of who sent its document. */
 export interface Paper { contactId?: string; contactGuess?: string; contactName?: string; contactFill?: ContactFill; newContact?: { name?: string; eik?: string; vat?: string } }
@@ -288,6 +294,23 @@ export async function movementsMarked(orgId: string, written: string[], extra: R
     .filter(m => whole.test(String(m.notes ?? ''))).sort(byAge)
 }
 
+/**
+ * #1818: those of `rows` that the removal of their document took back: they are not in the way of the same paper. ⚠ Only
+ * where everything the removal booked for one still stands, and by its note, never by `reversedBy` alone: one that a person
+ * took back stays in the way, and an adjustment of a removal can be taken back itself, which brings the goods in again.
+ */
+export async function undoneByRemoval(orgId: string, rows: any[]): Promise<Set<string>> {
+  const taken = rows.filter(m => m.reversedBy)
+  if (!taken.length) return new Set()
+  const by = (await StockMovement.find({ orgId, _id: { $in: taken.map(m => m.reversedBy) } }, { notes: 1 }).lean()).filter(r => isRemovalReversalNote(r.notes))
+  if (!by.length) return new Set()
+  // An article in layers goes back by a movement of its own beside the others: the notes of both are the same.
+  const booked = await StockMovement.find({ orgId, notes: { $in: by.map(r => r.notes) } }, { notes: 1, status: 1, reversedBy: 1 }).lean()
+  const broken = new Set(booked.filter(r => r.status !== 'completed' || r.reversedBy).map(r => r.notes))
+  const stands = new Set(by.filter(r => !broken.has(r.notes)).map(r => String(r._id)))
+  return new Set(taken.filter(m => stands.has(String(m.reversedBy))).map(m => String(m._id)))
+}
+
 async function whoseMovements(orgId: string, movements: MappedMovement[], rows: any[], own?: Own): Promise<Verdict[]> {
   const whose = await senders(orgId, movements[0]!, rows, own), asWritten = wholeMarker(escapeRe(clean(movements[0]!.marker)))
   return rows.map((m) => {
@@ -328,15 +351,16 @@ export async function ownMovements(orgId: string, movements: MappedMovement[], m
  *
  * ⚠ Most deliveries name no supplier on file, neither the paper nor the movement. The same goods of the same day under the
  * same number are the same paper all the same; anything else is asked about: `asks` is the question, of the first of `rows`.
- * The booking of the file's own row comes first, where it is asked about (#1714).
+ * The booking of the file's own row comes first, where it is asked about (#1714). `undone`: those a removal took back.
  */
-export async function findMovementsOf(orgId: string, movements: MappedMovement[], own?: Own): Promise<{ rows: any[]; asks?: string }> {
+export async function findMovementsOf(orgId: string, movements: MappedMovement[], own?: Own): Promise<{ rows: any[]; undone: any[]; asks?: string }> {
   const marker = clean(movements[0]?.marker)
-  if (!marker) return { rows: [] }
-  const rows = await movementsMarked(orgId, [markerWritten(marker)])
-  if (!rows.length || !isDelivery(marker)) return { rows }
+  if (!marker) return { rows: [], undone: [] }
+  const all = await movementsMarked(orgId, [markerWritten(marker)]), gone = await undoneByRemoval(orgId, all)
+  const rows = all.filter(m => !gone.has(String(m._id))), undone = all.filter(m => gone.has(String(m._id)))
+  if (!rows.length || !isDelivery(marker)) return { rows, undone }
   const whose = await whoseMovements(orgId, await withArticles(orgId, movements), rows, own)
   const of = (is: Verdict['is'], question = '') => rows.filter((_, i) => whose[i]!.is === is && whose[i]!.asks.startsWith(question))
   const same = of('same'), mine = of('unsure', OWN_UNSURE), asked = [...mine, ...of('unsure', PAPER_UNSURE), ...of('unsure', SUPPLIER_UNSURE)]
-  return { rows: mine.length ? [...asked, ...same] : [...same, ...asked], ...((mine.length || !same.length) && asked.length ? { asks: whose[rows.indexOf(asked[0])]!.asks } : {}) }
+  return { undone, rows: mine.length ? [...asked, ...same] : [...same, ...asked], ...((mine.length || !same.length) && asked.length ? { asks: whose[rows.indexOf(asked[0])]!.asks } : {}) }
 }

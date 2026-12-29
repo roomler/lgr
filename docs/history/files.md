@@ -7,6 +7,48 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/files.md`](../../.claude/rules/files.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A document that was removed can be entered again from its paper, once (2026-12-29, #1818)
+
+**The requirement:** a stock document whose removal took its goods back **MUST** be booked again when its paper is imported again, once. Whatever else took the
+earlier booking back, or replaced it, **MUST** be named to the person before anything is booked, and nothing **MUST** ever be booked twice.
+
+- **Before.** The look for a stock document left out cancelled movements, not reversed ones: removed with "Undo bookings" and uploaded again, it was
+  "already booked", the file became "replaced", its box could not be ticked, and the goods stayed out of stock. All five kinds of stock document.
+- **How a paper meets its earlier booking, and what the import answers:**
+
+| The earlier booking | Before | Now |
+|---|---|---|
+| reversed by the removal of its document | already booked | **booked** |
+| the same, and the same goods in stock by another way, before the removal or after it: by hand, a bill, a correction, a count, or in parts | already booked | asked, all of them are named (`goodsByOther`) |
+| the same, and the same goods by a paper of another number | already booked | booked, as any new paper |
+| the same, and what the removal booked was taken back itself | already booked | in the way still: asked |
+| reverted by hand in Movements | already booked, the file "replaced" | refused in its own words, the file stays in the list, "Allow duplicates" books it (`takenBack`) |
+| reverted by hand, and entered by hand since with the number | already booked | asked whether that delivery is this one (#1763) |
+| one side of a correction reverted by hand | already booked | the same, and the side that stands is named |
+| stands: the document was removed without "Undo bookings", or was imported again since | already booked | the same |
+| cancelled: a draft | booked | the same |
+| of another supplier with the same number; entered by hand from the paper; corrected in a new version | #1700, #1763, #1602 | the same |
+
+- **Each kind, removed and entered again** (`import-removed-and-again.flow`, by the page's requests), against the paper entered once:
+
+| Kind | with "Undo bookings" | without |
+|---|---|---|
+| goods receipt, correction, stock note, issue note, day's deliveries | stock, average, balance equal; a movement number of its own | refused, all equal |
+| till day | equal; a new number | refused, all equal |
+| bill | booked, all equal: a void takes its goods out at their own cost (#1822) | refused, all equal |
+| sales invoice | not booked: the voided one keeps its number. Said before the removal, and at the import; it was the database's own error | refused, all equal |
+
+- **How far the look for the same goods goes.** From a week before the paper's day or its first booking, whichever is earlier, and no more than 90 days before the
+  booking. A movement counts by what it brought of the paper's articles, as the paper says them now or as it was booked; parts that make up the paper to the piece are named alone. Else, others that brought at least half of its articles, in any quantity, are asked about too: a
+  delivery that was short is entered by hand as it came. A count's line is the difference it found:
+  after the removal any of it is enough, since the shelf was counted. What a voided document moved, and what a sale moved, is nobody's delivery.
+- **A file that lost to a booking which was taken back since** can be ticked in the review. It is looked at as the review is read, so those from before are too. It
+  is ticked by itself only where a removal took that booking back; where a person voided or changed it, the row says so (`replacedSince`).
+- **A sales invoice whose number a voided one keeps** cannot be ticked, whether its file lost or is new, and the row says why.
+- **A newer version that comes during a removal without "Undo bookings"** keeps the booking in its row, and the person reads that nothing was taken back.
+- **The row of the upload** of a removed document whose file was damaged or gone leaves the place it named: the next paper of that name was opened by it. A
+  damaged file goes to the trash as it is, where no other row names it.
+
 ## A removal takes the document's own file, and what a stopped server left goes (2026-12-29, #1812)
 
 **The requirement:** a removal **MUST** put the document's own file into the trash, told by the document and its checksum, whatever lies at its path by then.
