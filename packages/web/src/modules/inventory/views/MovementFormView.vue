@@ -614,9 +614,8 @@ const { markSaved, markLoaded, tryRestore, discard, unsaved, mayWrite, noteRead 
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string, reloadsOnIdChange: true,
-  // #1808: a draft's kept edit is compared as every form's is; a booked movement has its revision (`useBookedEdit`).
   record: { load: () => fetchItem(), read: async () => (await getMovement(route.params.id as string)).stockMovement, ownRule: () => stored.value?.status !== 'draft',
-    heldAs: { fromWarehouseId: ['fromWarehouseId', 'externalFromWarehouseId'], toWarehouseId: ['toWarehouseId', 'externalToWarehouseId'], toGuessed: null }, keptBack: entry => booked.keptBack(entry) },
+    heldAs: { fromWarehouseId: ['fromWarehouseId', 'externalFromWarehouseId'], toWarehouseId: ['toWarehouseId', 'externalToWarehouseId'], toGuessed: null }, keptBack: entry => booked.keptBack(entry) }, // #1808: a draft's; a booked movement has its revision (`useBookedEdit`)
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
