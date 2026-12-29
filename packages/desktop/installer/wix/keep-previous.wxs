@@ -13,10 +13,15 @@
     InstallInitialize, KeepUndo, KeepPrevious, KeepCommit, InstallExecute, RemoveExistingProducts, the rest of Y
 
   and an install that fails later still rolls back X, and previous\ with it (`test-installers.ps1` shows all of it).
+
+  Before all of it, AskShell: it ends the install with "try later" while the till sells, and asks a shell that runs
+  (`src/ask.rs`). ⚠ Before InstallValidate, not only before InstallInitialize: InstallValidate is where Windows
+  Installer closes the programs that hold its files.
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
     <Binary Id="LgrDesktopMsi" SourceFile="$(sys.SOURCEFILEDIR)..\target\release\lgr_desktop_msi.dll" />
+    <CustomAction Id="AskShell" BinaryKey="LgrDesktopMsi" DllEntry="AskShell" Execute="immediate" Return="check" />
     <CustomAction Id="KeepPlan" BinaryKey="LgrDesktopMsi" DllEntry="KeepPlan" Execute="immediate" Return="check" />
     <CustomAction Id="KeepUndo" BinaryKey="LgrDesktopMsi" DllEntry="KeepUndo" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="KeepPrevious" BinaryKey="LgrDesktopMsi" DllEntry="KeepPrevious" Execute="deferred" Impersonate="no" Return="check" />
@@ -24,6 +29,7 @@
     <CustomAction Id="ForgetPrevious" BinaryKey="LgrDesktopMsi" DllEntry="ForgetPrevious" Execute="commit" Impersonate="no" Return="ignore" />
 
     <InstallExecuteSequence>
+      <Custom Action="AskShell" Before="InstallValidate">WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="KeepPlan" Before="InstallInitialize">WIX_UPGRADE_DETECTED OR REMOVE="ALL"</Custom>
       <Custom Action="KeepUndo" Before="KeepPrevious">WIX_UPGRADE_DETECTED</Custom>
       <Custom Action="KeepPrevious" Before="KeepCommit">WIX_UPGRADE_DETECTED</Custom>

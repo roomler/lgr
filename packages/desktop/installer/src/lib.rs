@@ -3,6 +3,7 @@
 //! rights. `wix/keep-previous.wxs` says when each action runs, and why there.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod ask;
 mod keep;
 #[cfg(windows)]
 mod msi;

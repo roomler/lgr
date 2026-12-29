@@ -1,11 +1,14 @@
-//! The actions as Windows Installer calls them. `KeepPlan` is immediate, since only an immediate action can read the
-//! database and the properties; the others run in the script, as SYSTEM, with the folders it wrote down for them.
+//! The actions as Windows Installer calls them. `AskShell` and `KeepPlan` are immediate: the first runs before
+//! anything is changed, and only an immediate action can read the properties. The others run in the script, as SYSTEM,
+//! with the folders `KeepPlan` wrote down for them.
 
-use crate::keep;
+use crate::{ask, keep};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     MsiCloseHandle, MsiCreateRecord, MsiGetProductInfoW, MsiGetPropertyW, MsiProcessMessage, MsiRecordSetStringW, MsiSetPropertyW,
-    INSTALLMESSAGE_INFO, MSIHANDLE,
+    INSTALLMESSAGE, INSTALLMESSAGE_ERROR, INSTALLMESSAGE_INFO, MSIHANDLE,
 };
 
 const ERROR_SUCCESS: u32 = 0;
@@ -16,17 +19,25 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// One line in the installer's log. ⚠ The text is field 1, never the template: `[` in a template is a property.
+/// `MB_ICONERROR`, for the message box of an install with a screen.
+const MB_ICONERROR: INSTALLMESSAGE = 0x10;
+
 fn say(install: MSIHANDLE, text: &str) {
+    tell(install, INSTALLMESSAGE_INFO, &format!("LGR Desktop: {text}"));
+}
+
+/// One line in the installer's log, and an error on its screen when it has one. ⚠ The text is field 1, never the
+/// template: `[` in a template is a property.
+fn tell(install: MSIHANDLE, kind: INSTALLMESSAGE, text: &str) {
     unsafe {
         let record = MsiCreateRecord(1);
         if record == 0 {
             return;
         }
-        let (template, text) = (wide("[1]"), wide(&format!("LGR Desktop: {text}")));
+        let (template, text) = (wide("[1]"), wide(text));
         MsiRecordSetStringW(record, 0, template.as_ptr());
         MsiRecordSetStringW(record, 1, text.as_ptr());
-        MsiProcessMessage(install, INSTALLMESSAGE_INFO, record);
+        MsiProcessMessage(install, kind, record);
         MsiCloseHandle(record);
     }
 }
@@ -58,6 +69,51 @@ fn set_property(install: MSIHANDLE, name: &str, value: &str) -> bool {
 fn location(product: &str) -> Option<PathBuf> {
     let (product, what) = (wide(product), wide("InstallLocation"));
     read(|buf, len| unsafe { MsiGetProductInfoW(product.as_ptr(), what.as_ptr(), buf, len) }).map(PathBuf::from)
+}
+
+struct Steady(Instant);
+impl ask::Clock for Steady {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// The installer's object once it goes on: it stands until this process ends, which is when the install is over, so a
+/// shell that said "go on" sees when it can start again (`test-installers.ps1` shows it).
+static ASKING: Mutex<Option<ask::windows::Ask>> = Mutex::new(None);
+
+/// The look, then the question. `Err`: the words for whoever reads the log or sits at the screen.
+fn free(install: MSIHANDLE) -> Result<(), String> {
+    if ask::windows::sells() {
+        return Err("this till sells now, or a document printed on it a moment ago".into());
+    }
+    let version = property(install, "ProductVersion").unwrap_or_default();
+    // ⚠ With no right to make it, nobody can say whether a shell runs: no going on.
+    let asking = ask::windows::Ask::raise(&version).map_err(|e| format!("LGR Desktop could not be asked ({e}). Run the installer as an administrator"))?;
+    match ask::wait(asking.word(), &Steady(Instant::now())) {
+        ask::Installer::GoesOn { shell } => {
+            say(install, if shell { "the shell says go on" } else { "no shell answers, going on" });
+            *ASKING.lock().unwrap_or_else(|e| e.into_inner()) = Some(asking);
+            Ok(())
+        }
+        ask::Installer::TriesLater(why) => Err(why.into()),
+    }
+}
+
+/// `DllEntry="AskShell"`: before InstallValidate, where Windows Installer closes programs that hold its files.
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn AskShell(install: MSIHANDLE) -> u32 {
+    match std::panic::catch_unwind(|| free(install)).unwrap_or_else(|_| Err("LGR Desktop could not be asked".into())) {
+        Ok(()) => ERROR_SUCCESS,
+        Err(why) => {
+            tell(install, INSTALLMESSAGE_ERROR | MB_ICONERROR, &format!("LGR Desktop was not updated, and nothing was changed: {why}. Try again later."));
+            ERROR_INSTALL_FAILURE
+        }
+    }
 }
 
 /// No path holds a `|`.

@@ -56,7 +56,7 @@ try {
 $installer = New-Object -ComObject WindowsInstaller.Installer
 foreach ($name in 'Y', 'Yplain') {
   $db = $installer.OpenDatabase((Join-Path $Out "$name.msi"), 0)
-  $view = $db.OpenView('SELECT `Sequence`, `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` > 1300 AND `Sequence` < 1700 ORDER BY `Sequence`')
+  $view = $db.OpenView('SELECT `Sequence`, `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` > 1000 AND `Sequence` < 1700 ORDER BY `Sequence`')
   $view.Execute()
   "--- $name"
   while ($row = $view.Fetch()) { '{0,5} {1,-24} {2}' -f $row.StringData(1), $row.StringData(2), $row.StringData(3) }
@@ -97,10 +97,29 @@ function Invoke-AsSystem([string]$label, [string]$arguments) {
   Unregister-ScheduledTask -TaskName $task -Confirm:$false
   "=== $label`: msiexec $arguments -> $code" | Out-Host
   $lines = @(Get-Content $log)
-  $lines | Where-Object { $_ -match 'LGR Desktop: |2613|LogonUser = |^Action start .*: (Keep\w+|Forget\w+|InstallExecute|RemoveExistingProducts|InstallFiles|InstallFinalize)\.|Executing op: CustomActionSchedule\(Action=(Keep|Forget|Test)\w+|MainEngineThread is returning|Restart Manager|RESTART MANAGER' } |
+  $lines | Where-Object { $_ -match 'LGR Desktop: |2613|LogonUser = |was not updated|^Action start .*: (AskShell|Keep\w+|Forget\w+|InstallValidate|InstallExecute|RemoveExistingProducts|InstallFiles|InstallFinalize)\.|Executing op: CustomActionSchedule\(Action=(Keep|Forget|Test)\w+|MainEngineThread is returning|Restart Manager|RESTART MANAGER' } |
     ForEach-Object { '  | ' + $_.Substring(0, [Math]::Min(210, $_.Length)) } | Out-Host
   [pscustomobject]@{ Code = $code; Lines = $lines }
 }
+# The till's user: standard rights, signed in beside the installer's session.
+$password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid())" -AsPlainText -Force
+New-LocalUser -Name 'b59till' -Password $password | Out-Null
+Add-LocalGroupMember -SID 'S-1-5-32-545' -Member 'b59till'
+$till = New-Object pscredential "$env:COMPUTERNAME\b59till", $password
+$public = New-Item -ItemType Directory -Force (Join-Path $env:PUBLIC 'b59')
+icacls $public.FullName /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+
+# The installed program as the till's user runs it. Its log is what it saw.
+function Start-Till([string]$path, [string]$what) {
+  $log = Join-Path $public.FullName "$what-$([guid]::NewGuid().ToString('N')).log"
+  $p = Start-Process $path -ArgumentList $what, $log -Credential $till -WorkingDirectory $public.FullName -PassThru
+  $until = (Get-Date).AddSeconds(20)
+  while (-not (Test-Path $log) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+  if (-not (Test-Path $log)) { throw "the till's program did not start ($what)" }
+  Add-Member -InputObject $p -NotePropertyName Log -NotePropertyValue $log -PassThru
+}
+function Show-Till($p) { Get-Content $p.Log | ForEach-Object { "  till | $_" } | Out-Host }
+
 # The line at which an action's work was done, not planned.
 function At($run, [string]$pattern) {
   for ($i = 0; $i -lt $run.Lines.Count; $i++) { if ($run.Lines[$i] -match $pattern) { return $i } }
@@ -134,13 +153,33 @@ Check "X was kept (log line $kept) before its removal began (line $removed)" ($k
 $run = Invoke-AsSystem 'z-fails' "/i `"$Out\Z.msi`" LGR_TEST_FAIL=1"
 Check 'a Z that fails leaves Y, and X in previous\' ($run.Code -eq 1603 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe')
 
-# Over a Y that runs, and an X that runs from previous\: a till that somebody uses, and one that went back.
-$running = @((Start-Process $exe -ArgumentList '600' -PassThru), (Start-Process $previous -ArgumentList '600' -PassThru))
+Check 'with no shell it goes on by itself' ((At $run 'no shell answers, going on') -ge 0)
+
+$shell = Start-Till $exe 'sells'
+$run = Invoke-AsSystem 'z-while-it-sells' "/i `"$Out\Z.msi`""
+Show-Till $shell
+Check 'no install while the till sells' ($run.Code -eq 1603 -and (At $run 'was not updated, .*this till sells now') -ge 0 -and (At $run 'Action start .*: InstallValidate') -lt 0)
+Check 'and nothing was changed, nor the shell ended' ((Same $exe 'Y') -and (Same $previous 'X') -and (Registered) -eq '0.0.2' -and -not $shell.HasExited)
+$shell | Stop-Process -Force
+
+$shell = Start-Till $exe 'no'
+$run = Invoke-AsSystem 'z-not-free' "/i `"$Out\Z.msi`""
+Start-Sleep 2
+Show-Till $shell
+Check 'no install when the shell says so, 7 seconds after it acknowledged' ($run.Code -eq 1603 -and (At $run 'was not updated, .*the till is not free') -ge 0 -and (Same $exe 'Y') -and (Registered) -eq '0.0.2')
+
+# Over a Y that runs and says yes, and an X that runs from previous\, as on a till that went back.
+$shell = Start-Till $exe 'yes'
+$back = Start-Process $previous -ArgumentList '600' -PassThru
 $run = Invoke-AsSystem 'z-over-running-y' "/i `"$Out\Z.msi`""
-foreach ($p in $running) { "  $($p.Path) in session $($p.SessionId) after the install: $(if ($p.HasExited) { "ended, $($p.ExitCode)" } else { 'still runs' })" }
-Check 'Z is installed over programs that run' ($run.Code -in 0, 3010 -and (Same $exe 'Z') -and (Registered) -eq '0.0.3')
+Start-Sleep 2
+Show-Till $shell
+"  $($back.Path) in session $($back.SessionId) after the install: $(if ($back.HasExited) { "ended, $($back.ExitCode)" } else { 'still runs' })"
+Check 'Z is installed on the word of the shell' ($run.Code -in 0, 3010 -and (At $run 'the shell says go on') -ge 0 -and (Same $exe 'Z') -and (Registered) -eq '0.0.3')
 Check "Y is in previous\ (which holds $(Kept))" (Same $previous 'Y')
-$running | Where-Object { -not $_.HasExited } | Stop-Process -Force
+$seen = Get-Content -Raw $shell.Log
+Check 'the shell, which the install did not end, saw it over with Z on the disk' ($seen -match 'installer of 0\.0\.3: GoOn' -and $seen -match 'is over, this still runs, and "[^"]*stand-in Z"')
+$back | Where-Object { -not $_.HasExited } | Stop-Process -Force
 Start-Sleep 1
 
 $run = Invoke-AsSystem 'uninstall' "/x `"$Out\Z.msi`""
