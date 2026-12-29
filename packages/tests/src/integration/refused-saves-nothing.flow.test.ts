@@ -212,6 +212,20 @@ describe('two registrations at once', () => {
   }, 120_000)
 })
 
+describe('a registration the server cannot make', () => {
+  it('says the reference and none of the machinery\'s words, and leaves nobody behind', async () => {
+    const create = Org.create, email = `r${n()}@refused.test`
+    ;(Org as any).create = () => Promise.reject(Object.assign(new Error('connection 5 to 10.0.0.7:27017 closed'), { name: 'MongoNetworkError' }))
+    try {
+      const r = await send('POST', '/auth/register', { email, username: `reg${n()}`, password: PASSWORD, firstName: 'R', lastName: 'R', orgName: 'Down', orgSlug: 'down-1' }, false)
+      expect([r.status, r.json]).toEqual([500, { message: `Internal server error (ref ${r.json.ref})`, ref: r.json.ref }])
+    } finally {
+      Org.create = create
+    }
+    expect(await Identity.countDocuments({ email })).toBe(0)
+  })
+})
+
 describe('a customer order with a new tag', () => {
   it('is saved, with its tag, and says so', async () => {
     const contact = await createTestContact(org._id), warehouse = await createTestWarehouse(org._id), article = await createTestProduct(org._id)
