@@ -42,8 +42,6 @@ describe('each kind of document, removed and entered again from its paper', () =
         expect([removed.plans[0].warnings.map((w: string) => warningKey(w)?.key), key(said), now[0], now[3]]).toEqual([['numberStaysTaken'], [false, undefined, 'numberTaken'], FULL, 0])
         return
       }
-      // A void takes a bill's goods out at the average, from wherever it is done: not this removal's own.
-      if (rollback && kind === 'bill') { expect((now[0] as number[])[1]).toBe(2.1736); (once[0] as number[])[1] = 2.1736 }
       expect([said.ok, now]).toEqual([rollback, once])
       // Kept, the refusal names the booking that stands; undone, the paper has one of its own.
       expect(String(first.said.issuedNumber).includes(said.number)).toBe(!rollback)

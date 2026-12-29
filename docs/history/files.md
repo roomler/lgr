@@ -35,7 +35,7 @@ earlier booking back, or replaced it, **MUST** be named to the person before any
 |---|---|---|
 | goods receipt, correction, stock note, issue note, day's deliveries | stock, average, balance equal; a movement number of its own | refused, all equal |
 | till day | equal; a new number | refused, all equal |
-| bill | stock and balance equal; the average is not: a void takes goods out at the average, wherever it is done | refused, all equal |
+| bill | booked, all equal: a void takes its goods out at their own cost (#1822) | refused, all equal |
 | sales invoice | not booked: the voided one keeps its number. Said before the removal, and at the import; it was the database's own error | refused, all equal |
 
 - **How far the look for the same goods goes.** From a week before the paper's day or its first booking, whichever is earlier, and no more than 90 days before the
