@@ -207,7 +207,7 @@ describe('a booked bill with a discount is changed', () => {
     expect(await costs(id)).toEqual([[10, 6, 5.4], [10, 4, 3.6]])
   })
 
-  it("voided, and a supplier's credit note for it: what leaves leaves at the average", async () => {
+  it("a supplier's credit note for it leaves at the average; voided, it leaves at what it came in at (#1822)", async () => {
     const { w, id } = await received(10)
     const contactId = String((await raw(id)).contactId)
     const note = await w.call('POST', '/invoices', {
@@ -219,7 +219,8 @@ describe('a booked bill with a discount is changed', () => {
     const back: any = await StockMovement.findOne({ invoiceId: noteId }).lean().exec()
     expect((await createMovementValuationEntry(w.orgId, { ...back, id: String(back._id) }, back.lines, new Date()))!.totalDebit).toBe(9.4)
     expect((await w.call('POST', `/invoices/${id}/void`, { reason: 'грешка' })).status).toBe(200)
-    expect(await level(w)).toEqual([8, 4.7])
+    // 18 at 4.70 less 10 at 5.40.
+    expect(await level(w)).toEqual([8, 3.825])
   })
 })
 
