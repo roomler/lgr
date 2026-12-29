@@ -2221,6 +2221,7 @@
         "paidCash": "Paid in cash",
         "pairs": "Pairs",
         "parametersAsOf": "Parameters as of",
+        "calculatedFor": "Calculated for",
         "params": "Properties",
         "parentId": "Parent",
         "partnerAnalyticId": "Partner",
