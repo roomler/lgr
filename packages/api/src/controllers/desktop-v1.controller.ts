@@ -32,6 +32,7 @@ import { HomeElsewhereError } from 'db/home/home'
 import { outsideRequest } from 'db/home/request-context'
 import { tillSellsHere } from '../lib/till-receipts.js'
 import { yesParts } from '../lib/till-turn.js'
+import { confirmAlone, takeAloneWord } from 'services/biz/desktop/till-yes-alone.service'
 import { requestDesktopUpdate } from '../websocket/desktop.js'
 import type { WordMade } from 'services/biz/desktop/till-turn-shut'
 import { onGiveBack } from '../websocket/till-give-back.js'
@@ -227,7 +228,8 @@ installPrinterProof()
 /** A holder's word, taken; an org whose home is elsewhere takes none, and the shell says it again. */
 async function takeWord(desktop: any, word: any, made?: WordMade): Promise<WordTaken> {
   try {
-    const taken = await takeTurnWord(String(desktop.orgId), desktop, word, undefined, made)
+    // FR-20 B59: a word of a yes with no turn, by its question's name, before it is looked for among the turns.
+    const taken = (await takeAloneWord(String(desktop.orgId), desktop, word)) ?? (await takeTurnWord(String(desktop.orgId), desktop, word, undefined, made))
     await tellTills(String(desktop.orgId), taken.notify)
     const { notify: _told, ...answer } = taken
     return answer
@@ -698,7 +700,10 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       }
       const ctx = turnCtx(desktop)
       try {
-        const answer = body.step === 'confirm'
+        const answer = body.step === 'confirm' && body.question
+          // FR-20 B59: a till that somebody else installs takes no turn: its question names itself.
+          ? await confirmAlone(orgId, desktop, { question: body.question, version: body.version }, { ...ctx, parts: yesParts, arrived })
+          : body.step === 'confirm'
           ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version, seq: body.seq }, { ...ctx, parts: yesParts, arrived })
           : body.back
             // FR-20.128: never answered as an install's ask is (`runs_version`, `not_offered`, `no_turn`): a shell reads those as a hub from before this.
@@ -716,6 +721,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         step: t.Union([t.Literal('ask'), t.Literal('confirm')]),
         version: t.String({ minLength: 1, maxLength: 40 }),
         turn: t.Optional(t.String({ maxLength: 64 })),
+        // FR-20 B59: the second question of a till with no turn, by its own name (a UUID the shell draws).
+        question: t.Optional(t.String({ minLength: 16, maxLength: 64 })),
         wayBack: t.Optional(t.Boolean()),
         atStart: t.Optional(t.Boolean()),
         startInstall: t.Optional(t.Boolean()),
