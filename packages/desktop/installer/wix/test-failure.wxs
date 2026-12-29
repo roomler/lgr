@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Only in the CI job's test installers (test-installers.ps1): an install that fails after its files are in place. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <CustomAction Id="TestFailure" Directory="TARGETDIR" ExeCommand="cmd.exe /c exit 1" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="TestFailure" After="InstallFiles">LGR_TEST_FAIL = "1" AND NOT REMOVE</Custom>
+    </InstallExecuteSequence>
+    <Feature Id="TestFailure" Level="1" Display="hidden" AllowAdvertise="no" />
+  </Fragment>
+</Wix>

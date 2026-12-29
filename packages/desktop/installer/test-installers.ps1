@@ -1,0 +1,150 @@
+# FR-20 B59 (#1290): does Windows Installer let Y's installer keep X in previous\ before it removes X?
+#
+# It builds per-machine test installers with the bundler and the template a release uses, around a stand-in program in
+# the shell's place, and installs them AS SYSTEM, as a management tool does. WARNING: -BuildOnly on any machine but a CI
+# runner: the rest installs and removes "LGR Desktop" for real, over whatever is there.
+#
+#   pwsh -File test-installers.ps1 -Out <folder> [-BuildOnly]
+#
+# It needs `cargo tauri` and the crate built (cargo build --release, static CRT).
+param([Parameter(Mandatory)][string]$Out, [switch]$BuildOnly)
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+
+if (-not $BuildOnly -and $env:GITHUB_ACTIONS -ne 'true') { throw 'It installs LGR Desktop for real: only on a CI runner. Use -BuildOnly here.' }
+
+# --- the installers -------------------------------------------------------------------------------------------------
+$env:CARGO_TARGET_DIR = Join-Path $Out 'target'
+$release = New-Item -ItemType Directory -Force (Join-Path $env:CARGO_TARGET_DIR 'release')
+
+# The same actions with no InstallExecute after them: what Windows Installer says to the plain order.
+$plain = Join-Path $here 'wix/keep-previous.plain.wxs'
+
+function New-Installer([string]$name, [string]$version, [string]$fragment) {
+  # The program's own bytes tell the versions apart.
+  $program = Join-Path $release 'lgr-desktop.exe'
+  Copy-Item "$here/target/release/stand-in.exe" $program -Force
+  Add-Content -LiteralPath $program -Value "stand-in $name" -NoNewline
+  # No fragment: X as it is released today, with nothing of its own in its installer.
+  $wix = if ($fragment) {
+    @{ fragmentPaths = @("../installer/wix/$fragment", '../installer/wix/test-failure.wxs'); featureRefs = @('KeepPreviousVersion', 'TestFailure') }
+  } else { @{} }
+  $config = @{ version = $version; bundle = @{ windows = @{ wix = $wix } } } | ConvertTo-Json -Depth 8 -Compress
+  $file = Join-Path $Out "$name.json"
+  Set-Content -LiteralPath $file -Value $config
+  Push-Location "$here/.."
+  try { & cargo tauri bundle --bundles msi --config $file 2>&1 | ForEach-Object { "  $_" } | Out-Host } finally { Pop-Location }
+  if ($LASTEXITCODE -ne 0) { throw "the bundler failed for $name ($LASTEXITCODE)" }
+  $built = Get-ChildItem (Join-Path $release 'bundle/msi') -Filter "*_$($version)_*.msi" | Select-Object -First 1
+  Move-Item $built.FullName (Join-Path $Out "$name.msi") -Force
+  Copy-Item $program (Join-Path $Out "$name.exe") -Force
+  "built $name ($version)" | Out-Host
+}
+
+try {
+  (Get-Content -Raw "$here/wix/keep-previous.wxs") -replace '<InstallExecute [^\n]*\n', "`n" -replace 'Before="InstallExecute"', 'Before="RemoveExistingProducts"' | Set-Content $plain
+  if ((Get-Content -Raw $plain) -match '<InstallExecute ') { throw 'the plain order still has its InstallExecute' }
+  New-Installer 'X' '0.0.1' ''
+  New-Installer 'Y' '0.0.2' 'keep-previous.wxs'
+  New-Installer 'Yplain' '0.0.2' 'keep-previous.plain.wxs'
+  New-Installer 'Z' '0.0.3' 'keep-previous.wxs'
+} finally { Remove-Item $plain -ErrorAction SilentlyContinue }
+
+# The order the linker made of it.
+$installer = New-Object -ComObject WindowsInstaller.Installer
+foreach ($name in 'Y', 'Yplain') {
+  $db = $installer.OpenDatabase((Join-Path $Out "$name.msi"), 0)
+  $view = $db.OpenView('SELECT `Sequence`, `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` > 1300 AND `Sequence` < 1700 ORDER BY `Sequence`')
+  $view.Execute()
+  "--- $name"
+  while ($row = $view.Fetch()) { '{0,5} {1,-24} {2}' -f $row.StringData(1), $row.StringData(2), $row.StringData(3) }
+  $view.Close()
+}
+if ($BuildOnly) { return }
+
+# --- the installs, as SYSTEM ----------------------------------------------------------------------------------------
+$folder = Join-Path $env:ProgramFiles 'LGR Desktop'
+$script:failed = 0
+
+function Check([string]$what, [bool]$holds) {
+  if ($holds) { "  ok    $what" } else { "  FAIL  $what"; $script:failed++ }
+}
+function Same([string]$path, [string]$name) {
+  (Test-Path $path) -and (Get-FileHash $path).Hash -eq (Get-FileHash (Join-Path $Out "$name.exe")).Hash
+}
+function Registered {
+  $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'LGR Desktop' } | ForEach-Object DisplayVersion) -join ','
+}
+function Kept { @(Get-ChildItem (Join-Path $folder 'previous') -Name -ErrorAction SilentlyContinue) -join ',' }
+
+# A management tool's install: msiexec run by SYSTEM, in session 0, with no screen.
+function Invoke-AsSystem([string]$label, [string]$arguments) {
+  $log = Join-Path $Out "$label.log"
+  $task = "lgr-b59-$label"
+  $action = New-ScheduledTaskAction -Execute 'msiexec.exe' -Argument "$arguments /qn /norestart /l*v `"$log`""
+  Register-ScheduledTask -TaskName $task -Action $action -User 'NT AUTHORITY\SYSTEM' -RunLevel Highest -Force | Out-Null
+  Start-ScheduledTask -TaskName $task
+  $until = (Get-Date).AddMinutes(3)
+  do {
+    Start-Sleep -Milliseconds 500
+    $info = Get-ScheduledTaskInfo -TaskName $task
+    # 0x41303: it has not run yet. 0x41301: it runs.
+  } while ($info.LastTaskResult -in 267011, 267009 -and (Get-Date) -lt $until)
+  $code = $info.LastTaskResult
+  Unregister-ScheduledTask -TaskName $task -Confirm:$false
+  "=== $label`: msiexec $arguments -> $code" | Out-Host
+  $lines = @(Get-Content $log)
+  $lines | Where-Object { $_ -match 'LGR Desktop: |2613|LogonUser = |^Action start .*: (Keep\w+|Forget\w+|InstallExecute|RemoveExistingProducts|InstallFiles|InstallFinalize)\.|Executing op: CustomActionSchedule\(Action=(Keep|Forget|Test)\w+|MainEngineThread is returning|Restart Manager|RESTART MANAGER' } |
+    ForEach-Object { '  | ' + $_.Substring(0, [Math]::Min(210, $_.Length)) } | Out-Host
+  [pscustomobject]@{ Code = $code; Lines = $lines }
+}
+# The line at which an action's work was done, not planned.
+function At($run, [string]$pattern) {
+  for ($i = 0; $i -lt $run.Lines.Count; $i++) { if ($run.Lines[$i] -match $pattern) { return $i } }
+  -1
+}
+
+"this script runs in session $((Get-Process -Id $PID).SessionId) as $(whoami)"
+$exe = Join-Path $folder 'lgr-desktop.exe'
+$previous = Join-Path $folder 'previous\lgr-desktop.exe'
+if (Test-Path $folder) { throw "$folder is there already" }
+
+$run = Invoke-AsSystem 'install-x' "/i `"$Out\X.msi`""
+Check 'X is installed' ($run.Code -eq 0 -and (Same $exe 'X') -and (Registered) -eq '0.0.1')
+Check 'it was SYSTEM who installed it' ((At $run 'LogonUser = SYSTEM') -ge 0)
+
+$run = Invoke-AsSystem 'plain-order' "/i `"$Out\Yplain.msi`""
+Check 'the plain order is refused with 2613' ($run.Code -eq 1603 -and (At $run '\b2613\b') -ge 0)
+Check 'and X is untouched, with nothing kept' ((Same $exe 'X') -and (Registered) -eq '0.0.1' -and -not (Test-Path (Join-Path $folder 'previous')))
+
+$run = Invoke-AsSystem 'y-fails' "/i `"$Out\Y.msi`" LGR_TEST_FAIL=1"
+Check 'a Y that fails after its files leaves X' ($run.Code -eq 1603 -and (Same $exe 'X') -and (Registered) -eq '0.0.1')
+Check 'it had kept X by then, and the rollback took that back' ((At $run 'KeepPrevious: kept') -ge 0 -and (At $run 'KeepUndo: as it was') -ge 0 -and -not (Test-Path (Join-Path $folder 'previous')))
+
+$run = Invoke-AsSystem 'y-over-x' "/i `"$Out\Y.msi`""
+Check 'Y is installed, alone' ($run.Code -eq 0 -and (Same $exe 'Y') -and (Registered) -eq '0.0.2')
+Check 'X is in previous\, and nothing else' ((Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe')
+$kept = At $run 'KeepPrevious: kept'
+$removed = At $run 'Action start .*: RemoveExistingProducts\.'
+Check "X was kept (log line $kept) before its removal began (line $removed)" ($kept -ge 0 -and $removed -gt $kept)
+
+$run = Invoke-AsSystem 'z-fails' "/i `"$Out\Z.msi`" LGR_TEST_FAIL=1"
+Check 'a Z that fails leaves Y, and X in previous\' ($run.Code -eq 1603 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe')
+
+# Over a Y that runs, and an X that runs from previous\: a till that somebody uses, and one that went back.
+$running = @((Start-Process $exe -ArgumentList '600' -PassThru), (Start-Process $previous -ArgumentList '600' -PassThru))
+$run = Invoke-AsSystem 'z-over-running-y' "/i `"$Out\Z.msi`""
+foreach ($p in $running) { "  $($p.Path) in session $($p.SessionId) after the install: $(if ($p.HasExited) { "ended, $($p.ExitCode)" } else { 'still runs' })" }
+Check 'Z is installed over programs that run' ($run.Code -in 0, 3010 -and (Same $exe 'Z') -and (Registered) -eq '0.0.3')
+Check "Y is in previous\ (which holds $(Kept))" (Same $previous 'Y')
+$running | Where-Object { -not $_.HasExited } | Stop-Process -Force
+Start-Sleep 1
+
+$run = Invoke-AsSystem 'uninstall' "/x `"$Out\Z.msi`""
+Check 'an uninstall leaves nothing' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '')
+
+if ($script:failed) { throw "$script:failed check(s) failed" }
+'all hold'

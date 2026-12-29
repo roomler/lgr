@@ -1,0 +1,24 @@
+[package]
+name = "lgr-desktop-installer"
+version = "0.1.0"
+edition = "2021"
+description = "LGR Desktop: what its per-machine MSI does of its own (FR-20 B59, #1290)"
+publish = false
+
+# The DLL the MSI carries in its Binary table (`wix/keep-previous.wxs`), as the server's MSI carries
+# `lgr_server_msi.dll`. A crate of its own, so that it builds in seconds and never links the shell.
+[lib]
+name = "lgr_desktop_msi"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+# The program the CI job's test installers carry in the shell's place (`test-installers.ps1`). Never shipped.
+[[bin]]
+name = "stand-in"
+path = "src/stand_in.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_ApplicationInstallationAndServicing"] }
+
+[profile.release]
+strip = true
