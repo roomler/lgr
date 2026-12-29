@@ -59,6 +59,8 @@ export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBac
         claimKey: stamp,
         filenameSuffix: stamp,
         mail: false,
+        // #1790: without it the server would never be updated once its disk is full. It is rows alone: a night at most.
+        olderGiveWay: true,
         // FR-20.126 (B47 mend): what the restore reads it by, never its file name (`restore-newer.ts`).
         reason: 'pre-update',
       })

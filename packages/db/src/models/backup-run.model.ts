@@ -50,6 +50,22 @@ export interface IBackupDestination {
   prunedCount?: number
 }
 
+/** #1790: the room for the backups on a shop's own server, as it was when a run ended (`backup-room.ts#roomOfNights`). In bytes, and in nights. */
+export interface IBackupRoom {
+  freeBytes: number
+  totalBytes: number
+  /** What no backup takes: the database's. */
+  floorBytes: number
+  /** What the last night of all the server's organisations took. */
+  nightBytes: number
+  /** How many whole nights there are of this organisation, how many are set, and for about how many the disk has room. */
+  nights: number
+  keep: number
+  fits: number
+  /** A run that failed for want of room: what it needed. */
+  needBytes?: number
+}
+
 export interface IBackupRun extends Document {
   orgId: Types.ObjectId
   /** `full` is the whole org. `delta` is reserved — see backup-bundle.service.ts. */
@@ -112,6 +128,9 @@ export interface IBackupRun extends Document {
   date: string
   status: 'running' | 'completed' | 'failed'
   reason?: string
+  /** #1790: `no_room`: the disk had no room for it. The page and the mail say it in the reader's language, with the numbers of `room`. */
+  reasonCode?: 'no_room'
+  room?: IBackupRoom
   /** Where the artifact landed, relative to UPLOAD_DIR. Absent until it exists. */
   path?: string
   filename?: string
@@ -176,6 +195,12 @@ const backupRunSchema = new Schema<IBackupRun>(
     date: { type: String, required: true },
     status: { type: String, required: true, default: 'running', enum: ['running', 'completed', 'failed'] },
     reason: String,
+    reasonCode: { type: String, enum: ['no_room'] },
+    room: {
+      type: new Schema<IBackupRoom>({
+        freeBytes: Number, totalBytes: Number, floorBytes: Number, nightBytes: Number, nights: Number, keep: Number, fits: Number, needBytes: Number,
+      }, { _id: false }),
+    },
     path: String,
     filename: String,
     bytes: Number,

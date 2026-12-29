@@ -31,6 +31,12 @@
       {{ errorText }}
     </v-alert>
 
+    <!-- #1790: the room for the backups on the shop's own disk, said while there still is some. -->
+    <v-alert v-if="room" :type="room.none ? 'error' : 'warning'" variant="tonal" class="mb-4" density="comfortable" data-testid="backup-room">
+      <div class="font-weight-medium">{{ room.title }}</div>
+      <div class="text-caption mt-1">{{ room.hint }}</div>
+    </v-alert>
+
     <!-- ── Create (FR-13.29) ─────────────────────────────────────────────── -->
     <v-card class="mb-4">
       <v-card-title class="text-subtitle-1">{{ $t('backup.createTitle') }}</v-card-title>
@@ -79,11 +85,12 @@
             <v-chip :color="item.status === 'completed' ? 'success' : item.status === 'failed' ? 'error' : 'warning'" size="x-small" label>
               {{ named('backup.status', item.status) }}
             </v-chip>
+            <div v-if="failureText(item, t)" class="text-caption" style="overflow-wrap: anywhere" data-testid="backup-failed-why">{{ failureText(item, t) }}</div>
           </template>
           <template #item.variant="{ item }">
             <v-chip size="x-small" variant="outlined">{{ named('backup.variantName', item.variant || 'data') }}</v-chip>
           </template>
-          <template #item.bytes="{ item }">{{ humanBytes(item.bytes) }}</template>
+          <template #item.bytes="{ item }">{{ item.bytes ? sizeText(item.bytes + (item.filesBytes || 0)) : '—' }}</template>
           <template #item.destinations="{ item }">
             <!--
               ⚠ An empty list is a POSITIVE statement — this bundle went nowhere and sits on
@@ -400,6 +407,7 @@ import { useBackupStore } from '../../store/backup.store'
 import { adviceInHistory } from '../../store/restore-follow'
 import { useAppStore } from '../../store/app.store'
 import { backupTaskMessage } from './backup-task-message'
+import { failureText, roomLine, roomNumbers, sizeText } from './backup-room-line'
 
 const store = useBackupStore()
 const appStore = useAppStore()
@@ -411,11 +419,14 @@ const accessKnown = ref(false)
 /** A server word (a status, a variant) in the reader's language, or the word itself where there is none. */
 const named = (group: string, word: string) => (te(`${group}.${word}`) ? t(`${group}.${word}`) : word)
 
+/** #1790: what there is to say of the room for the backups on the shop's own disk. */
+const room = computed(() => (store.room ? roomLine(store.room, t) : null))
+
 /** A refusal the server gave a `code` reads in the reader's language; any other is the server's own sentence. */
 const errorText = computed(() => {
   const key = `backup.errors.${store.errorCode}`
   if (!store.errorCode || !te(key)) return store.error
-  return t(key, { n: store.errorCode === 'backup_upload_too_large' ? humanBytes(store.uploadMaxBytes) : store.createPerDay ?? '', file: store.stopped?.safetyFilename ?? '' })
+  return t(key, { n: store.errorCode === 'backup_upload_too_large' ? sizeText(store.uploadMaxBytes) : store.createPerDay ?? '', ...roomNumbers(store.errorRoom), file: store.stopped?.safetyFilename ?? '' })
 })
 
 const variant = ref<'data' | 'full'>('data')
@@ -469,15 +480,6 @@ const reached = (run: any) =>
 const statusColor = (s: string) =>
   s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' || s === 'stopped' ? 'error' : 'info'
 
-function humanBytes(n?: number): string {
-  if (!n) return '—'
-  const u = ['B', 'KB', 'MB', 'GB']
-  let i = 0
-  let v = n
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++ }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`
-}
-
 function formatDateTime(v: string): string {
   if (!v) return ''
   const d = new Date(v)
@@ -507,8 +509,12 @@ async function create() {
       taskMessage.value = backupTaskMessage(task, t, te)
       if (task.status === 'completed' || task.status === 'failed') {
         creating.value = false
-        if (task.status === 'failed') store.error = task.error || t('backup.createFailed')
         await store.listArchives()
+        if (task.status === 'failed') {
+          // The run says why in the reader's language where it can (#1790).
+          const run = store.runs[0]
+          store.error = (run?.reasonCode && failureText(run, t)) || task.error || t('backup.createFailed')
+        }
         return
       }
     } catch {

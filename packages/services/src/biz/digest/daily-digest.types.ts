@@ -5,6 +5,8 @@
  * (`daily-digest.service.ts`) is the only server-only half. Same split as
  * `report-registry.types.ts` vs `report-registry.ts`, for the same reason.
  */
+import type { IBackupRoom } from 'db/models'
+import type { RoomTold } from '../backup/backup-status.service.js'
 
 /** Every section carries its own failure, so one broken query cannot kill the digest. */
 export interface SectionError {
@@ -298,6 +300,8 @@ export interface DigestOrgBackupRun {
   reason?: string
   /** #1744: it failed because its server ended while it was made. The mail says that in its own language, not by `reason`. */
   serverEnded?: boolean
+  /** #1790: it failed because the disk had no room for it, with the numbers where the server is the shop's own. */
+  noRoom?: Partial<IBackupRoom>
   /** How many times today's run has been attempted, and the ceiling it stops at. */
   attempts?: number
   maxAttempts?: number
@@ -364,7 +368,7 @@ export interface DigestBackupDestination {
  *   none once the org has been written there that long;
  * - `queued_old`: something has waited for the internet for over an hour.
  */
-export type DigestServerAlarm = 'unheard' | 'mirror_lag' | 'backup_stale' | 'backup_none' | 'queued_old'
+export type DigestServerAlarm = 'unheard' | 'mirror_lag' | 'backup_stale' | 'backup_none' | 'backup_room' | 'queued_old'
 
 /**
  * FR-20.100 (plan step P3-8b): an org written on a server in the shop, as the morning should hear of
@@ -378,6 +382,8 @@ export interface DigestServer {
   mirror?: { behind: number; lastPageHours?: number }
   /** Since the org's newest completed backup on the server; absent when there is none. */
   backupHours?: number
+  /** #1790: the disk has room for fewer nights than are set, or had none for the last backup. */
+  backupRoom?: RoomTold
   /** What waits for the internet (mail, documents to deliver), and the oldest's age. */
   queued: number
   oldestQueuedHours?: number

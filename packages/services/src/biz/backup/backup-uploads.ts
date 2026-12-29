@@ -1,9 +1,11 @@
-import { readdir, rm, stat, statfs } from 'node:fs/promises'
+import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-import { config } from 'config'
 import { logger } from '../../logger/logger.js'
 import { RestoreRun } from 'db/models'
 import { bundleDir } from './backup-bundle.service.js'
+import { STOPPED_AFTER_MS } from './restore-alive.js'
+import { roomSaid, uploadsDisk } from './upload-disk.js'
+import { RESTORE_PART } from './whole-file.js'
 
 /**
  * #1729: the uploaded bundles on the disk. An organisation keeps the newest few for a few days: the person has the file, and can
@@ -38,6 +40,19 @@ export async function filesBundlesOf(orgId: string, bundlePath: string): Promise
   const own = (name: string) => name.replace(/^\d+-/, '')
   const names = (await readdir(uploadStagingDir(orgId)).catch(() => /* nothing was ever put there */ [] as string[])).filter(name => own(name) === own(basename(beside)))
   return names.sort((a, b) => parseInt(b) - parseInt(a)).map(name => ({ path: join(uploadStagingDir(orgId), name), uploaded: true }))
+}
+
+/**
+ * #1790: takes away what a restore of this organisation that was killed left half written. Asked by the next one, before it looks at the
+ * room, and only by a restore: no two of an organisation work at a time (`assertOnlyRestore`), and one that works writes to its half
+ * file all the while.
+ */
+export async function pruneRestoreHalves(orgId: string, now = Date.now()): Promise<void> {
+  const names = await readdir(bundleDir(orgId)).catch(() => /* it has no backups */ [] as string[])
+  for (const path of names.filter(name => name.startsWith(RESTORE_PART) && name.endsWith('.part')).map(name => join(bundleDir(orgId), name))) {
+    const at = await stat(path).then(s => s.mtimeMs, () => NaN)
+    if (now - at > STOPPED_AFTER_MS) await rm(path, { force: true }).catch(() => { /* `pruneUploads` tries again */ })
+  }
 }
 
 /** Takes away the organisation's old uploads, all but the newest `keep`, and what a server that died left half written. */
@@ -110,9 +125,10 @@ export async function admitUpload(orgId: string, bytes: number): Promise<() => v
   arriving.set(orgId, bytes)
   try {
     await pruneUploads(orgId, UPLOADS_KEPT - 1)
-    const disk = await statfs(config.upload.dir).catch(() => /* a disk that does not say its room is not asked for it */ null)
-    if (disk && disk.bavail * disk.bsize - onTheirWay() < Math.min(LEAVE_FREE_BYTES, disk.blocks * disk.bsize * LEAVE_FREE_PART)) {
-      throw refusal('backup_upload_no_room', 'This server has not the free disk space for that bundle')
+    // Never less than the database's own (`leftForDatabase`): a person can send the file again, or free some room first.
+    const room = { needBytes: onTheirWay(), freeBytes: await uploadsDisk.free(), floorBytes: Math.min(LEAVE_FREE_BYTES, (await uploadsDisk.size()) * LEAVE_FREE_PART) }
+    if (room.freeBytes - room.needBytes < room.floorBytes) {
+      throw Object.assign(refusal('backup_upload_no_room', `That bundle needs ${roomSaid(room)} and the shop's own files`), { room })
     }
   } catch (e) {
     arriving.delete(orgId)

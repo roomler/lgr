@@ -10,6 +10,7 @@ import { config, nodeRole } from 'config'
 import { runBackupForOrg, toldRuns } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
 import { admitUpload, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
+import { roomTold } from 'services/biz/backup/backup-status.service'
 import { asTold } from 'services/biz/backup/restore-alive'
 import { shownRuns } from 'services/biz/backup/restore-report'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -300,7 +301,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
     const size = Math.min(Number(query.size) || 30, 100)
     const runs = toldRuns(await BackupRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec())
-    return { runs, total: runs.length }
+    return { runs, total: runs.length, room: await roomTold(orgId) }
   }, { isSignIn: true })
 
   /** Re-verify a stored bundle against its own manifest — proof, not assumption (FR-13.12). */
@@ -595,7 +596,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         ended = await admitUpload(orgId, Number(request.headers.get('content-length')) || config.backup.restoreMaxUploadBytes)
       } catch (e: any) {
         if (!e?.code?.startsWith?.('backup_upload_')) throw e
-        return status(e.code === 'backup_upload_running' ? 409 : 507, { code: e.code, message: e.message })
+        return status(e.code === 'backup_upload_running' ? 409 : 507, { code: e.code, message: e.message, room: e.room })
       }
       try {
         file = await receiveFormFile(request, arriving, config.backup.restoreMaxUploadBytes)
@@ -698,7 +699,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         // live data is where it started — but the rollback state has to travel with it, since
         // "it failed" and "it failed and your data is back" are different facts.
         return status(422, {
-          ...(['restore_running', 'restore_way_back_failed', 'restore_files_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code } : {}),
+          ...(['restore_running', 'restore_way_back_failed', 'restore_files_no_room', 'restore_safety_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code, room: e.room } : {}),
           message: 'The restore did not complete',
           detail: e?.message,
           restoreRunId: e?.restoreRunId,

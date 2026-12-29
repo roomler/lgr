@@ -226,12 +226,12 @@ describe('a backup that is cut', () => {
     for (const works of [0, 1]) {
       const full = diskFull(works)
       try {
-        expect(await runBackupForOrg(orgId, DAY, { variant: 'full', force: true })).toMatchObject({ status: 'failed', reason: expect.stringContaining('ENOSPC') })
+        expect(await runBackupForOrg(orgId, DAY, { variant: 'full', force: true })).toMatchObject({ status: 'failed', reason: 'this server has not enough free disk space for this backup' })
       } finally {
         full.mockRestore()
       }
       expect(held()).toEqual(good)
-      expect(await BackupRun.findOne({ orgId }).lean()).toMatchObject({ status: 'failed', completedAt: null })
+      expect(await BackupRun.findOne({ orgId }).lean()).toMatchObject({ status: 'failed', completedAt: null, reasonCode: 'no_room' })
     }
     // The rows are there, and the files are not.
     const full = diskFull(2)

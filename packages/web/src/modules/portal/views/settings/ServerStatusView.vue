@@ -149,6 +149,13 @@
                 <dt>{{ $t('serverStatus.home') }}</dt><dd>{{ s.org.home?.here ? $t('serverStatus.homeHere', { state: s.org.home.state }) : $t('serverStatus.homeElsewhere') }}</dd>
                 <dt>{{ $t('serverStatus.numbering') }}</dt><dd>{{ s.org.home?.numberingLocked ? $t('servers.numberingLocked') : $t('serverStatus.numberingOpen') }}</dd>
                 <dt>{{ $t('serverStatus.backup') }}</dt><dd>{{ s.org.lastBackupAt ? when(s.org.lastBackupAt) : $t('servers.alarm.backup_none') }}</dd>
+                <template v-if="backupRoom">
+                  <dt>{{ $t('serverStatus.backupRoom') }}</dt>
+                  <dd :class="backupRoom.none ? 'text-error' : 'text-warning'" data-test="server-backup-room">
+                    {{ backupRoom.title }}
+                    <div class="text-caption text-medium-emphasis">{{ backupRoom.hint }}</div>
+                  </dd>
+                </template>
                 <dt>{{ $t('serverStatus.licence') }}</dt><dd>{{ licenceText }}</dd>
                 <dt>{{ $t('serverStatus.desktops') }}</dt><dd>{{ $t('serverStatus.desktopsText', { online: s.org.desktops.online, active: s.org.desktops.active }) }}</dd>
               </dl>
@@ -363,6 +370,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import LeftOutList from './LeftOutList.vue'
+import { roomLine } from '../admin/backup-room-line'
 import { updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, keptCounts, type KeptCloudRun } from './kept-cloud'
@@ -421,6 +429,9 @@ const retention = computed(() => {
   if (r.reason === 'command_failed') parts.push(t('serverStatus.oplogRetentionCommandFailed'))
   return { text: parts.join(' · '), alarm: r.kept !== true || r.reason != null || error != null, error }
 })
+
+/** #1790: room on the disk for fewer nights than are set, or for none. */
+const backupRoom = computed(() => (s.value?.org?.backupRoom ? roomLine(s.value.org.backupRoom, t) : null))
 
 const diskText = computed(() => {
   const d = s.value?.supervisor?.disk
