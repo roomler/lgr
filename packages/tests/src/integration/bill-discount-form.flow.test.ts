@@ -75,6 +75,7 @@ describe('#1784: a save of a purchase bill keeps its discounts', () => {
         const h = header([off(w, 10, 6, discount), off(w, 3, 1.333, 0, 9)], whole, rounds)
         const d = await make(w, h)
         expect(money(d)).toEqual([h.subtotal, h.discountTotal, h.taxTotal, h.total, h.total])
+        expect(!!d.roundsLines).toBe(rounds) // a discount of the whole does not hide the rule its total was made by
         expect((await w.call('POST', `/invoices/${d._id}/receive`, {})).status).toBe(200)
 
         const came = await cost(d._id)

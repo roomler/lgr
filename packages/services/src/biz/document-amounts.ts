@@ -104,7 +104,7 @@ const NO_DISCOUNT: WholeDiscount = { amount: 0 }
  * The discount of the whole document a request asks for (#1784): what its `discountTotal` holds beyond its lines' own, where
  * its total takes it. A VAT it leaves out is the lines' with the discount off, or without, whichever its total was made with.
  */
-function wholeOf(body: AmountsBody, rounds: boolean): WholeDiscount {
+export function wholeOf(body: AmountsBody, rounds: boolean): WholeDiscount {
   const lines = body.lines || []
   if (!(num(body.discountTotal) > 0)) return NO_DISCOUNT
   const own = invoiceTotalsOf(lines, rounds)
