@@ -19,7 +19,8 @@ const draft = {
   extraction: { document_number: '3000709100', issue_date: '2026-10-10', currency: 'EUR', supplier: {}, customer: {}, line_items: [{ description: 'Гайка М8', quantity: 6, unit_price: 3.55, total: 42.77 }], net_total: 55.55 },
   validation: { status: 'valid', checks: [] }, model: 'stub', engine: 'stub',
 }
-const FIGURES = /3\.55|21\.3|42\.77|55\.55/
+// ⚠ Not the seconds of a time: `uploadedAt` of 00:57:21.335Z is no price of 21.3.
+const FIGURES = /(?<!\d\d:\d\d:|\d)(3\.55|21\.3|42\.77|55\.55)/
 let app: any, orgId: string, docFileId: string, stub: ReturnType<typeof Bun.serve>
 const tokens: Record<string, string> = {}
 

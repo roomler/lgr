@@ -357,6 +357,29 @@ export function haltSchedulers(): void {
   heldBack.clear()
 }
 
+/** #1756: this process stops: what a long run has in hand is finished, and no more of it is begun. The next process goes on with it. */
+export class ServerStopsError extends Error {
+  constructor() {
+    super('This server stops: the run goes on in its next process')
+    this.name = 'ServerStopsError'
+  }
+}
+
+/** Asked between two pieces of a long run, and in its long reads: throws {@link ServerStopsError} once the stop began. */
+export function endIfStopping(): void {
+  if (halted) throw new ServerStopsError()
+}
+
+/**
+ * #1756: a piece of a long run that writes (an import's document). The graceful stop waits for it (`graceful-stop.ts#afterAnswers`):
+ * a transaction the exit cuts stays open in MongoDB for up to a minute, and whoever needs one of its rows waits for it.
+ * ⚠ The ask and the count are one turn of the loop, so no piece begins after the stop looked and saw none.
+ */
+export async function pieceOfRun<T>(name: string, run: () => Promise<T>): Promise<T> {
+  endIfStopping()
+  return countWork('import', name, run)
+}
+
 /** Tests only: a stop that ran in this process is forgotten. */
 export function forgetHalt(): void {
   halted = false

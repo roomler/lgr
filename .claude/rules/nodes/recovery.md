@@ -310,6 +310,9 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ **An error that says nothing of the document is no outcome** (`saysNothing`): a movement held by a confirm, a lost commit, a broken connection. The
   pass ends without a row, and a later one goes on. Recorded, it would stand for good.
 - ⚠ `import.at` counts the documents of a phase: a change to `PHASES`, or to what `fencedLines` yields, moves every import that is running.
+- ⚠ **An import ends between two documents when its server stops** (#1756), and the stop waits for the one in hand: whatever of an import writes runs in
+  `scheduler/registry.ts#pieceOfRun`, and a long read asks `endIfStopping` as it goes. A write outside a piece is cut by the exit, and its open transaction
+  holds MongoDB's rows for up to a minute. ⚠ `ServerStopsError` says nothing of a document (`saysNothing`): never a row, never `import.error`.
 
 - **Resumable**: a document already ours (`importedFrom.exportId`) is booked on, never inserted
   again, and every booking checks what it would create first: a stock movement for the sale, its

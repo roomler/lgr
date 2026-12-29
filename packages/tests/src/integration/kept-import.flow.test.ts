@@ -8,6 +8,7 @@ import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { orgYearNow, createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
+import { stopInTheHandOf } from '../helpers/stop-mid-import'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, FencedImportItem, Invoice, Journal, JournalEntry, NodeState, OrgHome, POSSession, Sequence, StockLevel, StockMovement } from 'db/models'
@@ -317,6 +318,27 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     expect(Number(((await Sequence.findOne({ orgId: w.oid, prefix: 'SALES_DOC', year }).lean()) as any)?.lastNumber)).toBeGreaterThanOrEqual(52)
     const next = await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')
     expect(Number(next.split('-').pop())).toBeGreaterThan(52)
+  }, 120_000)
+
+  it('a server that stops finishes the kept sale in hand, begins no other, and its next process brings the rest in once (#1756)', async () => {
+    const w = await world()
+    await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
+    const rows = async () => (await FencedImportItem.find({ exportId: new mongoose.Types.ObjectId(w.moveId), coll: 'invoices' }, { docKey: 1 }).lean()).map(r => String(r.docKey))
+    const state = async () => ((await NodeState.findById(`kept-import:${w.moveId}`).lean()) as any).value
+    const stop = stopInTheHandOf(w.ids.invoice50, async () => ({ rows: await rows(), booked: await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.invoice50 }), lease: (await state()).leaseUntil }))
+    try {
+      const run = keptImportTick()
+      const atExit = await stop.ended
+      expect(atExit).toEqual({ rows: [String(w.ids.invoice50)], booked: 1, lease: null })
+      expect(await run).toBe(0)
+      expect(await rows()).toEqual(atExit.rows)
+      const st = await state()
+      expect([st.state, st.error, st.leaseUntil]).toEqual(['running', undefined, null])
+    } finally {
+      stop.forget()
+    }
+    await runToEnd(w.moveId)
+    for (const id of [w.ids.invoice50, w.ids.cashSale, w.ids.paid52]) expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: id })).toBe(1)
   }, 120_000)
 
   it('only for a re-seed that finished, of a kept copy of this org on this server', async () => {
