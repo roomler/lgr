@@ -3,7 +3,7 @@ import jwt from '@elysiajs/jwt'
 import { Elysia } from 'elysia'
 import { config } from 'config'
 import type { CapabilityId } from 'config/access'
-import { AuditLog, BackgroundTask, DocFile, Role, StockMovement, User } from 'db/models'
+import { AuditLog, BackgroundTask, DocFile, Org, Role, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { createApiApp } from '../../../api/src/api.js'
 import { createTestUser } from '../helpers/factories'
@@ -104,6 +104,38 @@ describe('one document', () => {
   })
 })
 
+describe('#1770: one paper received by hand in parts', () => {
+  it('several are „the same" for one document and in a batch, and a page of before sends one', async () => {
+    for (const batch of [false, true]) {
+      const { n, hand, id } = await pair(mine, 'store', 6), rest = await byHand(mine, n, 4), before = await mine.level()
+      const kept = batch
+        ? (await job(mine, 'store', '/files/commit-batch', { docFileIds: [id], hand: [hand, rest].map(movementId => ({ docFileId: id, movementId, same: true })) })).results[0]
+        : await job(mine, 'store', `/files/${id}/commit`, { same: [hand, rest] })
+      expect([kept.ok, kept.kept, kept.differs, (await rowOf(id)).handIds.map(String), await mine.level()]).toEqual([true, true, false, [hand, rest], before])
+      expect([await notesOf(hand), await notesOf(rest)]).toEqual([`(stokrazp:${n})`, `(stokrazp:${n})`])
+    }
+    const { n, hand, id } = await pair(mine, 'store', 6), rest = await byHand(mine, n, 4), before = await mine.level()
+    expect((await job(mine, 'store', `/files/${id}/commit`, { same: hand })).differs).toBe(true)
+    // The plan, as every page since #1713 reads and answers it.
+    const asked = await job(mine, 'store', `/files/${id}/reconcile?execute=true`, {})
+    expect([asked.executed, asked.others.map((o: any) => [o.id, o.whose])]).toEqual([false, [[rest, null]]])
+    expect((await job(mine, 'store', `/files/${id}/reconcile?execute=true&mine=${rest}`, {})).executed).toBe(true)
+    expect([(await rowOf(id)).handIds.map(String), await mine.level()]).toEqual([[hand, rest], before])
+  })
+  it('what is said to be no part of it is kept with the row, and a role that reads no movements is not sent it', async () => {
+    const { n, hand, id } = await pair(mine, 'store', 6), rest = await byHand(mine, n, 4)
+    await job(mine, 'store', `/files/${id}/commit`, { same: [hand], another: [rest] })
+    const listed = async (who: string) => (await call(mine, who, '/files?size=200'))[1].docFiles.find((d: any) => d._id === id)
+    expect([(await rowOf(id)).handApart.map(String), (await listed('blind')).handApart]).toEqual([[rest], undefined])
+  })
+  it('one of another organisation among them: none is kept with', async () => {
+    const { n, hand, id } = await pair(mine, 'store', 6), foreign = await byHand(theirs, n, 4)
+    expect((await job(mine, 'store', `/files/${id}/commit`, { same: [hand, foreign] })).code).toBe('hand_gone')
+    expect([await notesOf(hand), await notesOf(foreign), (await rowOf(id)).committedIds]).toEqual(['', '', []])
+    expect((await call(mine, 'store', `/files/${id}/commit`, { same: [hand, 'x'] }))[0]).toBe(422)
+  })
+})
+
 describe('the ids of another organisation', () => {
   it('its delivery is never „the same" and never „another", for one document or a batch', async () => {
     const { n, hand, id } = await pair(mine), foreign = await byHand(theirs, n), before = [await mine.level(), await theirs.level()]
@@ -158,6 +190,21 @@ describe('what a role may', () => {
     const [status, said] = await call(mine, 'blind', `/warehouse/movement/${draft._id}/confirm`, {})
     expect([status, said.code, said.deliveries]).toEqual([409, 'delivery_booked', []])
     expect((await call(mine, 'store', `/warehouse/movement/${draft._id}/confirm`, {}))[1].deliveries.length).toBe(1)
+  })
+  it('#1770: a page of before the question reads why in its browser’s language, and in the organisation’s where that is another', async () => {
+    const { n, hand, id } = await pair(mine)
+    await job(mine, 'store', `/files/${id}/commit`, { same: hand })
+    const draft: any = await StockMovement.create({ orgId: mine.orgId, movementNumber: `SM-R${next()}`, type: 'receipt', status: 'draft', date: new Date('2026-08-27'), toWarehouseId: mine.warehouseId, reference: n, lines: [{ productId: mine.ids['Болт'], quantity: 10, unitCost: 2, totalCost: 20 }], createdBy: mine.uid } as any)
+    const said = async (org: string, accept?: string, who = 'store') => {
+      await Org.updateOne({ _id: mine.orgId }, { $set: { 'settings.locale': org } })
+      const res = await app.handle(new Request(`http://localhost/api/org/${mine.orgId}/warehouse/movement/${draft._id}/confirm`, { method: 'POST', headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json', ...(accept ? { 'accept-language': accept } : {}) }, body: '{}' }))
+      return String((await res.json() as any).message)
+    }
+    const marks = { bg: 'Презаредете', de: 'Laden Sie', en: 'Reload', mk: 'Вчитајте' }, languages = (text: string) => text.split(' / ').map(t => Object.entries(marks).find(([, m]) => t.includes(m))?.[0])
+    const cases = [['bg', 'bg-BG,bg;q=0.9,en;q=0.8', ['bg']], ['bg', 'en-US,en;q=0.9,bg;q=0.8', ['en', 'bg']], ['mk', 'de', ['de', 'mk']], ['bg', 'fr-FR,fr', ['bg']], ['bg', undefined, ['bg']], ['xx', 'constructor', ['en']]] as const
+    for (const [org, accept, is] of cases) expect([org, accept, languages(await said(org, accept))]).toEqual([org, accept, [...is]])
+    const number = String((await StockMovement.findById(hand).lean() as any).movementNumber)
+    expect([(await said('bg', 'bg')).includes(number), (await said('bg', 'bg', 'blind')).includes(number)]).toEqual([true, false])
   })
   it('one that books no movements answers nothing and lets go of nothing', async () => {
     const { hand, id } = await pair(mine)

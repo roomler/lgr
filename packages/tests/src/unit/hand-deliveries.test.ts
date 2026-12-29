@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { HAND_UNSURE, OWN_UNSURE } from 'services/biz/doc-import/dedupe'
 import { questionOf } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, type AnalyzedDoc } from 'ui-shared/composables/useDocImport'
-import { answerHand, handAnswered, type HandDelivery } from '../../../web/src/modules/files/hand-deliveries'
+import { answerHand, handAnswered, handBody, handTogether, paperQuantity, type HandDelivery } from '../../../web/src/modules/files/hand-deliveries'
 import type { DeliveryAnswer } from '../../../web/src/modules/inventory/composables/confirm-delivery'
 import { memoryStorage, Pinia } from '../helpers/vue-harness'
 import { bookable, reconcileDone, unanswered, type OtherMovement } from '../../../web/src/modules/files/reconcile-others'
@@ -21,11 +21,24 @@ describe('a delivery entered by hand', () => {
     expect([undefined, {}, { a: 'another' }, { a: 'another', b: 'another' }, { b: 'same' }].map(a => handAnswered(two, a as any))).toEqual([false, false, false, true, true])
     expect([handAnswered(undefined, undefined), handAnswered([], {})]).toEqual([true, true])
   })
-  it('only one is the same: the word goes over to the one said last, and „another" stays', () => {
+  it('each has its own answer: several are the same where it came in parts (#1770)', () => {
     let a = answerHand(undefined, 'a', 'same')
     a = answerHand(a, 'c', 'another')
-    expect(answerHand(a, 'b', 'same')).toEqual({ c: 'another', b: 'same' })
+    expect(answerHand(a, 'b', 'same')).toEqual({ a: 'same', c: 'another', b: 'same' })
     expect(answerHand(a, 'a', 'another')).toEqual({ a: 'another', c: 'another' })
+    expect([handBody(answerHand(a, 'b', 'same')), handBody({ a: 'another' }), handBody({}), handBody(undefined)]).toEqual([{ same: ['a', 'b'], another: ['c'] }, { another: ['a'] }, {}, {}])
+  })
+  it('#1770: one press says that they are it together, with how much that is; never for one, and never a draft', () => {
+    expect(handTogether([hand('a', { quantity: 6.1 }), hand('b', { quantity: 3.9 }), hand('c', { draft: true })])).toEqual({ quantity: 10, answers: { a: 'same', b: 'same' } })
+    for (const none of [undefined, [], [hand('a')], [hand('a'), hand('b', { draft: true })]]) expect(handTogether(none)).toBeNull()
+    // Not of the paper's quantity either: 10 and 4 beside a paper of 10 are not one delivery, and 6 and 4 of 12 may be.
+    const two = (b: number) => [hand('a', { quantity: 6 }), hand('b', { quantity: b })]
+    expect([10, 12, undefined].map(paper => handTogether(two(4), paper)?.quantity)).toEqual([10, 10, 10])
+    expect(handTogether(two(4.001), 10)).toBeNull()
+    expect([paperQuantity({ lines: [{ quantity: 0.1 }, { quantity: 0.2 }] }), paperQuantity({ lines: [] }), paperQuantity(undefined), paperQuantity({ lines: [{ quantity: 1 }, {}] }), paperQuantity({ lines: [{ quantity: 1 }, { quantity: null }] })]).toEqual([0.3, undefined, undefined, undefined, undefined])
+    for (const w of words) expect(['{quantity}', '{paper}'].every(k => w.files.hand.togetherOf.includes(k))).toBe(true)
+    for (const w of words) for (const k of ['sameOrPart', 'together']) expect(w.files.hand[k]?.length > 5).toBe(true)
+    for (const w of words) expect([w.files.hand.together.includes('{quantity}'), w.files.reconcile.whoseHand?.length > 5]).toEqual([true, true])
   })
   it('the import dialog leaves it unticked, and opens it: the question and the way to Files are in sight', () => {
     const doc = (fileId: string, duplicate?: AnalyzedDoc['duplicate']): AnalyzedDoc => ({ fileId, filename: `${fileId}.pdf`, docKind: 'goods_receipt', arithmetic: [], mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [] }, duplicate })
