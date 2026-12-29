@@ -1679,6 +1679,12 @@ or deleted; a supplier's documents keep working as before.
   debit note, whose goods come in at what it charges.
 - **A bill's goods whose re-booking failed after a discount or a rate changed are booked by its next save** (`Invoice.recostDue`):
   only the log said so. The edit writes the mark with itself, the finished re-booking takes it off; nothing older has one.
+  It books only those whose cost is another: with more of the article sold since than was there beside them, goods booked
+  again at the cost they had moved its average (6.11 to 5.40).
+- An invoice in another currency picked by hand on a blank note set the lines first and its currency after its customer: the
+  share came to another number in between and was taken for the person's amount. A line of text whose words the person changes
+  keeps its share (`invoiceText`, not stored: a stored note whose words were changed keeps its amount, and does not follow its
+  lines when it is opened again). Credited whole, debited whole and credited whole again, each takes the discount.
 - **The contact's ledger shows a line with its part of the document's discount off**, so a document's rows are its total.
 - Beside a line's own discount a last rest of a few cents cannot be told from its rounding (`readDiscounts`), and is not written.
 - Tests: `unit/note-discount.test.ts`, `integration/note-discount.flow.test.ts`, `e2e/tests/bill-discount.spec.ts`.

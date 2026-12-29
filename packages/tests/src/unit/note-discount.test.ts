@@ -117,7 +117,7 @@ describe('#1789: a note for a part of a discounted document', () => {
       const { form, total } = await noteForm(docType)
       form.relatedInvoiceId = 'inv1'
       await settle()
-      expect([docType, currency, form.currency, form.documentDiscount, form.invoiceDiscount.own]).toEqual([docType, currency, currency, 5, false])
+      expect([docType, form.currency, form.exchangeRate, form.documentDiscount, form.invoiceDiscount.own]).toEqual([docType, currency, exchangeRate, 5, false])
       form.lines = [{ ...form.lines[0], quantity: 1 }]
       await settle()
       expect([docType, form.documentDiscount, total()]).toEqual([docType, 0.27, 6.88])

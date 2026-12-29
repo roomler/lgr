@@ -247,7 +247,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
     }
     const moved = reRated || (withCost && discountMoved(before, after, warehouseId))
     const same = keyOf(lines, withCost) === keyOf(m.lines, withCost)
-    if (!moved && !(due && withCost) && same) continue
+    if (!moved && !due && same) continue
     const edited: EditedLine[] = await Promise.all(lines.map(async l => ({
       productId: String(l.productId),
       quantity: Number(l.quantity),
@@ -256,7 +256,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
     })))
     // #1789: a mark says the goods may wait, not that these do. Booked again at the cost they have, they would move the
     // average of what is left of the article, where more of it was sold since than was there beside them.
-    const waits = due && withCost && keyOf(worthOf(edited), true) !== keyOf(worthOf(m.lines), true)
+    const waits = due && keyOf(worthOf(edited), true) !== keyOf(worthOf(m.lines), true)
     if (!moved && !waits && same) continue
     const recost = moved || waits
     const saved = await editBookedMovement(orgId, String(m.id), { lines: edited }, userId, { forDocument: String(after.id), recost }, r)

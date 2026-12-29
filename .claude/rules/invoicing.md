@@ -215,4 +215,7 @@ A number brought in from an older backup is folded by `config/contact-tax-number
   the share while lines are removed or lowered, until the person types an amount: theirs stays (`invoiceDiscount.own`).
 - ⚠ **An invoice's notes of one type share its discount among them**: what the others took is off first, and the one that
   completes the invoice takes the rest. A void note took nothing; a draft counts only while both fit into the invoice. So
-  the form reads them (`GET /invoices?relatedInvoiceId=`), and only where the invoice has a discount of the whole.
+  the form reads them (`GET /invoices?relatedInvoiceId=`), and only where the invoice has a discount of the whole. Its issued
+  notes of the other type give theirs back only once these are over more than the whole of it (credited, debited, credited again).
+- ⚠ **Set a form's currency and rate before a share, in one go**: a share reckoned in between is taken for the person's amount.
+- ⚠ **A line of text is told by the words its invoice had** (`invoiceText`, on the form alone), never by what it says now.
