@@ -1,10 +1,11 @@
-import { inject, provide, readonly, ref, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { computed, inject, provide, readonly, ref, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteLocationNormalized, type RouteRecordNormalized } from 'vue-router'
 import { usePendingChangesStore } from '../stores/pending-changes.store'
 import type { PendingChangeEntry } from '../stores/pending-changes.types'
 import { registerOpenForm, registerUnsavedCheck } from '../session/switch-guards'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 import { RECORD_LOAD_PENDING } from './record-load'
+import { KEPT_RECORD, changedSince, recordDifferences, shapeOf, stampOf, type MadeOn, type RecordDifference, type Shape } from './kept-record'
 import { movesToAnotherRecord, opensAfresh, restoreArrives } from '../nav/record-view-key'
 
 export { RECORD_LOAD_PENDING }
@@ -35,6 +36,26 @@ export interface PendingChangesConfig {
    * (`useDocumentRouteKey`).
    */
   reloadsOnIdChange?: boolean
+  /**
+   * #1808: how the form reads its stored record. `load` fills the form, handing what it read to `noteRead`; `read` only
+   * reads, to see whether somebody changed the record before a kept edit is written over it.
+   */
+  record?: {
+    load: () => Promise<unknown>
+    read: () => Promise<unknown>
+    /** The form tells by itself how a kept edit stands to this record (a booked movement: its revision). */
+    ownRule?: () => boolean
+  }
+  /** #1808: the record takes no such edit any more (a completed count), so a kept one can only be looked at. */
+  locked?: () => boolean
+}
+
+/** Calls back when the person types in a form's fields; what a load puts there raises no such event. Returns its end. */
+function onTyped(heard: () => void): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const hear = (e: Event) => { if (e.isTrusted && (e.target as Element | null)?.closest?.('.form-record-load, form')) heard() }
+  document.addEventListener('input', hear, true)
+  return () => document.removeEventListener('input', hear, true)
 }
 
 /** A copy of what a form holds, as it would be stored, or null when it cannot be written down. */
@@ -113,6 +134,10 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   // null until the form has taken its clean state: there is nothing to compare with yet.
   let initialSnapshot: string | null = null
+  // #1808: the record as it is stored, as the form holds it. A kept edit shown over it is clean to the leave question (it is
+  // in the panel) and still not stored: `unsaved` counts from here, never from `initialSnapshot`.
+  let storedSnapshot: string | null = null
+  const tick = ref(0)
   // The entry of the panel that is this form's own: the one it was restored from, or the one it was last kept as (a tab
   // that closes keeps the form, and the page may stay). It goes on a successful save, not on tryRestore, so a person
   // moves in and out of a restored form without losing it; kept again, the form takes this entry's place, and no other's.
@@ -121,8 +146,12 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // While a load writes its values, whether something was typed before it began; null: no load is writing. A prefill that
   // had written its lines and still waited for their stock was asked about, though nobody had typed (#1801).
   let writing: boolean | null = null
+  // #1808: something was typed while a load wrote its values (a copy, a note from its invoice, an article's receipt: it takes
+  // typing all the while). The load's end cannot tell it from its own, so the form is unsaved until its next clean state.
+  let typedMeanwhile = false
 
   function isDirty(): boolean {
+    if (typedMeanwhile) return true
     if (writing !== null) return writing
     if (initialSnapshot === null) return false
     try {
@@ -136,13 +165,110 @@ export function usePendingChanges(config: PendingChangesConfig) {
   let cleanOf: string | undefined
 
   function snapshot() {
+    typedMeanwhile = false
     cleanOf = config.entityId?.()
     try {
       initialSnapshot = JSON.stringify(config.getFormData())
     } catch {
       initialSnapshot = null
     }
+    storedSnapshot = initialSnapshot
+    tick.value++
   }
+
+  // ── #1808: what a button acts on is what is on the screen ──
+  /**
+   * The stored record's form shows something that is not stored: typed since, or brought back from Pending Changes. Every
+   * action on the record asks this one rule (`saveFirst`), and none asks `isDirty`, which a kept edit does not answer.
+   */
+  const unsaved = computed(() => {
+    void tick.value
+    if (!config.isEdit() || storedSnapshot === null) return false
+    return typedMeanwhile || JSON.stringify(config.getFormData()) !== storedSnapshot
+  })
+  /**
+   * The record is stored as the form shows it, saved now when it was not: an action that follows may run. Pressed twice, it
+   * runs once: the second press finds the first one's save under way.
+   */
+  let savingFirst = false
+  async function saveFirst(save: () => Promise<unknown>): Promise<boolean> {
+    if (savingFirst) return false
+    if (!unsaved.value) return true
+    savingFirst = true
+    try {
+      return !!(await save())
+    } finally {
+      savingFirst = false
+    }
+  }
+
+  // ── #1808: a kept edit over a record somebody changed since ──
+  /** The record as last read: its stamp, its time, its status. */
+  let lastRead: MadeOn | undefined
+  let raw: unknown
+  let shape: Shape = null
+  /** What the edit on the screen was made on: the last read's, or the kept entry's own. */
+  let madeOn: MadeOn | undefined
+  const changed = ref<null | 'changed' | 'issued'>(null)
+  const showsKept = ref(false)
+  const asked = ref(0)
+
+  const factsOf = (read: unknown): MadeOn => {
+    const { updatedAt, status } = (read ?? {}) as MadeOn
+    return { stamp: stampOf(read, shape), updatedAt, status }
+  }
+  /** The record as the form's load just read it. */
+  function noteRead(read: unknown) {
+    raw = read
+  }
+  /** The load has filled the form from `raw`: the keys it filled are what a later read is compared by. */
+  function readTaken() {
+    if (raw === undefined) return
+    shape = shapeOf(config.getFormData())
+    lastRead = madeOn = factsOf(raw)
+    raw = undefined
+    changed.value = null
+    showsKept.value = false
+  }
+  const howChanged = (on: MadeOn | undefined, now: MadeOn) => (on?.status === 'draft' && now.status !== 'draft' ? 'issued' : 'changed')
+
+  /**
+   * May the form be written over its record? A kept edit asks the record first, each time: changed since the edit was
+   * made, nothing is written until the person has seen both and chosen (`goOnWithMine`). Any other form may. Every save of
+   * a form that names its `record` asks here, inside its own `try`: a record that cannot be read is refused in its words.
+   */
+  async function mayWrite(): Promise<boolean> {
+    if (!config.isEdit() || !config.record || !showsKept.value || config.record.ownRule?.()) return true
+    if (state.value === null) {
+      const now = factsOf(await config.record.read())
+      if (madeOn?.stamp && madeOn.stamp === now.stamp) return true
+      await showBeside(howChanged(madeOn, now))
+    }
+    asked.value++
+    return false
+  }
+  /** Reads the record as it is now under the person's edit, which stays on the screen and is still the kept entry's. */
+  async function showBeside(how: 'changed' | 'issued') {
+    const mine = copyOf(config.getFormData())
+    const keptAs = { initialSnapshot, restoredEntryId, madeOn }
+    await config.record!.load()
+    if (mine) config.setFormData(mine)
+    ;({ initialSnapshot, restoredEntryId, madeOn } = keptAs)
+    showsKept.value = true
+    changed.value = how
+    tick.value++
+  }
+  function goOnWithMine() {
+    madeOn = lastRead
+    changed.value = null
+  }
+  const state = computed(() => (showsKept.value && config.locked?.() && unsaved.value ? 'unsaved' as const : changed.value))
+  const differences = computed<RecordDifference[]>(() => {
+    void tick.value
+    if (!changed.value || storedSnapshot === null) return []
+    return recordDifferences(copyOf(config.getFormData()) ?? {}, JSON.parse(storedSnapshot))
+  })
+  provide(KEPT_RECORD, { state, differences, asked: readonly(asked), goOnWithMine })
 
   /** Keeps what the form holds under Pending Changes; false when there was no room for it. */
   function keep(room: { beside?: string; giveUp?: string[]; over?: boolean }): boolean {
@@ -155,7 +281,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
       routeParams: { ...route.params } as Record<string, string>,
       routePath: route.fullPath,
       formData: config.getFormData(),
-      record: config.getRecord?.(),
+      record: { ...madeOn, ...config.getRecord?.() },
       previewFields: config.getPreviewFields(),
       icon: config.icon,
     }, { from: restoredEntryId, ...room })
@@ -175,6 +301,10 @@ export function usePendingChanges(config: PendingChangesConfig) {
       store.remove(restoredEntryId)
       restoredEntryId = null
     }
+    // Saved by this form: what it was read as is no longer what is stored, until it is read again.
+    madeOn = undefined
+    changed.value = null
+    showsKept.value = false
     snapshot()
     recordLoaded()
   }
@@ -193,7 +323,9 @@ export function usePendingChanges(config: PendingChangesConfig) {
 
   /** What the form shows now is its clean state: a form that takes it at the end of its own load (the orders). */
   function snapshotLoaded() {
+    restoredEntryId = null // as a load's end: a kept edit it wrote over stays in the panel, and a save from here is not its save
     snapshot()
+    readTaken()
     recordLoaded()
   }
 
@@ -218,14 +350,19 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (apply) restoredEntryId = null
     const edits = before && clean ? editsSince(before, clean) : null
     if (apply) writing = edits !== null
+    const heardEnough = apply ? onTyped(() => { typedMeanwhile = true }) : undefined
     try {
       if (apply) await apply()
       // The watchers the loaded values set off run first: what they settle is part of the load.
       await nextTick()
     } finally {
       writing = null
+      heardEnough?.()
     }
+    const typed = typedMeanwhile
     snapshot()
+    typedMeanwhile = typed
+    readTaken()
     if (edits && clean && initialSnapshot !== null) {
       // A field the load did not write still holds what was typed: its clean value is the one before (#1801). Taken as
       // loaded, a text typed while a new document filled itself in was dropped on leaving without a word.
@@ -243,16 +380,30 @@ export function usePendingChanges(config: PendingChangesConfig) {
   function tryRestore() {
     const entry = keptEntry(route.query.restore)
     if (!entry) return false
+    // #1808: a stored record is read first, and the edit goes over it: its status, its figures and what may be done with it
+    // are the record's own. Not read, the form says why, and the entry stays in the panel.
+    if (config.isEdit() && config.record && recordLoadPending.value) return false
     // A copy (#1801): the form's edits are its own until it is kept again, not the entry's.
     config.setFormData(copyOf(entry.formData) ?? entry.formData)
     // The form holds the person's kept edits, and the views read no record over them: this is its record's load.
     recordLoaded()
     restoredEntryId = entry.id
+    if (config.isEdit() && config.record && lastRead) {
+      showsKept.value = true
+      madeOn = entry.record as MadeOn | undefined
+      if (!changedSince(madeOn, entry.capturedAt, lastRead)) madeOn = lastRead
+      else if (!config.record.ownRule?.()) changed.value = howChanged(madeOn, lastRead)
+    }
     // Remove the restore query param silently
     const { restore: _, ...rest } = route.query
     void router.replace({ ...route, query: rest }) // a failed navigation only leaves the query in the address
     // Re-snapshot after restore so navigating away without further changes won't re-capture
-    setTimeout(() => snapshot(), 0)
+    setTimeout(() => {
+      const stored = storedSnapshot
+      snapshot()
+      if (config.isEdit()) storedSnapshot = stored
+      tick.value++
+    }, 0)
     return true
   }
 
@@ -366,5 +517,5 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', handleBeforeUnload)
   })
 
-  return { markSaved, markClean, markLoaded, discard, tryRestore, isDirty, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
+  return { markSaved, markClean, markLoaded, discard, tryRestore, isDirty, unsaved, saveFirst, mayWrite, noteRead, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
 }

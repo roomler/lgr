@@ -94,6 +94,8 @@
     "./stores/pending-changes.types": "./src/stores/pending-changes.types.ts",
     "./components/EntityFormShell": "./src/components/EntityFormShell.vue",
     "./components/EntityFormShell.vue": "./src/components/EntityFormShell.vue",
+    "./components/KeptRecordAlert.vue": "./src/components/KeptRecordAlert.vue",
+    "./composables/kept-record": "./src/composables/kept-record.ts",
     "./components/SmartButton": "./src/components/SmartButton.vue",
     "./components/SmartButton.vue": "./src/components/SmartButton.vue",
     "./components/KanbanBoard": "./src/components/KanbanBoard.vue",

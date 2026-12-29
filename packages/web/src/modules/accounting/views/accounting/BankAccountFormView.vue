@@ -155,7 +155,7 @@ const form = ref({
   isActive: true,
 })
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'accounting',
   entityType: 'bankAccount',
   icon: 'mdi-bank',
@@ -167,6 +167,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadBankAccount(), read: async () => (({ data }) => data.bankAccount || data)(await httpClient.get(`${orgUrl()}/accounting/bank-account/${route.params.id}`)) }, // #1808
 })
 
 const accountOptions = computed(() =>
@@ -192,6 +193,7 @@ async function handleSubmit() {
   loading.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await httpClient.put(`${orgUrl()}/accounting/bank-account/${route.params.id}`, form.value)
     } else {
       await httpClient.post(`${orgUrl()}/accounting/bank-account`, form.value)
@@ -213,6 +215,7 @@ async function loadBankAccount() {
   try {
     const { data } = await httpClient.get(`${orgUrl()}/accounting/bank-account/${route.params.id}`)
     const bank = data.bankAccount || data
+    noteRead(data.bankAccount || data)
     await markLoaded(() => {
       form.value = {
         name: bank.name || '',
@@ -238,9 +241,7 @@ onMounted(async () => {
   // The chart feeds the ledger account's picker, never a condition of reading the bank account: refused, it left the
   // form waiting for a load that never started, and it takes no typing until its load has ended (#1260).
   await Promise.allSettled([store.fetchAccounts()])
-  if (tryRestore()) return
-  if (isEdit.value) {
-    await loadBankAccount()
-  }
+  if (isEdit.value) await loadBankAccount()
+  tryRestore()
 })
 </script>

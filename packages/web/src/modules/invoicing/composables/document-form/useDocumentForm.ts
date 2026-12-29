@@ -96,13 +96,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
 
   /** The action asks before it prints: nothing is rendered, and nothing downloaded, by opening the dialog. */
   function onPrintStockReceipt() {
-    if (route.params.id && stockReceipts.value.length) stockReceiptDialog.value = true
+    if (route.params.id && stockReceipts.value.length) void onStored(() => { stockReceiptDialog.value = true })
   }
 
   /**
    * Each movement the bill booked as its own document, one per page, its prices at `priceLevels`, in that order, none
-   * for no price column (`config/stock-receipt-price`). It prints what was booked, not what the form holds, so nothing
-   * is saved first: no edit on the form changes a movement until it is saved. The server names the file (the
+   * for no price column (`config/stock-receipt-price`). It prints what was booked, so an edit on the form is saved, and
+   * booked, before the dialog opens (#1808). The server names the file (the
    * movement's number, or `<bill number>-SM.pdf` for several). The dialog closes once the file is there; a refusal
    * leaves it open, with what the server said.
    */
@@ -137,7 +137,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   const lineChecks = useFormLineChecks(state)
   const { lineProblemOf, linesFit } = lineChecks
   const {
-    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onStored, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
     receiptOverlap, onConvert, converting, convertingTo,
   } = useFormSaving(state, totals, lines, load, opts, lineChecks)
   const {
@@ -183,8 +183,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     const outlinedSave: FormAction = { ...save, variant: 'outlined' }
     const notes: FormAction[] = correctable.value
       ? [
-          { key: 'credit-note', label: t('invoicing.docType.credit_note'), icon: 'mdi-file-undo', variant: 'outlined', handler: () => openNote('credit_note'), collapse: COLLAPSE.creditNote },
-          { key: 'debit-note', label: t('invoicing.docType.debit_note'), icon: 'mdi-file-plus-outline', variant: 'outlined', handler: () => openNote('debit_note'), collapse: COLLAPSE.debitNote },
+          { key: 'credit-note', label: t('invoicing.docType.credit_note'), icon: 'mdi-file-undo', variant: 'outlined', handler: () => onStored(() => openNote('credit_note')), collapse: COLLAPSE.creditNote },
+          { key: 'debit-note', label: t('invoicing.docType.debit_note'), icon: 'mdi-file-plus-outline', variant: 'outlined', handler: () => onStored(() => openNote('debit_note')), collapse: COLLAPSE.debitNote },
         ]
       : []
     // #171: an invoice for a cash sale keeps that sale's lines, so it takes no import; what an edit may still
@@ -233,11 +233,11 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // whose receipt failed is taken again.
     if (payable.value) {
       const refund = config.docType === 'credit_note'
-      issued.push({ key: 'payment', label: t(refund ? 'invoicing.recordRefund' : 'invoicing.recordPayment'), icon: refund ? 'mdi-cash-refund' : 'mdi-cash', variant: 'outlined', handler: () => { paymentDialog.value = true } })
+      issued.push({ key: 'payment', label: t(refund ? 'invoicing.recordRefund' : 'invoicing.recordPayment'), icon: refund ? 'mdi-cash-refund' : 'mdi-cash', variant: 'outlined', handler: () => onStored(() => { paymentDialog.value = true }) })
     }
     issued.push(...notes)
     if (attachable.value) {
-      issued.push({ key: 'attach', label: t('invoicing.cashSaleInvoice.attach'), icon: 'mdi-link-variant', variant: 'outlined', handler: () => { attachDialogOpen.value = true }, collapse: COLLAPSE.followUp })
+      issued.push({ key: 'attach', label: t('invoicing.cashSaleInvoice.attach'), icon: 'mdi-link-variant', variant: 'outlined', handler: () => onStored(() => { attachDialogOpen.value = true }), collapse: COLLAPSE.followUp })
     }
     if (config.editSaveGate !== 'draft-only') issued.push(importAction)
     return issued
@@ -433,7 +433,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // persistence
     buildPayload, onSave, onSaveParty, submitCreate, isDirtyNow,
     // FR-22.33: save and receive; and what a linker needs to reload the bill it changed; #1264: the way back to the list
-    onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, loadDocument, markSaved, leaveToList,
+    onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, onStored, loadDocument, markSaved, leaveToList,
     /** A linker that made this new document itself tells the view it is the same document (FR-22.16). */
     adoptCreated: (id: string) => opts.onCreated?.(id),
     // FR-22.17/.18: issue from the form, and the stock check in front of it

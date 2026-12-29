@@ -22,8 +22,10 @@ const question = (page: Page) => page.locator('.v-overlay--active .v-card').filt
 const kept = (page: Page) => page.locator('.v-navigation-drawer--right .v-list-item')
 const openPanel = (page: Page) => page.locator('.v-app-bar button').filter({ has: page.locator('.mdi-content-save-alert-outline') }).click()
 
-async function startInvoice(page: Page, productId: string, pieces: string) {
-  await page.goto(`/invoicing/invoices/new?productId=${productId}`)
+async function startInvoice(page: Page, article: { id: string; name: string }, pieces: string) {
+  await page.goto(`/invoicing/invoices/new?productId=${article.id}`)
+  // The blank line holds a 1 too: typed there, before the article arrived, it was kept without the article's name.
+  await expect(page.locator('table tbody tr').first().locator('input').first()).toHaveValue(article.name, { timeout: 15000 })
   await expect(quantity(page)).toHaveValue('1', { timeout: 15000 })
   await quantity(page).fill(pieces)
   await quantity(page).press('Tab')
@@ -38,9 +40,9 @@ test('two new invoices stand side by side, and each comes back as itself', async
   const s = await apiLogin()
   const [bolt, nut] = [await product(s, `Bolt ${tag()}`), await product(s, `Nut ${tag()}`)]
   await loginForApp(page)
-  await startInvoice(page, bolt.id, '3')
+  await startInvoice(page, bolt, '3')
   await leave(page)
-  await startInvoice(page, nut.id, '4')
+  await startInvoice(page, nut, '4')
   await leave(page)
 
   await openPanel(page)
@@ -79,7 +81,7 @@ test('„+ New" and the type buttons ask before they take a typed new invoice of
   await expect(page).toHaveURL(/type=credit_note/)
   await expect(question(page)).toHaveCount(0)
 
-  await startInvoice(page, bolt.id, '3')
+  await startInvoice(page, bolt, '3')
   await type('Credit note').click()
   await question(page).getByRole('button', { name: 'Cancel' }).click()
   await expect(quantity(page)).toHaveValue('3')

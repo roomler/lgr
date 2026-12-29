@@ -4062,6 +4062,7 @@
       "fromStock": "Davon aus dem Lager: {count}",
       "supplierOrders": "Auf Lieferantenbestellungen: {numbers}",
       "nothing": "Darauf gibt es keine offenen Reservierungen — es wird nichts freigegeben.",
+      "unsavedLost": "Nicht gespeicherte Änderungen an der Bestellung werden verworfen.",
       "stagedLost": "Nicht gespeicherte Änderungen an den Reservierungen werden verworfen.",
       "cancelledReleased": "Bestellung storniert. Kundenbestellungen, die Reservierungen verloren haben: {numbers}"
     },
@@ -5266,6 +5267,14 @@
     "synced": "Zeiterfassungen synchronisiert",
     "disabled": "Zeiterfassungsintegration ist nicht aktiviert"
   },
+  "keptRecord": {
+    "changed": "Der gespeicherte Stand wurde geändert, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+    "issued": "Dies ist kein Entwurf mehr: Es wurde ausgestellt oder bestätigt, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Wenn Sie sie speichern, ändert sich das bereits Ausgestellte oder Bestätigte und, falls es Ware bewegt hat, auch der Bestand.",
+    "unsaved": "Hier sehen Sie Ihre ungespeicherte Bearbeitung. Sie kann nicht mehr gespeichert werden: Der Status lässt es nicht zu. Öffnen Sie den gespeicherten Stand, um fortzufahren.",
+    "otherField": "Ein anderes Feld",
+    "saveFirst": "Speichern Sie zuerst Ihre Änderungen.",
+    "differs": "unterscheidet sich"
+  },
   "pendingChanges": {
     "title": "Ausstehende Änderungen",
     "empty": "Keine ausstehenden Änderungen",
@@ -5280,7 +5289,7 @@
     "hoursAgo": "vor {n}h",
     "daysAgo": "vor {n}T",
     "leaveTitle": "Ungespeicherte Änderungen",
-    "leaveBody": "Sie haben ungespeicherte Änderungen. Diese werden unter \"Ausstehende Änderungen\" gespeichert und sind jederzeit über das Glockensymbol in der oberen Leiste erreichbar.",
+    "leaveBody": "Sie haben ungespeicherte Änderungen. Diese werden unter \"Ausstehende Änderungen\" gespeichert und sind jederzeit über das Symbol in der oberen Leiste erreichbar.",
     "dontShowAgain": "Diese Meldung nicht mehr anzeigen",
     "holds": "{n} von {max}",
     "full": "Die Liste ist voll: {n} von {max}. Wenn Sie ein weiteres Formular ungespeichert verlassen, entfällt der älteste Eintrag. Sie werden vorher gefragt.",

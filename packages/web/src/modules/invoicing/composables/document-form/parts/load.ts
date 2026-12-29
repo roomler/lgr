@@ -22,7 +22,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, deliveryState, noteLoaded, showsKept,
+    companionNumbers, deliveryState, noteRead, reader,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -141,32 +141,10 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     invoiceStatus.value = state.status
     invoiceNumber.value = state.number
     invoiceData.value = inv
-    // Here, and not with the form's other fields: a restore brings back a form kept before it had this one (#1784).
     form.documentDiscount = wholeDiscountOf(inv)
     form.invoiceDiscount = null
-    // The same: an entry kept before #1801 has no notes of its own.
     printNote.value = inv.printNote || ''
     companionNote.value = inv.companionNote || ''
-  }
-
-  /**
-   * #1391: a restore from Pending Changes (`?restore=`) on a stored document brings back the person's fields and
-   * reads no document, so the form kept its default 'draft': a contact change on a restored issued document re-priced
-   * its lines and the server refused it (`409 fiscally_paid`). The document's state is read first, while the form
-   * still takes no typing (`recordLoadPending`), and the restored fields are then left as they are. True when it was
-   * read; otherwise the form says why, as a load does, and nothing is restored (the entry stays in the panel).
-   */
-  async function readRecordState(): Promise<boolean> {
-    feedback.loadStarted()
-    try {
-      const id = String(route.params.id)
-      const data = takeHandedDocument<Awaited<ReturnType<typeof getDocument>>>(id) ?? (await getDocument(id))
-      takeRecordState(data.invoice)
-      return true
-    } catch (e) {
-      feedback.loadFailed(e)
-      return false
-    }
   }
 
   /**
@@ -181,6 +159,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       const id = String(route.params.id)
       const data = takeHandedDocument<Awaited<ReturnType<typeof getDocument>>>(id) ?? (await getDocument(id))
       const inv = data.invoice
+      noteRead(inv)
       // What was just loaded is the clean state (FR-22.13, FR-31.2), with whatever it awaits: the contact, a bill's
       // seeded lines. An edit made while it loaded stays an edit. After a save that stays on the document (FR-22.16)
       // this is the clean state again.
@@ -228,7 +207,6 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         // #1789: not read, the amount stays as it is stored, and the person is told.
         await followInvoiceDiscount(inv).catch(reportError)
       })
-      noteLoaded()
       return true
     } catch (e) {
       feedback.loadFailed(e)
@@ -242,6 +220,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
    */
   const keptFromNote = ref(false)
 
+  reader.load = loadDocument
+
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */
   function mountForm() {
     onMounted(async () => {
@@ -251,10 +231,10 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       if (grColumnsVisible.value) tasks.push(fetchGRCategories())
       await Promise.all(tasks)
       userDefaultWarehouseId.value = loadUserDefaultWarehouse()
-      // #1391: a stored document restored from the panel reads its state first (`readRecordState`).
-      if (isEdit.value && route.query.restore && !(await readRecordState())) return
+      // #1808: a stored document is read first, a kept edit of it too, which then goes over what is stored (`tryRestore`): its
+      // status (#1391), what it may still do and where the two differ are the document's own.
+      if (isEdit.value && !(await loadDocument())) return
       if (tryRestore()) {
-        showsKept.value = isEdit.value
         takeKept()
         keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
         if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does
@@ -290,7 +270,6 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
           else if (productId) await prefillFromProduct(productId)
         })
       }
-      if (isEdit.value) await loadDocument()
     })
   }
 

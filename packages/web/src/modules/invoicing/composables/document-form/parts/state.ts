@@ -25,6 +25,7 @@ import type { InvoiceDiscount } from '../note-discount'
 import { useInvoiceLineColumns, type LineColumnControls } from 'ui-shared/composables/useInvoiceLineColumns'
 import { useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { listProducts } from '../../../api/products'
+import { getDocument } from '../../../api/documents'
 import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { rememberedSetting } from 'ui-shared/composables/useUserDefaults'
@@ -86,6 +87,8 @@ export function useFormState(config: DocumentTypeConfig) {
   )
 
   const isEdit = computed(() => !!route.params.id)
+  /** #1808: `load.ts#loadDocument`, which is built after the guard that asks for it. */
+  const reader = { load: async (): Promise<unknown> => undefined }
 
   // ── refs / collections ──
   const formRef = ref<any>()
@@ -315,7 +318,7 @@ export function useFormState(config: DocumentTypeConfig) {
   const companionNote = ref('')
 
   // ── pending changes ──
-  const { markSaved, markLoaded, isDirty: formDiffersFromStored, tryRestore } = usePendingChanges({
+  const { markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
     appId: 'invoicing',
     entityType: config.pendingEntityType,
     icon: config.pendingIcon,
@@ -337,6 +340,8 @@ export function useFormState(config: DocumentTypeConfig) {
     },
     isEdit: () => isEdit.value,
     entityId: () => route.params.id as string,
+    // #1808: a kept edit goes over the document as it is now, and says when somebody changed or issued it since.
+    record: { load: () => reader.load(), read: async () => (await getDocument(String(route.params.id))).invoice },
     // #1801: another type, or made from something else, is another new document: its form takes this one's place.
     opensAnother: (to, from) => !to.params.id && !from.params.id && newDocumentKey(to.query) !== newDocumentKey(from.query),
   })
@@ -363,21 +368,8 @@ export function useFormState(config: DocumentTypeConfig) {
   /** FR-35: a save was refused because a delivery changed the document meanwhile (409 `document_changed`): offer a reload. */
   const documentChanged = ref(false)
 
-  /** Bumped when the form takes a fresh clean state, so `isDirtyNow` reads it again. */
-  const cleanTick = ref(0)
-  /** #1801: the form shows a stored document's kept edits: they are not stored, though the guard counts from them. */
-  const showsKept = ref(false)
   /** The form differs from what is stored — always, for a document not saved yet. */
-  const isDirtyNow = computed(() => {
-    void cleanTick.value
-    if (!isEdit.value) return true
-    return showsKept.value || formDiffersFromStored()
-  })
-  /** What the form shows now is what is stored (it was just loaded: `markLoaded`); an edit from here is unsaved. */
-  function noteLoaded() {
-    showsKept.value = false
-    cleanTick.value++
-  }
+  const isDirtyNow = computed(() => !isEdit.value || unsaved.value)
 
   return {
     config, t, locale, route, router, appStore, showSuccess, showError, showSnackbar, feedback, formatCurrency,
@@ -393,7 +385,7 @@ export function useFormState(config: DocumentTypeConfig) {
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
-    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded, showsKept,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, mayWrite, noteRead, reader,
   }
 }
 

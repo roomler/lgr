@@ -432,7 +432,7 @@ const accountOptions = computed(() => store.accounts.map((a: any) => ({ _id: a._
 
 const form = ref<FixedAssetForm>(emptyForm())
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'accounting',
   entityType: 'fixedAsset',
   icon: 'mdi-domain',
@@ -444,6 +444,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadFixedAsset(), read: async () => (({ data }) => data.fixedAsset || data)(await httpClient.get(`${orgUrl()}/accounting/fixed-asset/${route.params.id}`)) }, // #1808
 })
 
 const rules = {
@@ -527,6 +528,7 @@ async function handleSubmit() {
   try {
     const body = payloadOf(form.value, { isEdit: isEdit.value, currency: orgCurrency.value })
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await httpClient.put(`${orgUrl()}/accounting/fixed-asset/${route.params.id}`, body)
     } else {
       await httpClient.post(`${orgUrl()}/accounting/fixed-asset`, body)
@@ -559,6 +561,7 @@ async function loadFixedAsset() {
     const { data } = await httpClient.get(`${orgUrl()}/accounting/fixed-asset/${route.params.id}`)
     const asset = data.fixedAsset || data
     // What it shows now is the clean state: a slow answer is not an unsaved change.
+    noteRead(data.fixedAsset || data)
     await markLoaded(() => {
       loaded.value = asset
       form.value = formOf(asset)

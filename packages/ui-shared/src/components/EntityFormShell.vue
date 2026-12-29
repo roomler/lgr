@@ -94,6 +94,8 @@
             <v-card v-else class="form-paper" rounded="lg" elevation="0">
               <!-- #1260: the form does not hold its record yet. -->
               <v-progress-linear v-if="recordLoading" indeterminate absolute location="top" color="primary" height="2" data-testid="form-record-load" />
+              <!-- #1808: a kept edit over a record somebody changed since. -->
+              <KeptRecordAlert />
               <!-- FR-31.8: a refused save, issue, delete or confirm is said here, and stays until it is closed or the
                    next action succeeds; a toast went after five seconds. -->
               <v-alert
@@ -187,6 +189,8 @@ import FormActionBar from './FormActionBar.vue'
 import EmptyState from './EmptyState.vue'
 import type { LoadFailure } from '../composables/load-failure'
 import { RECORD_LOAD_PENDING } from '../composables/record-load'
+import { KEPT_RECORD } from '../composables/kept-record'
+import KeptRecordAlert from './KeptRecordAlert.vue'
 import { focusFirstField, isMacPlatform, useFormShortcuts } from '../composables/form-shortcuts'
 import { capShows, type CapValue } from '../access/v-cap'
 
@@ -317,11 +321,13 @@ function toggleSidebar() {
  */
 const recordLoad = inject(RECORD_LOAD_PENDING, null)
 const recordLoading = computed(() => !!recordLoad?.value && !props.loadError)
+/** #1808: what is on the screen can be saved by nothing any more, so nothing is offered that would act on the stored one. */
+const kept = inject(KEPT_RECORD, null)
 
 // A record that did not load offers nothing to do with it: no Save, Issue, Delete or Print, and no shortcut. One
 // still loading shows them disabled, in their places (Ctrl+S and Ctrl+Enter skip a disabled action).
 const visibleActions = computed(() => {
-  if (props.loadError) return []
+  if (props.loadError || kept?.state.value === 'unsaved') return []
   const shown = (props.actions || []).filter(a => a.show !== false && capShows(a.cap))
   return recordLoading.value ? shown.map(a => ({ ...a, disabled: true, disabledHint: undefined })) : shown
 })

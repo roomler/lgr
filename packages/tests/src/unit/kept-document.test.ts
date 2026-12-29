@@ -201,10 +201,11 @@ describe('#1801: unsaved work of a document is not lost in silence', () => {
   })
 
   it('a stored document\'s entry from before keeps the notes the document has; one with notes of its own shows them', async () => {
-    db.inv3 = invoice('inv3', { printNote: 'stored', companionNote: 'stored too' })
+    db.inv3 = invoice('inv3', { issueDate: '2026-12-29', printNote: 'stored', companionNote: 'stored too' })
     const formData = note({ relatedInvoiceId: '' })
     for (const [over, shown] of [[{}, ['stored', 'stored too']], [{ printNote: 'typed', companionNote: '' }, ['typed', '']]] as const) {
       const f = await open('invoice', '/doc/inv3?restore=e1', { entityType: 'salesInvoice', formData: { ...formData, ...over } })
+      for (let i = 0; i < 10; i++) await settle() // the document is read first, and the entry goes over it (#1808)
       expect([f.doc.printNote.value, f.doc.companionNote.value]).toEqual([...shown])
       f.unmount()
     }

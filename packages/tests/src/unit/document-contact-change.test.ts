@@ -159,15 +159,12 @@ describe('a stored document restored from Pending Changes reads its state first 
     expect(repricesOnContactChange({ isNew: false, status: restored.status, docType: 'invoice' })).toBe(false)
   })
 
-  it('the form reads the state of a stored document before it restores, and the restore keeps its fields', () => {
+  it('the form reads a stored document before a kept edit goes over it, and restores nothing it could not read (#1808)', () => {
     const load = read('web/src/modules/invoicing/composables/document-form/parts/load.ts')
     const mount = load.slice(load.indexOf('function mountForm('))
-    const reads = mount.indexOf('if (isEdit.value && route.query.restore && !(await readRecordState())) return')
+    const reads = mount.indexOf('if (isEdit.value && !(await loadDocument())) return')
     expect(reads).toBeGreaterThan(-1)
     expect(reads).toBeLessThan(mount.indexOf('tryRestore()'))
-    // The read of the state assigns no field of the form.
-    const state = load.slice(load.indexOf('async function readRecordState('), load.indexOf('async function loadDocument('))
-    expect(state).toContain('takeRecordState(data.invoice)')
-    expect(state).not.toMatch(/\bform\.\w/)
+    expect(load.slice(load.indexOf('async function loadDocument('))).toContain('takeRecordState(inv)')
   })
 })
