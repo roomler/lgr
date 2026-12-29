@@ -573,6 +573,18 @@ describe('calculating a month', () => {
     expect((await (await call('POST', `run/${runId}/calculate`, hrToken, {})).json()).payrollRun.periodCode).toBe('202603')
   })
 
+  it('#1814: calculated without the Bulgarian engine it keeps nothing of it, so its payslips are of the new amounts', async () => {
+    const { calculatePayroll } = await import('services/biz/payroll.service')
+    const { getRepos } = await import('services/context')
+    const real = getRepos()
+    const orgs = Object.create(real.orgs)
+    orgs.findById = async (id: string) => { const org = await real.orgs.findById(id); return { ...org, settings: { ...org!.settings, payroll: undefined } } }
+    await calculatePayroll(runId, { ...real, orgs })
+    const run: any = await PayrollRun.findById(runId).lean()
+    expect([run.engine, run.periodCode, run.source, run.parametersAsOf, run.sealedItems]).toEqual([undefined, undefined, undefined, undefined, []])
+    expect((await call('POST', `run/${runId}/calculate`, hrToken, {})).status).toBe(200)
+  })
+
   it('answers 503 by name with no key, and stores nothing in clear instead', async () => {
     ;(config.personalData as any).kek = undefined
     clearVaultCache()

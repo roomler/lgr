@@ -443,7 +443,8 @@ describe('#1814: amounts belong to the period they were calculated for', () => {
       await PayrollRun.updateOne({ _id: run.id }, { $set: { status } })
       const before = await stored(run.id)
 
-      expect((await w.call('PUT', `/${run.id}`, { period: DECEMBER })).status).toBe(400)
+      const { status: refused, json } = await w.call('PUT', `/${run.id}`, { period: DECEMBER })
+      expect([refused, json.message]).toEqual([400, 'Can only edit draft or calculated payroll runs'])
       expect((await w.call('POST', `/${run.id}/calculate`)).status).toBe(400)
       expect(await stored(run.id)).toEqual(before)
     }
