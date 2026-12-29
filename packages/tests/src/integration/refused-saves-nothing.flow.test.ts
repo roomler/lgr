@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { mongoose } from 'db/connection'
@@ -8,6 +8,7 @@ import { createApiApp } from '../../../api/src/api'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { AuditLog, Code, Contact, Identity, InternalOrder, Org, Product, Tag, User, Warehouse, Workstation } from 'db/models'
+import * as restores from 'services/biz/backup/backup-restore.service'
 import { upsertTags } from 'services/biz/tag.service'
 
 /**
@@ -161,7 +162,25 @@ describe('a tag', () => {
   })
 })
 
+it('an empty tag is none: the record is saved, and says so', async () => {
+  const r = await call('POST', '/invoicing/contact', { companyName: 'Empty tag', type: 'customer', tags: ['', 'loyal'] })
+  expect([r.status, r.text.includes('Not saved')]).toEqual([200, false])
+  expect((await Tag.find({ orgId: org._id, type: 'contact', value: { $in: ['', 'loyal'] } }).lean()).map((t: any) => t.value)).toEqual(['loyal'])
+})
+
 describe('a duplicate on a model outside the table', () => {
+  for (const [what, path, name] of [['a restore', '/backup/restore/apply', 'applyRestore'], ['a look into a backup', '/backup/restore/inspect', 'inspectBundle']] as const) {
+    it(`${what} that meets one says it in the same words`, async () => {
+      const met = Object.assign(new Error(`E11000 duplicate key error collection: lgr.tags index: orgId_1_value_1 dup key: { orgId: ObjectId('${org._id}'), value: "x" }`), { code: 11000, keyPattern: { orgId: 1, value: 1 } })
+      const were = config.backup.sysAdmins, asked = spyOn(restores, name).mockImplementation((async () => { throw met }) as any)
+      config.backup.sysAdmins = ['admin@refused.test']
+      try {
+        const r = await call('POST', path, { source: { type: 'run', runId: String(new mongoose.Types.ObjectId()) }, inspectionId: 'x' })
+        expect([asked.mock.calls.length, r.status, r.json.detail, leaks(r.text)]).toEqual([1, 422, 'Not saved: another record already has the same "value"', []])
+      } finally { asked.mockRestore(); config.backup.sysAdmins = were }
+    })
+  }
+
   it('a fiscal year of the same start: still a 500, with a code, and neither the org\'s id nor the driver\'s text', async () => {
     const year = { name: 'FY', startDate: '2031-01-01', endDate: '2031-12-31' }
     expect((await call('POST', '/accounting/fiscal-year', year)).status).toBe(200)

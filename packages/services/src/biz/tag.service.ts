@@ -6,9 +6,10 @@ import { isDuplicate } from './duplicate-words.js'
  * Uses batch lookup (findMany with $in) to minimize DB queries.
  *
  * #1832: the record that carries them is saved already, so a tag that is there by now (named twice, or made by another save
- * at the same moment) is no refusal.
+ * at the same moment) is no refusal. Nor is an empty one, which is none.
  */
-export async function upsertTags(orgId: string, type: string, tags?: string[]): Promise<void> {
+export async function upsertTags(orgId: string, type: string, given?: string[]): Promise<void> {
+  const tags = given?.filter(v => v)
   if (!tags?.length) return
   const r = getRepos()
   const existing = await r.tags.findMany({ orgId, type, value: { $in: tags } } as any)
