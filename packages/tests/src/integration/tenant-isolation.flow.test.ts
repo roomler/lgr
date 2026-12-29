@@ -257,9 +257,9 @@ describe('cross-tenant reachability (gjovanov/lgr#31)', () => {
       if (status === 401 || status === 403) brokenForOwner.push(`${path} → ${status}`)
     }
 
-    // `backup/restores` is not here: it 403s its own admin too, by design — restore is
+    // `backup/restores` and `backup/safety-copies` (#1812; `restore-adds-only.flow` has who may) are not here: they 403 their own admin too, by design — restore is
     // gated on `BACKUP_SYS_ADMINS`, which is unset in tests. See backup.controller.ts:77.
-    expect(brokenForOwner.filter(p => !p.startsWith('/api/org/:orgId/backup/restores'))).toEqual([])
+    expect(brokenForOwner.filter(p => !/^\/api\/org\/:orgId\/backup\/(restores|safety-copies)/.test(p))).toEqual([])
   }, 120_000)
 
   it('the four formerly-inconclusive routes are now measurably denied', async () => {

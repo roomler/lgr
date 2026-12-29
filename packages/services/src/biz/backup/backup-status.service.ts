@@ -317,7 +317,7 @@ export async function readOrgRestores(orgId: string, from: Date, to: Date): Prom
 
     return rows.map((r): DigestRestore => ({
       mode: r.mode === 'replace' ? 'replace' : r.mode === 'merge' ? 'merge' : 'inspect',
-      status: r.status === 'completed' ? 'completed'
+      status: r.status === 'completed' || r.status === 'incomplete' ? r.status
         : r.status === 'rolled_back' ? 'rolled_back'
         : r.status === 'failed' ? 'failed'
         : 'running',

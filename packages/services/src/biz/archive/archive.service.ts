@@ -547,6 +547,7 @@ async function putBack(orgId: string, doc: { _id: unknown; currentPath: string; 
  * hold them. ⚠ Found by their content, never by day and name, which two papers can share (#1797). Streams until it finds them; writes nothing.
  */
 export async function readUnitMember(absolutePath: string, doc: { currentChecksum: string }): Promise<Buffer | null> {
+  let damaged = false
   for await (const line of iterateUnitLines(absolutePath)) {
     let rec: any
     try { rec = JSON.parse(line) } catch { continue }
@@ -557,11 +558,11 @@ export async function readUnitMember(absolutePath: string, doc: { currentChecksu
     // PV for years; bit rot and a truncated restore are both real, and handing back silently
     // wrong bytes for a fiscal document is the worst outcome this feature can produce.
     const got = createHash('sha256').update(buf).digest('hex')
-    if (rec.sha256 && got !== rec.sha256) {
-      throw new Error('the archived bytes do not match their recorded checksum')
-    }
-    return buf
+    if (got === rec.sha256) return buf
+    // The same paper can have been stored twice, and then it is here twice (#1812).
+    damaged = true
   }
+  if (damaged) throw new Error('the archived bytes do not match their recorded checksum')
   return null
 }
 

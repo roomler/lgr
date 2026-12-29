@@ -31,6 +31,23 @@ What is not its own stays, and the person is told. A name of our own (`.<id>.par
   Two real processes, 700 tries on ext4 and 420 on Windows, and 193 with one of them killed: none.
 - Proven by `one-name-two-papers.flow`, `private-names.flow` and `import-claims.flow`.
 
+## A restore says what became of its files (2026-12-29, #1812)
+
+- **The archive of a year** counted as good because it was on the disk. Damaged, or packed again without a paper, a merge did not bring the loose paper back,
+  and the report counted no document as without its file. Now both look into it, once a restore (`backup-files.service.ts#papersOnce`): each paper that it
+  holds whole is here, every other comes back loose, under a name of its own where another has its place. The document opens it, archived or not. An
+  archive that does not read to its end counts as empty. A good archive that comes back beside a damaged one is the one asked from then on.
+- **A Replace wrote a damaged file of the backup over a good one**, and the safety copy did not have the good one, as the backup's own checksum said that they
+  are equal. A damaged one is only written where nothing stands. Those that stayed are counted and named (`filesDamaged`), in a merge too.
+- **A Replace whose files stopped half way said "completed"**: 32 of 40 documents opened today's paper under last night's row. The run is `incomplete` now, with
+  `filesStopped` (after how many of how many), and so is one whose files bundle was cut or did not read, and a merge. The rows stay: the page names the
+  two ways on, the same backup again or the safety copy. `filesReplaced` counts those that were replaced, not those that would have been. The digest says it.
+- **The page offers the safety copies** that are there (`GET /backup/safety-copies`), to who may restore. Choosing one is choosing a source: the inspection, the
+  warnings, the typed name of a Replace and its refusals are the same. The copy that a failed restore was made from stays until a later one ended.
+- **A re-seed asks for the room of the files it keeps** before it replaces a row; a move, before its files. Both name the first 50 in their record and in
+  the organisation's audit log, where the count and the folder stood.
+- Proven by `restore-adds-only.flow`, `reseed.flow` and e2e `backup.spec`.
+
 ## A merge only adds files, and a Replace keeps those it writes over (2026-12-29, #1804)
 
 **The requirement** is FR-13.33's "A merge only adds files" in [`FR-13`](../fr/FR-13-backup-archive.md).

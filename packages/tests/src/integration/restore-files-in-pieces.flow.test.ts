@@ -137,8 +137,9 @@ describe('the files, put back in pieces', () => {
     expect(await filesOf.restoreFilesSidecar(bent(text.replace('2026-12-01/a.bin', '../../../a.bin')), s.orgId)).toMatchObject({ written: 1, refused: ['../../../a.bin'] })
     expect(existsSync(join(TMP, 'a.bin'))).toBe(false)
 
-    // Damaged is written and named, as it always was; one with no end is no file.
+    // Damaged is named, and written where nothing is (#1812); one with no end is no file.
     const middle = text.indexOf('"b64":"') + 11 * MB
+    rmSync(s.at('a.bin'))
     const damaged = await filesOf.restoreFilesSidecar(bent(text.slice(0, middle) + (text[middle] === 'A' ? 'B' : 'A') + text.slice(middle + 1)), s.orgId)
     expect([damaged.written, damaged.checksumFailures, s.read('a.bin')!.length]).toEqual([2, ['2026-12-01/a.bin'], large.length])
     rmSync(s.at('a.bin'))
@@ -227,7 +228,7 @@ describe('a files bundle that was cut', () => {
       rmSync(join(TMP, s.orgId, 'docs'), { recursive: true, force: true })
       writeFileSync(join(uploadStagingDir(s.orgId), uploadName(run.filesFilename, 2000 + back)), packedFiles.subarray(0, Math.floor(packedFiles.length * part)))
       const done = await restore(s, { type: 'upload', path: `uploads/${bundle}` })
-      expect([done.status, done.filesCut]).toEqual(['completed', back === 1 ? 1 : expect.any(Number)])
+      expect([done.status, done.filesCut]).toEqual(['incomplete', back === 1 ? 1 : expect.any(Number)])
       expect(done.warnings.filter((w: string) => /sidecar|outside/.test(w))).toEqual([])
       expect([1, 2, 3].filter(n => s.read(`${n}.bin`)).length).toBe(done.filesCut)
     }

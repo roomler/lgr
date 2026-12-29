@@ -175,6 +175,19 @@
             <div v-else class="text-body-2 text-medium-emphasis" data-testid="backup-upload-by-admin">{{ $t('backup.errors.backup_upload_by_admin') }}</div>
           </v-col>
         </v-row>
+        <!-- #1812: the way back from an earlier restore: the same steps and warnings as for any backup. -->
+        <v-select
+          v-if="safetyItems.length"
+          v-model="safetyPicked"
+          :items="safetyItems"
+          :label="$t('backup.safetyPick')"
+          :hint="$t('backup.safetyPickHint')"
+          persistent-hint
+          density="compact"
+          class="mt-4"
+          data-testid="backup-safety-pick"
+          @update:model-value="pickSafety"
+        />
         <template v-if="store.uploadPercent !== null">
           <v-progress-linear :model-value="store.uploadPercent" height="6" class="mt-3" color="primary" />
           <div class="text-caption mt-1" data-testid="backup-uploading">{{ $t('backup.uploading', { n: store.uploadPercent }) }}</div>
@@ -320,7 +333,7 @@
       <v-card-text>
         <div class="mb-2">
           <v-chip :color="store.lastRestore.status === 'completed' ? 'success' : 'error'" size="small" label>
-            {{ store.lastRestore.mode }} · {{ store.lastRestore.status }}
+            {{ store.lastRestore.mode }} · {{ named('backup.status', store.lastRestore.status) }}
           </v-chip>
           <span class="ml-3">{{ $t('backup.inserted') }}: {{ store.lastRestore.documentsInserted }}</span>
           <span class="ml-3">{{ $t('backup.deleted') }}: {{ store.lastRestore.documentsDeleted }}</span>
@@ -342,6 +355,15 @@
 
         <v-alert v-if="store.lastRestore.filesCut != null" type="error" variant="tonal" density="compact" class="mb-2" data-testid="restore-files-cut">
           {{ $t('backup.filesCut', { n: store.lastRestore.filesCut }) }}
+        </v-alert>
+
+        <!-- #1812: the rows are the backup's by now, and a document whose file did not come opens what was here before. -->
+        <v-alert v-if="store.lastRestore.filesStopped" type="error" variant="tonal" density="compact" class="mb-2" data-testid="restore-files-stopped">
+          {{ store.lastRestore.filesStopped.done ? $t('backup.filesStopped', { done: store.lastRestore.filesStopped.done, of: store.lastRestore.filesStopped.of ?? '?' }) : $t('backup.filesNone') }}
+        </v-alert>
+        <v-alert v-if="store.lastRestore.filesDamaged" type="warning" variant="tonal" density="compact" class="mb-2" data-testid="restore-files-damaged">
+          {{ $t('backup.filesDamaged', { n: store.lastRestore.filesDamaged }) }}
+          <div class="text-caption mt-1" style="overflow-wrap: anywhere">{{ (store.lastRestore.filesDamagedNames || []).slice(0, 10).join(', ') }}</div>
         </v-alert>
 
         <!-- #1804: what stayed, what has another name now, and what a replace took and keeps. -->
@@ -446,6 +468,7 @@ const sourceLabel = ref('')
 const uploadFile = ref<any>(null)
 /** #1744: the files bundle uploaded beside a backup: it is no backup to choose, the server finds it by its name. */
 const filesUploaded = ref('')
+const safetyPicked = ref<string | null>(null)
 const mode = ref<'merge' | 'replace'>('merge')
 const remap = ref(false)
 const restoreFiles = ref(false)
@@ -459,6 +482,11 @@ const variantItems = computed(() => [
   { title: named('backup.variantName', 'data'), value: 'data' },
   { title: named('backup.variantName', 'full'), value: 'full' },
 ])
+
+const safetyItems = computed(() => store.safetyCopies.map(c => ({
+  title: t(c.files ? 'backup.safetyItemFiles' : 'backup.safetyItem', { at: formatDateTime(c.at), mode: t(c.mode === 'replace' ? 'backup.modeReplace' : 'backup.modeMerge') }),
+  value: c.filename,
+})))
 
 const runHeaders = computed(() => [
   { title: t('backup.col.started'), key: 'startedAt' },
@@ -485,7 +513,7 @@ const reached = (run: any) =>
   (run.destinations || []).filter((d: any) => d.status === 'reached').map((d: any) => d.name)
 
 const statusColor = (s: string) =>
-  s === 'completed' ? 'success' : s === 'rolled_back' ? 'warning' : s === 'failed' || s === 'stopped' ? 'error' : 'info'
+  s === 'completed' ? 'success' : s === 'rolled_back' || s === 'incomplete' ? 'warning' : s === 'failed' || s === 'stopped' ? 'error' : 'info'
 
 function formatDateTime(v: string): string {
   if (!v) return ''
@@ -546,6 +574,17 @@ async function verify(run: any) {
 function pickRun(run: any) {
   source.value = { type: 'run', runId: run._id }
   sourceLabel.value = run.filename
+  safetyPicked.value = null
+  store.inspection = null
+}
+
+/** Its files are half of what it is for, so they are chosen with it, where it has some. */
+function pickSafety(filename: string) {
+  const copy = store.safetyCopies.find(c => c.filename === filename)
+  if (!copy) return
+  source.value = { type: 'path', path: copy.path }
+  sourceLabel.value = copy.filename
+  restoreFiles.value = copy.files
   store.inspection = null
 }
 
@@ -559,6 +598,7 @@ async function onUpload(f: any) {
   } else if (res?.path) {
     source.value = { type: 'upload', path: res.path }
     sourceLabel.value = res.filename
+    safetyPicked.value = null
     store.inspection = null
   }
 }
@@ -584,5 +624,6 @@ onMounted(async () => {
   accessKnown.value = true
   await store.listArchives()
   await store.listRestores()
+  await store.listSafetyCopies()
 })
 </script>

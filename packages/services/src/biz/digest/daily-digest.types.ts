@@ -331,7 +331,7 @@ export interface DigestOrgBackupRun {
  */
 export interface DigestRestore {
   mode: 'inspect' | 'merge' | 'replace'
-  status: 'completed' | 'failed' | 'rolled_back' | 'running'
+  status: 'completed' | 'incomplete' | 'failed' | 'rolled_back' | 'running'
   /** Who did it. The scheduler never restores; a restore always has a human behind it. */
   actor?: string
   /** The day the restored bundle was taken — how far back live data was reached into. */

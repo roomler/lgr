@@ -61,6 +61,7 @@ describe('what the page says of a restore that did not complete', () => {
     expect(adviceFor(back)).toBe('restore_way_back_failed')
     expect(adviceFor(row({ status: 'stopped', safetyFilename: 'before.zst' }))).toBe('restore_stopped')
     expect(adviceFor(row({ status: 'stopped' }))).toBe('restore_stopped_before')
+    expect(adviceFor(row({ status: 'incomplete' }))).toBe('restore_incomplete')
     for (const whole of [{ status: 'rolled_back', rollbackDetail: 'restored from the pre-restore safety bundle' }, { status: 'failed' }, { status: 'completed' }, { status: 'running' }, { status: 'stopped', mode: 'inspect' }]) expect(adviceFor(row(whole))).toBeNull()
   })
 

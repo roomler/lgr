@@ -66,7 +66,8 @@ export interface IRestoreRun extends Document {
   /** The org the bundle was taken FROM. Differs from `orgId` only on a remap (FR-13.32). */
   manifestOrgId?: string
   mode: 'inspect' | 'merge' | 'replace'
-  status: 'running' | 'completed' | 'failed' | 'rolled_back'
+  /** `incomplete` (#1812): the rows are the backup's, and its files stopped half way, were cut or did not read. */
+  status: 'running' | 'completed' | 'incomplete' | 'failed' | 'rolled_back'
   /** Where the bytes came from. `upload` bundles live in a staging directory, not the org's. */
   source: { type: 'run' | 'path' | 'upload'; runId?: string; path?: string; filename?: string }
   /** SHA-256 over the compressed artifact, as verified before any write (FR-13.31). */
@@ -124,6 +125,11 @@ export interface IRestoreRun extends Document {
   filesOwnName?: number
   /** #1804: files whose other bytes a Replace wrote over; they are beside its safety copy. */
   filesReplaced?: number
+  /** #1812: files that are damaged in the backup and did not come, as a file stands where they belong; and the names of the first ones. */
+  filesDamaged?: number
+  filesDamagedNames?: string[]
+  /** #1812: the files stopped before all of them were gone through: after how many, and of how many, where that is known. */
+  filesStopped?: { done: number; of?: number }
   /** Non-fatal observations: an older bundle, a `differing` count Merge left alone, and so on. */
   warnings: string[]
   /**
@@ -178,7 +184,7 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     orgId: { type: Schema.Types.ObjectId, ref: 'Org', required: true },
     manifestOrgId: String,
     mode: { type: String, required: true, enum: ['inspect', 'merge', 'replace'] },
-    status: { type: String, required: true, default: 'running', enum: ['running', 'completed', 'failed', 'rolled_back'] },
+    status: { type: String, required: true, default: 'running', enum: ['running', 'completed', 'incomplete', 'failed', 'rolled_back'] },
     source: {
       type: { type: String, required: true, enum: ['run', 'path', 'upload'] },
       runId: String,
@@ -212,6 +218,9 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     filesLeft: Number,
     filesOwnName: Number,
     filesReplaced: Number,
+    filesDamaged: Number,
+    filesDamagedNames: { type: [String], default: undefined },
+    filesStopped: { type: new Schema({ done: Number, of: Number }, { _id: false }), default: undefined },
     warnings: [String],
     admits: {
       type: new Schema({

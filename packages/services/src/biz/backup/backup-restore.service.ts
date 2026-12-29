@@ -40,14 +40,14 @@ import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
 import { lockLegalSeries, replaceRefusedHere } from '../home/series-lock.service.js'
-import { BackupRun, FiscalDevice, FiscalYear, Identity, Invoice, Org, RestoreRun, type IRestoreRun } from 'db/models'
+import { BackupRun, FiscalDevice, FiscalYear, Identity, Invoice, Org, RestoreRun } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import {
   PEOPLE_MODEL, buildBundle, bundledRows, bundleDir, shaOfFile, tenantCollections, bundleExclusion,
 } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
-import { assertRoomForFiles, assertUploadedSidecar, buildFilesSidecar, restoreFilesSidecar, verifyFilesSidecar } from './backup-files.service.js'
+import { assertRoomForFiles, assertUploadedSidecar, buildFilesSidecar, papersOnce, restoreFilesSidecar, verifyFilesSidecar } from './backup-files.service.js'
 import { normalizeStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
 import { hashDoc } from './row-hash.js'
@@ -58,6 +58,7 @@ import { asKept } from './restore-report.js'
 import { roomForRows, withinSafetyRoom } from './backup-room.js'
 import { filesBundlesOf, pruneRestoreHalves, pruneSafety } from './backup-uploads.js'
 import { countDangling } from './restore-dangling.js'
+import { filesBack } from './restore-files-back.js'
 import { insertDocs, putBack } from './restore-insert.js'
 import { assertOnlyRestore, keepAlive } from './restore-alive.js'
 import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, liveInviteCodes, membershipWarnings, rowsToWrite, sectionKept, untrustedPlan, withoutCredentials } from './restore-bounds.js'
@@ -569,8 +570,8 @@ async function restorePeople(rows: OpenedBundle, bundleDocs: any[], opts: { trus
   }
 }
 
-/** `replaced`: the files here that a Replace writes over. */
-interface FilesPlan { path?: string; onlyMissing: boolean; replaced?: Array<{ path: string; abs: string }>; problem?: Error }
+/** `replaced`: the files here that a Replace writes over. `files`: how many the bundle has. */
+export interface FilesPlan { path?: string; onlyMissing: boolean; replaced?: Array<{ path: string; abs: string }>; files?: number; problem?: Error }
 
 /**
  * #1744: the files bundle beside a backup, an uploaded one's too, looked at before anything is written. Throws only where the disk has
@@ -584,7 +585,7 @@ async function filesPlan(orgId: string, bundlePath: string, ofOrg: string, opts:
   const plan = { path: sidecar.path, onlyMissing }
   try {
     if (sidecar.uploaded) await assertUploadedSidecar(sidecar.path, ofOrg)
-    return { ...plan, replaced: await assertRoomForFiles(sidecar.path, orgId, { onlyMissing, keepsReplaced: !onlyMissing, besides: (await roomForRows(orgId)).making }) }
+    return { ...plan, ...await assertRoomForFiles(sidecar.path, orgId, { onlyMissing, keepsReplaced: !onlyMissing, besides: (await roomForRows(orgId)).making }) }
   } catch (e: any) {
     if (e?.code === 'restore_files_no_room') throw Object.assign(e, { message: `${e.message}. Nothing was changed` })
     return { ...plan, problem: e }
@@ -915,53 +916,22 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     }
 
     // ── FR-13.29/13.37: the files, and the ones that are not there ─────────────
-    let filesNote = ''
-    /** How many files came back from a files bundle that was cut. The page says it in its reader's language. */
-    let filesCut: number | undefined
-    /** #1804: what the page says of the files besides, in its reader's language too. */
-    let filesTold: Pick<IRestoreRun, 'filesLeft' | 'filesOwnName' | 'filesReplaced'> = {}
-    if (files) {
-      // A sidecar that is missing and one that is there but will not read back are different
-      // problems, and one catch used to report both as "no files sidecar".
-      if (!files.path) {
-        warnings.push('this bundle has no files sidecar — the document rows were restored without their files')
-      } else {
-        try {
-          if (files.problem) throw files.problem
-          filesBegun = true
-          const fr = await restoreFilesSidecar(files.path, String(orgId), { onlyMissing: files.onlyMissing, roomAsked: true })
-          filesNote = `${fr.written} files restored`
-          if (fr.cut) filesCut = fr.written
-          filesTold = { ...(fr.left && { filesLeft: fr.left }), ...(fr.ownName && { filesOwnName: fr.ownName }), ...(files.replaced?.length && { filesReplaced: files.replaced.length }) }
-          if (fr.checksumFailures.length) {
-            warnings.push(
-              `${fr.checksumFailures.length} restored files failed their checksum: ` +
-              fr.checksumFailures.slice(0, 10).join(', '),
-            )
-          }
-          if (fr.refused.length) {
-            warnings.push(`${fr.refused.length} entries in the files sidecar named a path outside this org and were refused`)
-          }
-          if (fr.blocked.length) warnings.push(`${fr.blocked.length} files did not come, because a folder stands where they belong: ${fr.blocked.slice(0, 10).join(', ')}`)
-          // The line a cut went through is one of them, and the cut is said already.
-          if (fr.unreadable && !fr.cut) warnings.push(`${fr.unreadable} entries in the files sidecar could not be read, and their files were not restored`)
-        } catch (e: any) {
-          warnings.push(`the files sidecar did not read back (${e?.message || e}) — some or all of the files were not restored`)
-        }
-      }
-    }
+    const papers = papersOnce()
+    filesBegun = !!files?.path && !files.problem
+    const back = files && await filesBack(orgId, files, papers)
+    if (back) warnings.push(...back.warnings)
 
-    const dangling = await countDangling(orgId)
+    const dangling = await countDangling(orgId, papers)
     if (dangling.count) {
       warnings.push(
         `${dangling.count} DocFile rows point at bytes that are not on the volume` +
-        (filesNote ? ` (${filesNote})` : ' — a data-only restore does not bring the documents themselves back'),
+        (back?.note ? ` (${back.note})` : ' — a data-only restore does not bring the documents themselves back'),
       )
     }
 
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: asKept({
-        status: 'completed',
+        status: back?.incomplete ? 'incomplete' : 'completed',
         manifestOrgId: String(manifest.orgId),
         bundleDate: manifest.date,
         bundleKind: manifest.kind,
@@ -974,8 +944,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
         danglingFiles: dangling.sample,
         danglingFileCount: dangling.count,
         warnings,
-        ...(filesCut === undefined ? {} : { filesCut }),
-        ...filesTold,
+        ...back?.told,
         ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
