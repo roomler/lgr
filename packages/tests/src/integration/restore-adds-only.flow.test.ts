@@ -125,6 +125,9 @@ async function shop(slug: string, may: { all?: boolean; caps: string[] } = { cap
 }
 const NONE = { left: 0, own: 0, without: 0, warnings: [] }
 
+/** The file of a year's archive, as the server names it. */
+const unitOf = (year: { name: string; _id: unknown }) => `archives/lgr-archive-${year.name}-${String(year._id)}.ndjson.zst`
+
 describe('a merge, as the page asks for it, by the shop\'s administrator', () => {
   it('leaves a document corrected today as it is, and brings back what was removed', async () => {
     const s = await shop('corrected')
@@ -257,7 +260,7 @@ describe('a merge, as the page asks for it, by the shop\'s administrator', () =>
     const before = await s.backup('2026-12-27')
     const pack = async () => expect((await archiveFiscalYear(s.orgId, String(year._id))).status).toBe('packed')
     await pack()
-    const unit = 'archives/lgr-archive-2023.ndjson.zst'
+    const unit = unitOf(year)
     // Archived since the backup.
     expect(await s.merged(before)).toEqual(NONE)
     expect(s.names()).toEqual([unit])
@@ -544,7 +547,6 @@ function bend(orgId: string, ...bent: Array<[was: string, is: string]>) {
 
 describe('the archive of a year that lacks a paper (#1812)', () => {
   const OLD = '2023-04-11'
-  const UNIT = 'archives/lgr-archive-2023.ndjson.zst'
   /** Three papers of an old year, a backup that has them loose, and the year archived since. */
   async function archived(slug: string) {
     const s = await shop(slug)
@@ -553,12 +555,12 @@ describe('the archive of a year that lacks a paper (#1812)', () => {
     const loose = await s.backup('2026-12-27')
     const pack = async () => expect((await archiveFiscalYear(s.orgId, String(year._id))).status).toBe('packed')
     await pack()
-    const unit = join(s.root, UNIT)
-    return { s, ids, loose, pack, unit, all: () => Promise.all(ids.map(id => s.opens(id).catch((e: Error) => `refused: ${e.message}`))) }
+    const UNIT = unitOf(year), unit = join(s.root, UNIT)
+    return { s, ids, loose, pack, unit, UNIT, all: () => Promise.all(ids.map(id => s.opens(id).catch((e: Error) => `refused: ${e.message}`))) }
   }
 
   it('damaged on the disk: the papers come back loose and open, and a backup that has none of them is told', async () => {
-    const { s, ids, loose, unit, all } = await archived('broken-unit')
+    const { s, ids, loose, unit, UNIT, all } = await archived('broken-unit')
     const packed = await s.backup()
     writeFileSync(unit, readFileSync(unit).fill(0x41, 30, 60))
     // A backup of the rows alone brings no file, and says how many documents are without one.
@@ -576,7 +578,7 @@ describe('the archive of a year that lacks a paper (#1812)', () => {
   })
 
   it('one paper in it damaged: that one comes, the others stay where they are', async () => {
-    const { s, loose, unit, all } = await archived('broken-paper')
+    const { s, loose, unit, UNIT, all } = await archived('broken-paper')
     const text = zstdDecompressSync(readFileSync(unit)).toString()
     writeFileSync(unit, zstdCompressSync(Buffer.from(text.replace(Buffer.from('the second').toString('base64'), Buffer.from('the s?cond').toString('base64')))))
     expect(await s.merged(loose)).toEqual(NONE)
@@ -606,7 +608,7 @@ describe('the archive of a year that lacks a paper (#1812)', () => {
     const ids = [await s.store('scan.pdf', 'the same paper', OLD), await s.store('other.pdf', 'the same paper', OLD)]
     const year = await FiscalYear.create({ orgId: s.orgId, name: '2023', startDate: new Date('2023-01-01'), endDate: new Date('2023-12-31'), status: 'locked' } as any)
     expect((await archiveFiscalYear(s.orgId, String(year._id))).fileCount).toBe(2)
-    const unit = join(s.root, UNIT)
+    const unit = join(s.root, unitOf(year))
     const text = zstdDecompressSync(readFileSync(unit)).toString()
     writeFileSync(unit, zstdCompressSync(Buffer.from(text.replace(Buffer.from('the same paper').toString('base64'), Buffer.from('the s?me paper').toString('base64')))))
     expect(await Promise.all(ids.map(s.opens))).toEqual(['the same paper', 'the same paper'])
