@@ -69,7 +69,7 @@ const inOrder = (a: Step, b: Step): number => a.at - b.at || (a.id < b.id ? -1 :
 const moves = (s: Step): number => s.lines.reduce((sum, l) => sum + (s.into ? l.quantity : -l.quantity), 0)
 
 /** `moveLevel`'s rule, over what stands. */
-function replay(from: Level, steps: Step[]): Level {
+function replay(from: Level, steps: Array<Pick<Step, 'into' | 'lines'>>): Level {
   let { quantity, avgCost } = from
   for (const s of steps) for (const l of s.lines) {
     if (s.into && l.quantity > 0) avgCost = quantity > 0 ? (quantity * avgCost + l.quantity * l.cost) / (quantity + l.quantity) : l.cost
@@ -109,6 +109,28 @@ export function worthMoreThan(original: Pick<IStockMovement, 'toWarehouseId' | '
     is += quantity * back
   }
   return Math.abs(is) - Math.abs(was)
+}
+
+/** What a receipt's lines are worth together, as its valuation entry says it. */
+export const linesWorth = (m: Pick<IStockMovement, 'lines'>): number =>
+  m.lines.reduce((sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.resolvedUnitCost ?? l.unitCost) || 0), 0)
+
+/**
+ * #1841: what a receipt's goods lost where they came onto a level below zero: what came in sets the average alone there, so
+ * the level is worth less, or more, than what it was and what came. 0 from a level at 0 or above.
+ */
+export function lostBelowZero(m: Pick<IStockMovement, 'toWarehouseId' | 'lines'>): number {
+  if (!m.toWarehouseId) return 0
+  let lost = 0
+  for (const first of m.lines) {
+    const found = first.levelBefore
+    if (!found || !(found.quantity < -EPS)) continue
+    const its = m.lines.filter(l => idOf(l.productId) === idOf(first.productId))
+    const lines = its.map(l => ({ quantity: Number(l.quantity) || 0, cost: Number(l.resolvedUnitCost ?? l.unitCost) || 0 }))
+    const end = replay({ quantity: found.quantity, avgCost: found.avgCost }, [{ into: true, lines }])
+    lost += found.quantity * found.avgCost + linesWorth({ lines: its }) - end.quantity * end.avgCost
+  }
+  return lost
 }
 
 export interface TakenBack {

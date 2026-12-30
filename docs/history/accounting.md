@@ -817,3 +817,25 @@ server's rule since at least February 2026; no organisation in production had a 
   contracts, absences and reliefs, the organisation's rates and engine, a parameter's row. Calculate again takes them
   in. ⚠ Approval does not compare them on purpose: a run of November is approved in December, and a leaver or a raise of
   December would refuse it, and calculated again it would lose the leaver.
+
+## Received goods corrected after their stock entry was made (2026-12-30, #1841)
+
+A bill of 3,200 pieces entered at 0.9509 and corrected to 0.0951 left its stock entry at 3,042.88, with 304.32 on the shelf. A receipt by
+hand refused the edit instead.
+
+- **Now** both take the correction, and an entry for the difference goes with it (`services/biz/postings/movement-correction.ts`).
+  An organization without stock accounts gets none, and nothing on its documents is different.
+
+| 10 at 30.00 beside 100 at 2.00, corrected to 3.00 (else as said) | bill before: account, shelf | by hand before | now, both |
+|---|---|---|---|
+| nothing sold; the entry posted, or a draft | 500, 230 | refused | 230, 230 |
+| the entry still owed | 230, 230 | refused | 230, 230 |
+| 100 at 3.00, 40 sold, corrected to 1.00 | 180, 60 | refused | 60, 60 |
+| 100 at 3.00, all sold, corrected to 1.00 | 0, 0 | refused | 0, 0, no entry |
+| the same, then voided | -300, -100 | refused | -100, -100 |
+| came in at nothing, priced at 3.00 | 200, 230 | 200, 230 | 230, 230 |
+| 5 sold before 10 came at 30.00, corrected to 3.00 | 290, 15 | refused | 20, 15, as if it had come at 3.00 |
+| the books of the day and of today closed | 500, 230 | refused | refused, said before the edit |
+
+- A sale booked at the old cost is not costed again, and the bill's own entry (payable, expense, VAT) stays as posted.
+- Tests: `integration/price-corrected-after-entry.flow.test.ts`, with random orders of receipts, corrections, sales and voids.

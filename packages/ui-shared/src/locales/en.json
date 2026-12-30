@@ -1156,7 +1156,7 @@
           "period_closed": "{count} automatic journal entry waits as a draft: its fiscal period is closed. Post it once the period is open again, or date it into an open one. | {count} automatic journal entries wait as drafts: their fiscal period is closed. Post them once it is open again, or date them into an open one.",
           "unbalanced": "{count} automatic journal entry waits as a draft: its debits and credits differ. Check the document, correct the entry's lines, then post it. | {count} automatic journal entries wait as drafts: their debits and credits differ. Check the document, correct the entry's lines, then post it.",
           "ready": "{count} automatic journal entry was corrected and is ready to post. | {count} automatic journal entries were corrected and are ready to post.",
-          "original_held": "{count} automatic journal entry waits as a draft: it reverses an entry that is not posted yet. Post that one first. | {count} automatic journal entries wait as drafts: each reverses an entry that is not posted yet. Post that one first."
+          "original_held": "{count} automatic journal entry waits as a draft: it reverses or corrects an entry that is not posted yet. Post that one first. | {count} automatic journal entries wait as drafts: each reverses or corrects an entry that is not posted yet. Post that one first."
         },
         "show": "Show",
         "hide": "Hide",
@@ -1195,7 +1195,7 @@
           "ready": "Corrected and ready to post.",
           "correctLines": "The document's lines do not add up to its total: check the document, correct this entry's lines, then post it.",
           "voidOriginal": "It reverses {entry}, which does not balance either: void that one instead.",
-          "original_held": "It reverses {entry}, which is not posted yet: post that one first."
+          "original_held": "It reverses or corrects {entry}, which is not posted yet: post that one first."
         }
       }
     },
@@ -4574,6 +4574,9 @@
       "edit_referenced": "{movementNumber} belongs to {document}: change it there, with its document.",
       "edit_imported": "{movementNumber} was booked from the imported document {document}: correct it at its source.",
       "edit_posted": "{movementNumber} has its journal entry: revert it instead, which takes the entry back too.",
+      "edit_entry_day": "{movementNumber} has its journal entry of {day}: its date stays. To receive it on another day, revert it.",
+      "edit_entry_closed": "{movementNumber} has its journal entry of {day}. The books of that day and of today are closed, so the difference cannot be booked: open one of the two periods first. Nothing was changed.",
+      "edit_entry_accounts": "{movementNumber} has its journal entry {entryNumber}, and no stock accounts are set to book the difference on: set them in the accounting settings first. Nothing was changed.",
       "edit_layered_costing": "„{product}“ ({sku}) is costed {method}: an edit restores only an average cost. Nothing was changed.",
       "edit_count_warehouse": "{movementNumber} came with inventory count {countNumber}: its warehouse stays as it is.",
       "cost_unknown": "The cost of „{product}“ ({sku}) is not known, so nothing was saved. Ask somebody whose role sees costs to enter its purchase price, or this movement.",

@@ -72,6 +72,10 @@ export const STOCK_REFUSAL_CODES = [
   'edit_referenced',
   'edit_imported',
   'edit_posted',
+  // #1841: a receipt whose stock entry the edit's difference could not follow, and its day, which stays.
+  'edit_entry_day',
+  'edit_entry_closed',
+  'edit_entry_accounts',
   'edit_layered_costing',
   'edit_count_warehouse',
   'edit_short_stock',

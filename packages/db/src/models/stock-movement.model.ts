@@ -95,6 +95,11 @@ export interface IStockMovement extends Document {
    * An edit and a revert each name the revision they read, so neither acts on lines the other changed meanwhile.
    */
   revision?: number
+  /**
+   * #1841: what the shelf did not take of the corrections of these received goods, sold by then: their entries say it, and the
+   * entry that takes the goods back must (`services/biz/postings/movement-correction`). In no answer: it is a cost.
+   */
+  correctedBeyond?: number
   editedAt?: Date
   editedBy?: Types.ObjectId
   /**
@@ -177,6 +182,7 @@ const stockMovementSchema = new Schema<IStockMovement>(
     reversedAt: Date,
     reversalOf: { type: Schema.Types.ObjectId, ref: 'StockMovement' },
     revision: Number,
+    correctedBeyond: { type: Number, select: false },
     editedAt: Date,
     editedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     pricesAt: Date,

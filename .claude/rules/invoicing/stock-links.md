@@ -197,8 +197,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ **An edit of an issued document's lines re-books the movements it booked itself** (`document/document-stock.ts`,
   from `updateDocument`), in place under their own numbers: `editBookedMovement` with `forDocument`, which lifts the
-  holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
-  edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
+  holder refusal and the posted one (a dispatch's or a return's valuation entry stays as posted, as the document's own entry
+  does after an edit; a bill's follows, #1841, `accounting/stock-entries.md`). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
   names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
   receipt by its costs too: a price changed on an invoice books nothing again, a rate or a currency changed on a bill books its
   goods at the new one (#1784).

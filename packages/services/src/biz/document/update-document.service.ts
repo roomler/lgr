@@ -30,7 +30,7 @@ import { dateLeavesNumberYear } from '../number-year-lock.js'
 import { isPendingNumber } from '../cash-register/pending-number.js'
 import { logger } from '../../logger/logger.js'
 import { carryDocumentParty } from './movement-party.js'
-import { documentStockRefusal, editBelowZero, followDocumentStock, recostDueOf, recostMark } from './document-stock.js'
+import { documentStockRefusal, editBelowZero, editEntryRefusal, followDocumentStock, recostDueOf, recostMark } from './document-stock.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { changeDocumentParty, givenAddress, isPartyOnlyBody } from './party-change.js'
 import { refuse, Refused } from './refused.js'
@@ -259,6 +259,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     const stockRefused = await documentStockRefusal(orgId, existing, { ...existing, ...body })
     if (stockRefused) return refuse(422, stockRefused)
   }
+  // #1841: goods whose cost moves take their stock entry with them, or the edit is not taken.
+  const entryRefused = existing.status === 'draft' ? null : await editEntryRefusal(orgId, existing, { ...existing, ...body })
+  if (entryRefused) return refuse(409, { ...entryRefused.params, code: entryRefused.code, message: entryRefused.message })
   if (body.paymentMethod === 'cash_on_delivery' && await owedByMovingToDelivery(orgId, existing)) {
     body.deliveryReceiptOwed = true
   }

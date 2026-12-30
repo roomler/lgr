@@ -9,6 +9,7 @@ import { discountMoved } from '../bill-net-price.js'
 import { isSupplierBill } from '../bill-stock-receipt.service.js'
 import { receiptsOverlapping } from '../receipt-bill.service.js'
 import { billBelowZero, type BelowZeroQuestion } from '../price-below-zero.js'
+import { receiptBooksOf, type StockEntryRefusal } from '../postings/movement-correction.js'
 import { logger } from '../../logger/logger.js'
 
 /**
@@ -172,6 +173,23 @@ export async function editBelowZero(orgId: string, before: IInvoice, after: IInv
   const below = await billBelowZero(orgId, after, before)
   const planned = below && await planOf(orgId, before, after)
   return planned && 'plan' in planned ? below : null
+}
+
+/**
+ * #1841: why an edit that books received goods again is refused for their stock entry: its difference could not be booked
+ * (the books of the entry's day and of today are closed). Asked before the document is written; null where nothing is in the way.
+ */
+export async function editEntryRefusal(orgId: string, before: IInvoice, after: IInvoice): Promise<StockEntryRefusal | null> {
+  if (stockKindOf(after).type !== 'receipt') return null
+  const steps = await stockFollowSteps(orgId, before, after)
+  if (!steps || 'refusal' in steps) return null
+  for (const step of steps) {
+    if (step.action !== 'edit') continue
+    const m = await getRepos().stockMovements.findOne({ orgId, movementNumber: step.movementNumber! })
+    const books = m && await receiptBooksOf(orgId, m)
+    if (books && 'refusal' in books) return books.refusal
+  }
+  return null
 }
 
 /** One warehouse's change, as `followDocumentStock` would make it: quantities by article id, before and after. */

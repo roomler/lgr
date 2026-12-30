@@ -484,7 +484,7 @@ export async function createMovementValuationEntry(
     }, opts)
 
     // Link JE back to movement
-    await repos.stockMovements.update(movement.id, { journalEntryId: je.id } as any)
+    await repos.stockMovements.update(movement.id, { journalEntryId: je.id } as any, { session: opts.session })
 
     return je
   } catch (err: any) {
@@ -492,6 +492,49 @@ export async function createMovementValuationEntry(
     if (opts.postingKey) throw err
     return null
   }
+}
+
+/**
+ * #1841: the entry of what a correction of received goods changed (`postings/movement-correction.ts`), beside the `entry` it
+ * corrects (null: the goods came in at nothing and had none). Below zero, the goods are worth that much less. It is what
+ * that entry is in: posted, a draft, or held with it.
+ */
+export async function createMovementCorrectionEntry(
+  orgId: string,
+  c: {
+    movement: { id: string; movementNumber: string }; entry: IJournalEntry | null; amount: number
+    accounts: { inventory: string; other: string }; date: Date; status: IJournalEntry['status']; journalId?: string; createdBy: string
+  },
+  repos: RepositoryRegistry,
+  opts: PostingOptions,
+): Promise<IJournalEntry> {
+  const { movement, entry, date } = c
+  const more = c.amount > 0, amount = Math.abs(c.amount)
+  const said = `Correction${entry ? ` of ${entry.entryNumber}` : ''}: ${movement.movementNumber}`
+  const lines = [
+    buildLine(c.accounts.inventory, said, more ? amount : 0, more ? 0 : amount, 'EUR', 1),
+    buildLine(c.accounts.other, said, more ? 0 : amount, more ? amount : 0, 'EUR', 1),
+  ]
+  const posted = c.status === 'posted'
+  return createPostingEntry(repos, orgId, {
+    orgId,
+    journalId: entry?.journalId ?? c.journalId,
+    entryNumber: await nextJournalEntryNumber(orgId, date),
+    date,
+    fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
+    description: said,
+    type: 'standard',
+    status: posted ? 'posted' : 'draft',
+    lines,
+    ...baseTotals(lines),
+    sourceModule: 'warehouse',
+    sourceId: movement.id,
+    createdBy: c.createdBy,
+    ...(posted ? { postedBy: c.createdBy, postedAt: new Date() } : {}),
+    ...(entry?.heldBack
+      ? { heldBack: { code: 'original_held', reason: `It corrects ${entry.entryNumber}, which is held itself: post ${entry.entryNumber} first, then this one.`, at: new Date(), originalId: entry.id } }
+      : {}),
+  }, opts)
 }
 
 /**

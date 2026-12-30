@@ -176,13 +176,24 @@ export class ReversalStandsError extends JournalEntryRefusedError {
 export const RETIRED = 'retired:'
 
 /**
+ * #1841: the posting key of an entry that corrects a receipt's stock entry, before the entry's id and the movement's revision
+ * (`postings/movement-correction.ts`).
+ */
+export const CORRECTED = 'corrected:'
+
+/**
  * #1467: the reversals of an entry, by each link a reversal carries: `reverses` (#1467, on every reversal
  * `createReversalEntry` makes), `heldBack.originalId` (one held for a held original before #1467) and the key of a
- * withdrawn payment's (`retired:<id>`). Each branch names the org, so each reads its own index.
+ * withdrawn payment's (`retired:<id>`). Each branch names the org, so each reads its own index. #1841: and the entries that
+ * correct it, which go the way it goes too. ⚠ They are not told by `reversedIdOf`: each stands in the books beside it.
  */
 const reversalsOf = (orgId: string, originalId: string): Filter<IJournalEntry> => ({
-  $or: [{ orgId, reverses: originalId }, { orgId, 'heldBack.originalId': originalId }, { orgId, postingKey: `${RETIRED}${originalId}` }],
-})
+  $or: [{ orgId, reverses: originalId }, { orgId, 'heldBack.originalId': originalId }, { orgId, postingKey: `${RETIRED}${originalId}` },
+    { orgId, ...correctionsFor(originalId) }],
+} as Filter<IJournalEntry>)
+/** The entries that correct this one, or the receipt of this id. */
+export const correctionsFor = (id: string): Record<string, unknown> => ({ postingKey: { $regex: `^${CORRECTED}${id}:` } })
+const corrects = (entry: Pick<IJournalEntry, 'postingKey'>): boolean => String(entry.postingKey ?? '').startsWith(CORRECTED)
 /**
  * #1465: the reversals held for an entry, which go the way it goes (#1467: of either kind, `original_held` or a withdrawn
  * payment's held `period_closed`). A draft deleted or voided, or an entry voided, is out of the books for good, and its
@@ -218,14 +229,17 @@ async function unpostBalancesIn(entry: IJournalEntry, session: ClientSession, r:
  * posted ones voided.
  */
 async function reversalsGoWithIn(entry: IJournalEntry, session: ClientSession, r: RepositoryRegistry): Promise<IJournalEntry[]> {
+  // #1841: an entry that corrects this one may be undone by a reversal of its own, which goes with it.
+  const corrections = await r.journalEntries.findMany({ orgId: entry.orgId, status: { $ne: 'voided' }, ...correctionsFor(entry.id) } as Filter<IJournalEntry>, undefined, { session })
   await r.journalEntries.updateMany(heldFor(entry.orgId, entry.id), VOIDED, { session })
   const posted = await r.journalEntries.findMany({ status: 'posted', ...reversalsOf(entry.orgId, entry.id) }, undefined, { session })
   for (const reversal of posted) {
     const closed = await closedPeriodReason(entry.orgId, reversal.date, r)
-    if (closed) throw new PeriodClosedError(`${entry.entryNumber} is undone by its reversal ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: ${closed}`)
+    if (closed) throw new PeriodClosedError(`${entry.entryNumber} is ${corrects(reversal) ? 'corrected by' : 'undone by its reversal'} ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: ${closed}`)
     const voided = await r.journalEntries.updateInOrg(reversal.id, entry.orgId, VOIDED, { status: 'posted' }, { session })
     if (voided) await unpostBalancesIn(reversal, session, r)
   }
+  for (const correction of corrections) posted.push(...await reversalsGoWithIn(correction, session, r))
   return posted
 }
 
@@ -274,10 +288,12 @@ export async function deleteDraftEntry(orgId: string, entryId: string, repos?: R
     }
     const posted = await r.journalEntries.findOne({ status: 'posted', ...reversalsOf(orgId, entryId) }, { session })
     if (posted) {
+      if (corrects(posted)) throw new ReversalStandsError(`${entry.entryNumber} is corrected by ${posted.entryNumber}, which is posted: post ${entry.entryNumber} too, or void ${posted.entryNumber} first.`)
       throw new ReversalStandsError(`${entry.entryNumber} is undone by its reversal ${posted.entryNumber}, which is posted: post ${entry.entryNumber}, which ${posted.entryNumber} then undoes, or void ${posted.entryNumber} first.`)
     }
+    const corrections = await r.journalEntries.findMany({ orgId, status: 'draft', ...correctionsFor(entryId) } as Filter<IJournalEntry>, undefined, { session })
     const deleted = await r.journalEntries.deleteInOrg(entryId, orgId, { status: 'draft' }, { session })
-    if (deleted) await r.journalEntries.deleteMany(heldFor(orgId, entryId), { session })
+    if (deleted) for (const id of [entryId, ...corrections.map(c => c.id)]) await r.journalEntries.deleteMany(heldFor(orgId, id), { session })
     return deleted
   })
 }
@@ -434,7 +450,7 @@ export async function voidJournalEntry(entryId: string, repos?: RepositoryRegist
   if (closed) {
     const reversal = await r.journalEntries.findOne({ status: 'posted', ...reversalsOf(entry.orgId, entry.id) })
     throw new PeriodClosedError(reversal
-      ? `${entry.entryNumber} and its reversal ${reversal.entryNumber}, which goes with it, are voided together, and ${entry.entryNumber}'s books are closed: ${closed}`
+      ? `${entry.entryNumber} and ${corrects(reversal) ? 'its correction' : 'its reversal'} ${reversal.entryNumber}, which goes with it, are voided together, and ${entry.entryNumber}'s books are closed: ${closed}`
       : closed)
   }
 
