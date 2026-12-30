@@ -14,7 +14,7 @@ import { settleDevice } from '../../../api/src/invoicing/lib/cash-register-till.
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
-import { around } from '../helpers/two-runs'
+import { around, renewals } from '../helpers/two-runs'
 import { draftOf, line, pay, raw, receiptsOf, send, sessionOf, until } from '../helpers/receipt-world'
 import { dead, failed, opens, print, printed, read } from '../helpers/unsent-world'
 
@@ -649,7 +649,10 @@ describe('a print that fails ends its own attempt, never one another run began s
     await set(first._id, { leaseUntil: PAST() })
     w.sim!.lastDocNumber++
     const HELD = (u: any) => u?.$set?.['register.fiscal.inDoubt'] === true
-    stillAtWork(await around(HELD, id => set(id, { 'register.fiscal.attemptedAt': OTHERS, leaseUntil: lease }), press))
+    const its = renewals()
+    try {
+      stillAtWork(await around(HELD, async id => { await its.landed(); await set(id, { 'register.fiscal.attemptedAt': OTHERS, leaseUntil: lease }) }, press))
+    } finally { its.undo() }
     const [receipt] = await receiptsOf(inv.id)
     theirs(receipt)
     // The other run's lease is its own.

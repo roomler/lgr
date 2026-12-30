@@ -66,7 +66,7 @@ import { receiptTookMoney, refundGaveMoney } from './counting.js'
 import { toPosTransaction } from './mapping.js'
 import { hasReceiptNumber, receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { MONEY_DOCUMENT_TYPES, PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
-import { holdEnough, leftByRate, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
+import { holdEnough, leftByRate, newestFirst, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
 import type { RegisterPrinter } from './printer.js'
 import { grossByRate, receiptedByRate, refundBody, splitByRate, type ReceiptBody } from './receipt-lines.js'
 import { receiptMode } from './receipt-mode.js'
@@ -956,7 +956,7 @@ export const citeableElsewhere = (cited: any[], deviceNumber: string) =>
 /** The devices that could reverse these, the one a refund draws on first at the head: what holds money, newest first. */
 export function devicesThatCite(cited: any[]): string[] {
   const empty = (r: any) => (leftByRate(r).size ? 0 : 1)
-  const order = cited.filter(r => isTextReceipt(r) || hasReceiptNumber(r)).reverse().sort((a, b) => empty(a) - empty(b))
+  const order = newestFirst(cited.filter(r => isTextReceipt(r) || hasReceiptNumber(r))).sort((a, b) => empty(a) - empty(b))
   return [...new Set<string>(order.map(r => r.register?.fiscalDeviceNumber).filter(Boolean))]
 }
 

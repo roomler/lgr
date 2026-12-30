@@ -73,19 +73,29 @@ export function holdEnough(need: ByRate, cited: any[]): boolean {
   return [...need].every(([rate, cents]) => lefts.reduce((s, l) => s + (l.get(rate) || 0), 0) >= cents)
 }
 
+/** When a receipt was made. One a person brought is its invoice (`broughtReceipt`), and has the second its id says. */
+const madeAt = (c: any): number => c.createdAt ? new Date(c.createdAt).getTime() : parseInt(String(c._id).slice(0, 8), 16) * 1000
+
+/**
+ * The receipts behind a refund, the newest first: by the moment each was made, and by their ids within one millisecond, so
+ * that it is the same order every time. ⚠ Not by the ids alone (#1852): an id knows the second, and within it the order is
+ * that of a counter that begins again from zero, or of two processes' random parts. The older receipt then went back first.
+ */
+export const newestFirst = (cited: any[]): any[] => [...cited].sort((a, b) => madeAt(b) - madeAt(a) || (String(a._id) < String(b._id) ? 1 : -1))
+
 /**
  * §2.5, which receipt a refund draws on next: the newest with enough left for all of it. A refund larger
  * than any one's remainder takes what the newest with anything left can give, and the next storno the
  * rest. Null when nothing holds any of it.
  */
 export function drawOn(need: ByRate, cited: any[]): { cited: any; take: ByRate } | null {
-  const newestFirst = [...cited].sort((a, b) => (String(a._id) < String(b._id) ? 1 : -1))
-  const whole = newestFirst.find(c => {
+  const receipts = newestFirst(cited)
+  const whole = receipts.find(c => {
     const left = leftByRate(c)
     return [...need].every(([rate, cents]) => (left.get(rate) || 0) >= cents)
   })
   if (whole) return { cited: whole, take: new Map(need) }
-  for (const c of newestFirst) {
+  for (const c of receipts) {
     const left = leftByRate(c)
     const take: ByRate = new Map()
     for (const [rate, cents] of need) {

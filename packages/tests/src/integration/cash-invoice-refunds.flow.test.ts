@@ -160,7 +160,11 @@ async function issuedNote(w: TillWorld, inv: { id: string; contactId: string }, 
 async function paidInParts(w: TillWorld, amounts: number[], o: Parameters<typeof draftOf>[1] = {}) {
   const d = await draftOf(w, { method: 'bank_transfer', ...o })
   expect((await send(w, d.id)).status).toBe(200)
-  for (const amount of amounts) expect((await pay(w, d.id, amount)).status).toBe(200)
+  for (const amount of amounts) {
+    expect((await pay(w, d.id, amount)).status).toBe(200)
+    // Each its own moment: a refund draws on the newest, and two of one millisecond have none (#1852).
+    for (const paid = Date.now(); Date.now() === paid;) await Bun.sleep(1)
+  }
   return { ...d, receipts: await receiptsOf(d.id) }
 }
 
@@ -3889,6 +3893,21 @@ describe('an issue whose refund stopped after a part printed says how much went 
     expect(answer.json.refunded).toBe(10)
     expect(answer.json.stornos.map((s: any) => s.state)).toEqual(['printed', 'unknown'])
     expect(notice).toEqual({ key: 'cashRegister.receipt.issuedPartlyRefunded', takesPayment: false })
+  })
+
+  it('#1852: the newest goes back first though the ids began again from zero between the two payments', async () => {
+    const w = await tillWorld(app)
+    const inv = await draftOf(w, { method: 'bank_transfer' })
+    expect((await send(w, inv.id)).status).toBe(200)
+    // Both in one second, which is all an id knows of the time.
+    while (Date.now() % 1000 > 100) await Bun.sleep(5)
+    expect((await pay(w, inv.id, 14)).status).toBe(200)
+    // What a process's id counter does once in 16 million: on CI it fell between two such payments.
+    ;(Invoice.base.Types.ObjectId as any).index = 0xfffffe
+    expect((await pay(w, inv.id, 10)).status).toBe(200)
+    const note = await noteOn(w, inv)
+    const r = await send(w, note.id)
+    expect([r.status, r.json.stornos.map((s: any) => s.amount)]).toEqual([200, [10, 14]])
   })
 
   it('a retry that finds a part printed and the next one refused: the same on its own path', async () => {
