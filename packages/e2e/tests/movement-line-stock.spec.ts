@@ -163,3 +163,20 @@ test('the first warehouse\'s answer, arriving after the second\'s, changes nothi
   await page.waitForTimeout(300)
   await expect(stockCells(page)).toHaveText(second)
 })
+
+test('a movement read again after a refused confirm shows its lines\' stock, not a dash', async ({ page }) => {
+  const w = await world('again')
+  // Two and a half on hand, a thousand asked for: the confirm is refused, and the form reads the movement again.
+  const { stockMovement } = await w.api.post('/warehouse/movement', {
+    type: 'dispatch', date: today(), fromWarehouseId: w.main._id, totalAmount: 0, lines: [{ productId: w.articles[1]._id, quantity: 1000, unitCost: 1, totalCost: 1000 }],
+  })
+  await signInForUx(page)
+  await page.goto(`/inventory/movements/${stockMovement._id}`, { waitUntil: 'networkidle' })
+  await expect(stockCells(page).first()).toHaveText('2.5')
+  const refused = page.waitForResponse(r => r.url().endsWith('/confirm') && r.request().method() === 'POST')
+  const again = page.waitForResponse(async r => r.request().method() === 'GET' && r.url().endsWith(`/warehouse/movement/${stockMovement._id}`) && (await refused).status() >= 400)
+  await page.getByRole('button', { name: /^Потвърди/ }).first().click()
+  await again
+  await expect(stockCells(page).first()).toHaveText('2.5')
+  expect((await w.api.get(`/warehouse/movement/${stockMovement._id}`)).stockMovement.status).toBe('draft')
+})
