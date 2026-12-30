@@ -4157,7 +4157,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     let data = data_dir()?;
     let signature = std::fs::read_to_string(&sig).with_context(|| format!("reading {}", sig.display()))?;
     #[cfg(unix)]
-    let asc = std::fs::read_to_string(asc.as_ref().context("a Linux update needs its .asc (--asc)")?).context("reading the .asc")?;
+    let asc = std::fs::read_to_string(asc.as_ref().context("an update of a Linux or a Mac needs its .asc (--asc)")?).context("reading the .asc")?;
     #[cfg(windows)]
     let _ = asc;
     // #1414 (W2): let go by `switch_by_hand` once the attempt is saved, before the helper is started.

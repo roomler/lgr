@@ -180,7 +180,7 @@ enum UpdateAction {
         undoable: bool,
     },
     /// Apply an update brought by hand (an air-gapped server): its bundle, its `.sig`, and on
-    /// Linux its `.asc`, as the release publishes them. Both signatures are checked against the keys
+    /// Linux and a Mac its `.asc`, as the release publishes them. Both signatures are checked against the keys
     /// this server carries; the new version is switched to now and watched.
     Apply {
         bundle: std::path::PathBuf,

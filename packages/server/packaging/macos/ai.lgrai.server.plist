@@ -8,6 +8,8 @@
   <key>EnvironmentVariables</key>
   <dict><key>LGR_SERVER_DATA</key><string>/Library/Application Support/LGR</string></dict>
   <key>UserName</key><string>_lgrserver</string>
+  <!-- A session of its own. In the system's, the PDF browser reaches the screen of whoever is signed in, and macOS 15 ends it. -->
+  <key>SessionCreate</key><true/>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>

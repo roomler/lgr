@@ -7,6 +7,26 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A Mac is offered its updates, and its lane takes them (2026-12-30, FR-20.149, B28, #1067)
+
+**The requirement (FR-20.149):** lgrai.app offers each platform its own build of a release and none that the release does not carry. A
+Mac's package is tried before it ships as the other two are: installed, started, printed with, updated, gone back from, removed.
+
+- `SERVER_BUNDLE_TARGETS` knows the Mac's bundle. The offer had always listed every platform, and a server took its own. A Mac names its
+  platform in its `User-Agent` now and gets its own alone; to all others, those of 0.1.17 and 0.1.18 too, not a byte changes.
+- **A Mac would have read "up to date"** while a release was out that has no build for it, as every release up to 0.1.18. It is told, and
+  says so on its status and on lgrai.app's Servers page.
+- `macos-test` runs on macOS 15 and 26, the oldest and the newest GitHub has for Apple silicon. New in it: a page of Cyrillic printed by the
+  installed browser and read back, an update from the very bundle a server downloads, and a broken version gone back from. A
+  release carries the Mac's files only when both passed.
+- **No PDF printed on macOS 15** (15.8.3): the service's browser ended with SIGTRAP at every start, and printed for a signed-in user and on
+  macOS 26. In the system's session it reached the screen of the person signed in. AppKit read whose session that is (`SLSGetSessionUID`)
+  and asked for that user's window manager, which `xpc_connection_set_target_uid` ends a program for when it is another user and not
+  root. HOME, TMPDIR, the keychain, the GPU, the file limit and the sandbox made no difference: without its sandbox it ended the same. The
+  LaunchDaemon has `SessionCreate` now: macOS lets the browser near no screen, and it prints, sandboxed. By the code it ends only beside
+  another user's session at the screen; a Mac with nobody signed in was not tried.
+- **Not yet seen**: a registered Mac that takes an update from lgrai.app by itself. It needs two releases that carry a Mac's build.
+
 ## A Mac that is a shop's server (2026-12-30, FR-20.148, B27, the mends of its review, #1066)
 
 - **Nothing kept the Mac awake.** By its own settings a desktop Mac nobody touches goes to sleep, and the tills lose their server. The service

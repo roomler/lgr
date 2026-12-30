@@ -224,6 +224,19 @@ describe('the release workflow\'s Macs', () => {
     expect(look.env!.OFF).toBe("${{ github.event_name == 'workflow_dispatch' && (!inputs.macos || inputs.test_keys) }}")
   })
 
+  it('try it on two versions of macOS, which the guide names, and are not started again only once both have seen it', () => {
+    const job = jobs['macos-test'] as unknown as { 'runs-on': string; strategy: { 'fail-fast': boolean; matrix: { include: Array<{ is: string; os: string }> } } }
+    const macs = job.strategy.matrix.include
+    expect(job['runs-on']).toBe('${{ matrix.os }}')
+    expect(job.strategy['fail-fast']).toBe(false)
+    expect(macs.map(m => m.is)).toEqual(['oldest', 'newest'])
+    const versions = macs.map(m => m.os.replace(/^macos-/, ''))
+    expect(Number(versions[0])).toBeLessThan(Number(versions[1]))
+    expect(text('docs', 'guides', 'server-install.md')).toContain(`tried on macOS ${versions[0]} and ${versions[1]}`)
+    expect(jobs['macos-test']!.steps.at(-1)!.with!.name).toBe('${{ needs.macos-wanted.outputs.marker }}-${{ matrix.is }}')
+    expect(jobs['macos-wanted']!.steps.find(s => s.id === 'look')!.run).toContain('for mac in oldest newest; do')
+  })
+
   it('cost a release its macOS package when they fail, said on its page, and no other file', () => {
     // Waited for, and not asked for.
     expect(jobs.sign!.needs).toEqual(expect.arrayContaining(['macos-wanted', 'macos', 'macos-test']))
@@ -231,13 +244,15 @@ describe('the release workflow\'s Macs', () => {
     // A tag publishes a rehearsal only of a run that ended well (`adopt`); a pull request's Mac still fails it.
     for (const job of ['macos-wanted', 'macos', 'macos-test']) expect(jobs[job]!['continue-on-error'], job).toBe("${{ github.event_name != 'pull_request' }}")
     // The package goes along when every step of both passed: the outcome of each job's last one, never `result`.
-    expect(jobs.sign!.env!.MACOS).toBe("${{ needs.macos.outputs.read == 'success' && needs.macos-test.outputs.installed == 'success' && 1 || 0 }}")
+    expect(jobs.sign!.env!.MACOS).toBe("${{ needs.macos.outputs.read == 'success' && needs.macos-test.outputs.oldest == 'success' && needs.macos-test.outputs.newest == 'success' && 1 || 0 }}")
     expect(jobs.macos!.outputs!.read).toBe('${{ steps.read.outcome }}')
     expect(jobs.macos!.steps.at(-1)!.id).toBe('read')
-    expect(jobs['macos-test']!.outputs!.installed).toBe('${{ steps.installed.outcome }}')
+    // A name of its own for each Mac, said after the install: of one name, the last Mac to end would answer for both.
+    expect(jobs['macos-test']!.outputs).toEqual({ oldest: '${{ steps.passed.outputs.oldest }}', newest: '${{ steps.passed.outputs.newest }}' })
     const tried = jobs['macos-test']!.steps
-    const installed = tried.findIndex(s => s.id === 'installed')
-    expect(tried[installed]!.run).toContain('test-install.sh')
+    const installed = tried.findIndex(s => s.run?.includes('test-install.sh'))
+    expect(tried[installed + 1]).toMatchObject({ id: 'passed', run: 'echo "${{ matrix.is }}=success" >> "$GITHUB_OUTPUT"' })
+    expect(tried[installed + 1]!.if).toBeUndefined()
     expect(tried.findIndex(s => s.name === 'The system accepts it')).toBeLessThan(installed)
     expect(JSON.stringify(tried.slice(installed + 1))).not.toContain('.result')
     // What a Mac that failed late left stays behind, and somebody is told.

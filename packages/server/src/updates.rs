@@ -765,6 +765,13 @@ pub struct Candidate {
     pub supto_waiting: Option<String>,
 }
 
+/// FR-20.149: the version of a release that is newer than what runs and carries no build for `target`: nobody installs it
+/// here, and "up to date" would not be so. lgrai.app answers a Mac with it (`server-release.service.ts`).
+fn without_ours(offer: &serde_json::Value, target: &str, running: &str) -> Option<String> {
+    let v = offer["version"].as_str()?;
+    (offer["targets"].is_object() && offer["targets"][target].is_null() && version::is_upgrade(running, v)).then(|| v.to_string())
+}
+
 /// #952: the helper's last attempt, when it failed for `candidate` and the helper has not been woken
 /// for it since. `woken_at` (Unix seconds): when this supervisor last woke the helper for this
 /// candidate. An attempt that failed before the offer was read names no version: it counts only
@@ -1014,6 +1021,8 @@ pub struct Look<'a> {
     /// #1062: [`installed_by_package_waiting`].
     pub waiting: Option<&'a str>,
     pub candidate: Option<&'a Candidate>,
+    /// FR-20.149: [`without_ours`].
+    pub without_ours: Option<&'a str>,
     pub gate: &'a Gate,
     pub deferrals: &'a Deferrals,
     /// The helper's last attempt, when it failed for this candidate (`failure_for`).
@@ -1061,6 +1070,11 @@ fn update_status(l: &Look) -> serde_json::Value {
         let mut v = serde_json::json!({ "state": "up-to-date", "running": l.running, "supto": l.supto, "auto": l.auto, "checkedAt": l.checked_at });
         if let Some(reason) = open {
             v["reason"] = reason.into();
+        } else if let Some(theirs) = l.without_ours {
+            // A state global knows, as above. Nothing to do about it here, so nothing is counted.
+            v["state"] = "deferred".into();
+            v["available"] = theirs.into();
+            v["reason"] = "that release has no build for this machine: a later one that has it is installed".into();
         }
         return v;
     };
@@ -1364,24 +1378,24 @@ impl Updates {
     }
 
     /// What global offers this machine, if it is newer than what runs: its version, and the SUPTO
-    /// version it waits for, if it does.
-    async fn candidate(&self) -> Result<Option<Candidate>> {
-        let Some(reg) = crate::register::current(&self.registrar.data) else { return Ok(None) };
+    /// version it waits for, if it does. With it, a newer release that has no build for this machine ([`without_ours`]).
+    async fn candidate(&self) -> Result<(Option<Candidate>, Option<String>)> {
+        let Some(reg) = crate::register::current(&self.registrar.data) else { return Ok((None, None)) };
         let key = crate::node_key::NodeKey::load_or_create(&self.registrar.data)?;
         let token = crate::register::fetch_token(&reg.server, &reg.node_id, &key, &self.registrar.client).await?;
         let (status, offer) = self.registrar.client.json("GET", &format!("{}/api/node/v1/server-release", reg.server), Some(&token), None).await?;
         if status == 204 {
-            return Ok(None);
+            return Ok((None, None));
         }
         if status != 200 {
             anyhow::bail!("global answered {status} for the server release");
         }
         let v = offer["version"].as_str().unwrap_or_default().to_string();
         if offer["targets"][install::this_target()].is_null() || !version::is_upgrade(&self.serving.version(), &v) || self.failed(&v) {
-            return Ok(None);
+            return Ok((None, without_ours(&offer, install::this_target(), &self.serving.version())));
         }
         let supto_waiting = crate::supto::waits(&offer, Some(&self.serving.supto()));
-        Ok(Some(Candidate { version: v, supto_waiting }))
+        Ok((Some(Candidate { version: v, supto_waiting }), None))
     }
 
     /// For as long as the supervisor runs.
@@ -1399,6 +1413,7 @@ impl Updates {
         // by the supervisor's own start (`spawn_wake`, B47 mend F6), not here.
         let mut deferrals: Deferrals = std::fs::read_to_string(&self.deferrals_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let mut last_offer: Option<Instant> = None;
+        let mut not_ours: Option<String> = None;
         // The version, when (to space the wakes), and when by the wall clock (to compare with the
         // helper's last attempt, #952).
         let mut last_wake: Option<(String, Instant, i64)> = None;
@@ -1413,8 +1428,8 @@ impl Updates {
         loop {
             if self.settings.auto && last_offer.is_none_or(|t| t.elapsed() >= OFFER_EVERY) {
                 match self.candidate().await {
-                    Ok(c) => {
-                        candidate = c;
+                    Ok(found) => {
+                        (candidate, not_ours) = found;
                         last_offer = Some(Instant::now());
                     }
                     Err(e) => tracing::warn!(error = %format!("{e:#}"), "the server release could not be checked"),
@@ -1423,6 +1438,7 @@ impl Updates {
             let (running, supto) = (self.serving.version(), self.serving.supto());
             // B52: what was handed over to since the offer was read is no offer any more.
             candidate = candidate.filter(|c| version::is_upgrade(&running, &c.version));
+            not_ours = not_ours.filter(|v| version::is_upgrade(&running, v));
             let now = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
             // FR-20.12: nothing here installs (an image, updated by its tag): say what is offered, and
             // never wake a helper that is not there, nor count windows it could not have used.
@@ -1503,6 +1519,7 @@ impl Updates {
                 auto: self.settings.auto,
                 waiting: waiting.as_deref(),
                 candidate: candidate.as_ref(),
+                without_ours: not_ours.as_deref(),
                 gate: &gate,
                 deferrals: &deferrals,
                 failure,
@@ -1959,7 +1976,7 @@ mod tests {
     }
 
     fn look<'a>(c: Option<&'a Candidate>, gate: &'a Gate, deferrals: &'a Deferrals, failure: Option<&'a LastAttempt>, next_try: Option<i64>) -> Look<'a> {
-        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t", prepared: None, way_back: &serde_json::Value::Null }
+        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, without_ours: None, gate, deferrals, failure, next_try, checked_at: "t", prepared: None, way_back: &serde_json::Value::Null }
     }
 
     /// #1062: a version a package installed and the service does not run yet waits, with or without
@@ -1988,6 +2005,28 @@ mod tests {
             assert_eq!((s["reason"].as_str(), s["blockedWindows"].as_u64(), s["alarm"].as_bool()), (Some("installed, it runs from the server's next start"), Some(0), Some(false)));
             assert!(!holds_night_restart(&s), "nothing installs before that start: the night restart is not held for it");
         }
+    }
+
+    /// FR-20.149: a newer release with no build for this machine is said, in a state global keeps, and is no "up to date".
+    #[test]
+    fn a_release_with_no_build_for_this_machine_is_said_and_nothing_waits_for_it() {
+        let win = serde_json::json!({ "version": "0.1.913", "targets": { "windows-x64": {} } });
+        assert_eq!(without_ours(&win, "macos-arm64", "0.1.912").as_deref(), Some("0.1.913"));
+        // As lgrai.app answers a Mac.
+        assert_eq!(without_ours(&serde_json::json!({ "version": "0.1.913", "targets": {} }), "macos-arm64", "0.1.912").as_deref(), Some("0.1.913"));
+        assert_eq!(without_ours(&win, "windows-x64", "0.1.912"), None, "its own is there");
+        assert_eq!(without_ours(&win, "macos-arm64", "0.1.913"), None, "it runs");
+        assert_eq!(without_ours(&win, "macos-arm64", "0.1.914"), None, "older");
+        assert_eq!(without_ours(&serde_json::Value::Null, "macos-arm64", "0.1.912"), None);
+
+        let (d, c) = (Deferrals::default(), candidate("0.1.914"));
+        let s = status_of(&Look { without_ours: Some("0.1.913"), ..look(None, &Gate::Open, &d, None, None) });
+        assert_eq!((s["state"].as_str(), s["available"].as_str()), (Some("deferred"), Some("0.1.913")), "{s}");
+        assert!(s["reason"].as_str().unwrap().contains("no build for this machine"), "{s}");
+        assert!(!holds_night_restart(&s) && s["alarm"] != true && s["blockedWindows"].is_null());
+        assert_eq!(status_of(&look(None, &Gate::Open, &d, None, None))["state"], "up-to-date");
+        // One it can install is what the status is about.
+        assert_eq!(status_of(&Look { without_ours: Some("0.1.913"), ..look(Some(&c), &Gate::Open, &d, None, None) })["available"], "0.1.914");
     }
 
     /// #952: `failing` only for the candidate, only while nothing was tried since, and never once an

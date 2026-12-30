@@ -54,6 +54,13 @@ pub fn extra_ca_certs(path: &std::path::Path) -> Result<Vec<rustls::pki_types::C
 const MAX_BODY: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What this server calls itself in each request. FR-20.149: a Mac's names its platform too, by which lgrai.app offers it
+/// the Mac's build (`server-release.service.ts#askerOf`). The others say what every release of theirs has said.
+fn agent(target: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    if target.starts_with("macos-") { format!("lgr-server/{version} ({target})") } else { format!("lgr-server/{version}") }
+}
+
 pub struct Https {
     tls: tokio_rustls::TlsConnector,
     rules: Arc<Rules>,
@@ -175,7 +182,7 @@ impl Https {
             .method("GET")
             .uri(path.as_str())
             .header(hyper::header::HOST, if port == 443 { host.clone() } else { format!("{host}:{port}") })
-            .header(hyper::header::USER_AGENT, concat!("lgr-server/", env!("CARGO_PKG_VERSION")));
+            .header(hyper::header::USER_AGENT, agent(crate::install::this_target()));
         if let Some(token) = bearer {
             req = req.header(hyper::header::AUTHORIZATION, format!("Bearer {token}"));
         }
@@ -214,7 +221,7 @@ impl Https {
             .uri(path.as_str())
             .header(hyper::header::HOST, if port == 443 { host.clone() } else { format!("{host}:{port}") })
             .header(hyper::header::ACCEPT, "application/json")
-            .header(hyper::header::USER_AGENT, concat!("lgr-server/", env!("CARGO_PKG_VERSION")));
+            .header(hyper::header::USER_AGENT, agent(crate::install::this_target()));
         if body.is_some() {
             req = req.header(hyper::header::CONTENT_TYPE, "application/json");
         }
@@ -374,6 +381,27 @@ mod tests {
         };
         let err = format!("{err:#}");
         assert!(err.contains("the CA the LGRServer service's Environment value names") && err.contains("holds no certificate"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_mac_alone_names_its_platform_and_each_request_says_what_this_server_is() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(agent("macos-arm64"), format!("lgr-server/{version} (macos-arm64)"));
+        for target in ["windows-x64", "linux-x64", "linux-arm64", "unsupported"] {
+            assert_eq!(agent(target), format!("lgr-server/{version}"));
+        }
+        let server = super::testkit::global_with_head(|_, _, head| {
+            let said = head.lines().find_map(|l| l.split_once(": ").filter(|(k, _)| k.eq_ignore_ascii_case("user-agent")).map(|(_, v)| v.trim().to_string()));
+            (200, serde_json::json!({ "agent": said }).to_string().into_bytes())
+        })
+        .await;
+        let url = format!("{}/x", server.url);
+        let expected = serde_json::json!({ "agent": agent(crate::install::this_target()) });
+        assert_eq!(server.client.json("GET", &url, None, None).await.unwrap().1, expected);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("x");
+        server.client.download(&url, None, &dest, 1000, Duration::from_secs(30)).await.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&dest).unwrap()).unwrap(), expected);
     }
 
     #[tokio::test]
