@@ -62,6 +62,8 @@ for (const how of ['typed', 'pasted'] as const) {
     }
     await page.goto('/invoicing/invoices/new')
     await expect(list(page)).toBeVisible({ timeout: 15000 })
+    // A form still reading its settings draws its first line again, and the cursor in it is lost.
+    await page.waitForLoadState('networkidle')
     for (const [text, value] of READ) {
       await list(page).locator('input').focus()
       await into(page, 'typed', '7')
@@ -177,10 +179,10 @@ test('a plain number field, as a payment\'s amount is, reads „1.234,50" as it 
 })
 
 /** „3,5," and a Backspace, key by key: the field goes over to text for the second sign, and back. */
-async function corrected(page: Page, field: Locator) {
+async function corrected(page: Page, field: Locator, sign = ',') {
   await field.click()
   await page.keyboard.press('ControlOrMeta+a')
-  for (const key of ['3', ',', '5', ',', 'Backspace']) await page.keyboard.press(key)
+  for (const key of ['3', sign, '5', sign, 'Backspace']) await page.keyboard.press(key)
 }
 
 test('the till sells the quantity and the discount its fields show, whatever was taken back on the way', async ({ page }) => {
@@ -206,6 +208,13 @@ test('the till sells the quantity and the discount its fields show, whatever was
       await expect(field).toHaveValue('3.5')
     }
     await expect(line).toContainText('3.5 x')
+    // Typed over the whole of such a text: that figure, not one more digit of the old one.
+    await corrected(page, quantity, '.')
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('7')
+    await expect(quantity).toHaveValue('7')
+    await corrected(page, quantity)
+    await page.keyboard.press('Enter')
 
     // A figure handed in goes over a text that is none, and its mark with it: the sale is not held up by it.
     await quantity.click()
@@ -240,6 +249,12 @@ test('a bill\'s price corrected on the way is the article\'s new buying price to
   await page.keyboard.press('Tab')
   await expect(price).toHaveValue('3.5000')
   await expect(row(page).locator('td').nth(buying).locator('input')).toHaveValue(/^3\.50*$/)
+  // Ctrl+S with the cursor still in the price enters it first.
+  await price.click()
+  await into(page, 'typed', '4,5')
+  const saved = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes(bill.id))
+  await page.keyboard.press('ControlOrMeta+s')
+  expect((await saved).postDataJSON()).toMatchObject({ lines: [{ unitPrice: 4.5 }], productUpdates: [{ purchasePrice: 4.5 }] })
 })
 
 test('the Print dialog makes no delivery over a quantity that is no figure, and one with the figure it shows', async ({ page }) => {
@@ -285,6 +300,13 @@ test('the Print dialog makes no delivery over a quantity that is no figure, and 
   await dialog.getByTestId('delivery-lines-all').click()
   await expect(quantity).toHaveValue('5000')
   await expect(field).not.toHaveClass(/v-input--error/)
+  // The delivery held 5000 all along: nothing new comes from „All", and the text goes all the same.
+  await quantity.click()
+  await into(page, 'pasted', '12,50 €')
+  await page.keyboard.press('Tab')
+  await expect(quantity).toHaveValue('12,50 €')
+  await dialog.getByTestId('delivery-lines-all').click()
+  await expect(quantity).toHaveValue('5000')
   await quantity.click()
   await into(page, 'typed', '1.234,50')
   await dialog.getByTestId('export-confirm').click()
@@ -294,6 +316,7 @@ test('the Print dialog makes no delivery over a quantity that is no figure, and 
 test('a dialog over the form answers for its own fields, not for the form\'s', async ({ page }) => {
   await loginForApp(page)
   await page.goto('/invoicing/invoices/new')
+  await page.waitForLoadState('networkidle')
   await expect(search(page)).toBeEnabled({ timeout: 15000 })
   await figure(page).click()
   await into(page, 'typed', '3,,50')

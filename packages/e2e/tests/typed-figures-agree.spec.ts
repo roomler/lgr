@@ -129,6 +129,8 @@ test('the till: the field, the cart, the sale sent and the sale stored are one f
         // A quantity of nothing takes the line off the cart, and the server sells none under one.
         const q = await scribble(page, d, quantity(i), 'Enter', (n) => n !== null && n >= 0 && n < 1)
         wrong.push(...wrongAt(`${at}, quantity`, q, (n) => (n === null || n < 0 ? 1 : roundTo(n, 3))))
+        const holds = Number((await line(i).innerText()).match(/([\d.]+) x /)?.[1])
+        if (!q.mark && holds !== Number(q.after)) wrong.push(`${at}: [${q.keys}] left „${q.after}", and the cart holds ${holds}`)
         const p = await scribble(page, d, discount(i), 'Enter', () => false)
         typed += 2
         wrong.push(...wrongAt(`${at}, discount`, p, (n) => Math.min(100, Math.max(0, roundTo(n ?? 0, 2)))))
@@ -319,6 +321,8 @@ for (const form of FORMS) {
             texts.push(`line ${i}, ${f.name} [${t.keys}]`)
             wrong.push(...wrongAt(`round ${round}, line ${i}, ${f.name}`, t, (n) => roundTo(n ?? 0, f.name === 'discount' ? 2 : 8), f.reads))
             if (t.mark) again.push(field)
+            // The cash sale asks for the price of a new quantity, and its answer goes over a price typed meanwhile.
+            if (form.fill) await page.waitForLoadState('networkidle')
           }
         }
         if (again.length) {
