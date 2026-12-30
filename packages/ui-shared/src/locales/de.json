@@ -7120,6 +7120,11 @@
     "sockets": "Verbindungen",
     "socketControl": "Steuerung",
     "socketMirror": "Kopie",
+    "proxyCause": {
+      "proxy_login": "Der Proxy der Firma lässt diesen Server nicht zu lgrai.app durch: Er verlangt eine Anmeldung. Der Laden arbeitet weiter. Ein Administrator des Servers trägt die Anmeldung für den Proxy ein, oder erneut, wenn sie geändert wurde oder abgelaufen ist: EGRESS_PROXY_AUTH in config/api.env, wie in der Installationsanleitung gezeigt.",
+      "proxy_login_network": "Der Server hat im Netzwerk einen Proxy gefunden, und dieser verlangt eine Anmeldung. An einen Proxy, den kein Administrator angegeben hat, wird nie eine Anmeldung gesendet. Der Laden arbeitet weiter. Ein Administrator des Servers gibt den Proxy und seine Anmeldung an: EGRESS_PROXY und EGRESS_PROXY_AUTH in config/api.env, wie in der Installationsanleitung gezeigt.",
+      "proxy_refused": "Der Proxy der Firma verweigert diesem Server den Weg zu lgrai.app. Der Laden arbeitet weiter. Wer den Proxy betreibt, muss lgrai.app für diesen Server freigeben."
+    },
     "pacing": "Upload der Kopie",
     "pacingText": "{rate} KB/s, {delay} ms Wartezeit",
     "journal": "Erfasste Änderungen",

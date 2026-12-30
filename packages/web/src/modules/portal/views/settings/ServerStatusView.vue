@@ -130,6 +130,8 @@
                 <dd>
                   <v-chip size="x-small" :color="s.supervisor?.uplink?.interactive === 'connected' ? 'success' : undefined" variant="tonal" class="mr-1">{{ $t('serverStatus.socketControl') }}: {{ s.supervisor?.uplink?.interactive ?? '—' }}</v-chip>
                   <v-chip size="x-small" :color="s.supervisor?.uplink?.bulk === 'connected' ? 'success' : undefined" variant="tonal">{{ $t('serverStatus.socketMirror') }}: {{ s.supervisor?.uplink?.bulk ?? '—' }}</v-chip>
+                  <!-- #1850: the company's proxy refuses the server. The error itself stays with the server's administrator. -->
+                  <div v-if="proxyCause" class="text-warning mt-1" data-test="server-proxy-cause">{{ proxyCause }}</div>
                 </dd>
                 <dt>{{ $t('serverStatus.pacing') }}</dt><dd>{{ pacingText }}</dd>
                 <dt>{{ $t('serverStatus.journal') }}</dt><dd>{{ s.org.journalHead }}</dd>
@@ -485,6 +487,11 @@ const updateText = computed(() => {
 })
 const addressText = computed(() => addressLine(s.value?.supervisor?.addressCheck, t))
 const restartText = computed(() => restartLine(s.value?.supervisor?.nightRestart, t))
+// #1850: a cause that only a newer server knows is not said.
+const proxyCause = computed(() => {
+  const cause = s.value?.supervisor?.uplink?.proxyCause
+  return cause && te(`serverStatus.proxyCause.${cause}`) ? t(`serverStatus.proxyCause.${cause}`) : ''
+})
 const pacingText = computed(() => {
   const p = s.value?.supervisor?.uplink?.pacing
   if (!p) return '—'

@@ -12,7 +12,7 @@ paths:
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The supervisor, lgr-server
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: lgr-server supervisor: backoff, API environment, update helper, mongod, oplog retention, featureCompatibilityVersion, LAN ingress and CA, setup console, egress, address conflicts, desktop pinning and window proxy, the API behind the front
+Part of [`nodes.md`](../nodes.md), the rule of its area: lgr-server supervisor: backoff, API environment, update helper, mongod, oplog retention, featureCompatibilityVersion, LAN ingress and CA, setup console, address conflicts, desktop pinning and window proxy, the API behind the front
 Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
 
 ## The API behind the supervisor (FR-20 plan step P1-3)
@@ -382,14 +382,7 @@ everything at once let `mongod` go first, under the API's last writes.
 - ⚠ An advert proves nothing. A chosen server is probed and pinned as a typed one is. A server
   whose certificate is not the one its advert claimed is refused, with no tick to override it.
 
-- `NODE_EXTRA_CA_CERTS`: the OS's trusted roots, exported at each start (`run/os-roots.pem`,
-  rustls-native-certs), so a TLS-inspecting middlebox whose root came by GPO is trusted, plus the
-  CA the service's `LGR_SERVER_EXTRA_CA` names: ⚠ the API calls global ITSELF (the feeds, the
-  outbox, a move), so a root only the supervisor trusted left the API's calls failing.
-
-CONNECT only: plain HTTP is a 501, never sent direct behind its back. The egress stops LAST, after
-the API, which may still need it while it finishes. ⚠ Not yet: Negotiate (Kerberos/NTLM) proxy
-authentication, and PAC off Windows.
+- The egress, and what the API is given for it: [`egress.md`](egress.md).
 
 - **`status`** carries `front` (port, socket, names, console, `lan` with the CA's SPKI fingerprint,
   `egress`; never a secret), and `api`, the API's own `/status`: schedulers, `fiscalInFlight`,

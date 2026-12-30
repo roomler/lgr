@@ -136,6 +136,34 @@ test.describe('a master\'s status page', () => {
     }
   })
 
+  // #1850: a proxy that refuses the server is said in words, that the shop goes on with it, and the error is not.
+  test('a proxy that refuses the server is said in words, without its address', async ({ page }) => {
+    const fresh = readFileSync(statusFile, 'utf8')
+    const line = page.locator('[data-test="server-proxy-cause"]')
+    const says = (cause: string | null) => {
+      const socket = { state: 'backoff', cause, error: 'the proxy 10.1.2.3:3128 refused the tunnel: HTTP/1.1 407', way: { proxy: '10.1.2.3:3128', by: 'setting' } }
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), uplink: { interactive: socket, bulk: socket }, writtenAt: new Date().toISOString() }))
+    }
+    writeFileSync(`${statusFile}.frozen`, '')
+    try {
+      says(null)
+      await masterSignIn(page)
+      await page.goto('/settings/server', { waitUntil: 'domcontentloaded' })
+      await expect(page.locator('[data-test="server-link"]')).toContainText('backoff', { timeout: 15000 })
+      await expect(line).toHaveCount(0)
+      for (const [cause, words] of [['proxy_login', 'it asks for a login'], ['proxy_login_network', 'found a proxy on the network'], ['proxy_refused', 'has to allow lgrai.app']]) {
+        says(cause)
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await expect(line).toContainText(words, { timeout: 15000 })
+        await expect(line).toContainText('The shop goes on working')
+        await expect(page.locator('body')).not.toContainText('10.1.2.3')
+      }
+    } finally {
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), writtenAt: new Date().toISOString() }))
+      rmSync(`${statusFile}.frozen`, { force: true })
+    }
+  })
+
   test('a supervisor that stopped writing its status is said to have', async ({ page }) => {
     const fresh = readFileSync(statusFile, 'utf8')
     writeFileSync(`${statusFile}.frozen`, '')

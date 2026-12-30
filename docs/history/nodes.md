@@ -1119,7 +1119,7 @@ yet" (exit 2) until P1-9 / P1-8.
   Bun 1.4.4 honours all four, credentials included (measured). Upstream, per CONNECT:
   1. `EGRESS_PROXY` (+ `EGRESS_PROXY_AUTH` for Basic);
   2. on Windows, WinHTTP's machine setting, then WPAD/PAC (`EGRESS_PAC`), cached 5 min, "no WPAD"
-     10 min;
+     10 min (the machine's own PAC, and the login for a proxy that was found: 2026-12-30, below);
   3. direct. `EGRESS_BYPASS` and WinHTTP's bypass list go direct.
 
   CONNECT only: plain HTTP is a 501, never sent direct behind its back. The egress stops LAST, after
@@ -5044,3 +5044,22 @@ the basket up again made a second sale with a second receipt.
 - The e2e of the second cashier was red on the night of 2026-12-28 (#1723), by the test and not the till: it cleared the session under the
   first cashier's running page, whose tab then signed itself out for good. A person who signs out by the button and in by the form reaches
   the till, also when a refusal of the first one's question comes after the second signed in (walked in a browser).
+
+## A company's proxy that was found, its login, and the page that says it refuses (2026-12-30, FR-20.53, FR-20.98, #1848, #1849, #1850)
+
+- **The machine's PAC is read** (`egress.rs`): `AutoConfigURL`, where a policy makes the proxy the machine's (`ProxySettingsPerUser` = 0). The order is
+  `EGRESS_PROXY`, `netsh winhttp`, `EGRESS_PAC`, the machine's PAC, WPAD, direct. It is asked for each host at most every five minutes, waits at
+  most 5 seconds, and one that gave no answer is left alone for five minutes.
+- **It only adds a way.** DIRECT, a PAC that cannot be read and a proxy that does not carry the call leave the server the way it had: WPAD, then direct.
+  The way that carried is kept to for five minutes, and while it carries. When none does, the error is the proxy's.
+- **`EGRESS_PROXY_AUTH` serves every proxy an administrator named**, and none that WPAD alone found. Before, it was read only with `EGRESS_PROXY`.
+  A login written into the address of `EGRESS_PROXY` is not used, and the log says where it belongs.
+- **A PAC whose script changes is followed.** WinHTTP keeps a script by its address for the whole process, whatever the server's headers say; the address is
+  spelled anew each minute (`spelled`), and the PAC's server is sent the same request. While it is down, the script that was read last holds.
+- **`lgr-server status` says the way** of each channel and who named it (`uplink.<channel>.way`), and the log says it when it changes. A 407 says what to set.
+- **The server's status page says that the proxy refuses the server and that the shop goes on**, in four languages, by a cause (`proxy_login`,
+  `proxy_login_network`, `proxy_refused`); the error, which names the proxy, stays on the machine.
+- Known limits: the fixed proxy of the same per-machine policy, `netsh winhttp set advproxy`, a PAC off Windows and Negotiate (#1104) are not read or spoken.
+  A proxy that opens the tunnel and then breaks the TLS of the API's own call is seen only by the supervisor's calls, to the same host.
+- Tests: `egress.rs`, `https.rs`, `uplink.rs` (doubles of what WinHTTP says, and the real WinHTTP on a PAC of the test's), `integration/server-status.flow`,
+  `e2e/master-status`. No machine with that policy was used: B07's `proxy-pac` check is owed.

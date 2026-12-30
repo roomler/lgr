@@ -131,12 +131,22 @@ impl Https {
     /// A TLS stream to `host:port`, through the machine's proxy when its rules say so: what a request
     /// and the uplink's WebSocket (P2-2b) both ride on.
     pub async fn connect(&self, host: &str, port: u16) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
-        let tcp = match self.rules.route(host).await {
-            Route::Direct => tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("connecting to {host}:{port}"))?,
-            Route::Proxy { host: ph, port: pp, basic } => crate::egress::connect_via(&ph, pp, basic.as_deref(), host, port).await?,
-        };
         let name = rustls::pki_types::ServerName::try_from(host.to_string()).with_context(|| format!("{host} is not a server name"))?;
-        self.tls.connect(name, tcp).await.with_context(|| format!("the TLS handshake with {host}"))
+        let name = &name;
+        self.rules
+            .carry(host, |way| async move {
+                let tcp = match &way.route {
+                    Route::Direct => tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("connecting to {host}:{port}"))?,
+                    Route::Proxy { host: ph, port: pp, basic } => crate::egress::connect_via(ph, *pp, basic.as_ref(), way.by, host, port).await?,
+                };
+                self.tls.connect(name.clone(), tcp).await.with_context(|| format!("the TLS handshake with {host}"))
+            })
+            .await
+    }
+
+    /// The way calls to `host` took last, for the log and the status.
+    pub fn last_way(&self, host: &str) -> Option<crate::egress::Way> {
+        self.rules.last_way(host)
     }
 
     /// Download `url` into `dest`: through `dest.part`, renamed only once whole, never more than `max`
@@ -348,6 +358,34 @@ mod tests {
         // A server whose CA the client does not trust is refused at the handshake.
         let stranger = Https::with_roots(fake_global().await.1, rules).unwrap();
         assert!(stranger.json("GET", &format!("https://global.test:{port}/"), None, None).await.is_err());
+    }
+
+    /// #1848: the machine's PAC names a proxy that takes the call and then breaks its TLS, where the way from before the
+    /// PAC was read works. The way that carries is kept to.
+    #[tokio::test]
+    async fn a_proxy_of_the_machine_s_pac_that_breaks_the_handshake_gives_way_to_the_way_from_before() {
+        let (port, roots, _) = fake_global().await;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broken = l.local_addr().unwrap().port();
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tried = tries.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tried.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+                let _ = s.read(&mut [0u8; 4096]).await;
+                let _ = s.write_all(b"HTTP/1.1 403 this is no TLS\r\n\r\n").await;
+            }
+        });
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let good = fake_proxy(count.clone()).await;
+        let client = Https::with_roots(roots, crate::egress::tests::pac_and_wpad(&format!("127.0.0.1:{broken}"), &format!("127.0.0.1:{good}"))).unwrap();
+        for _ in 0..2 {
+            assert_eq!(client.json("GET", &format!("https://global.test:{port}/x"), None, None).await.unwrap().0, 201);
+        }
+        assert_eq!((tries.load(std::sync::atomic::Ordering::SeqCst), count.load(std::sync::atomic::Ordering::SeqCst)), (1, 2));
+        assert_eq!(client.last_way("global.test").unwrap().by.code(), "network");
     }
 
     #[tokio::test]
