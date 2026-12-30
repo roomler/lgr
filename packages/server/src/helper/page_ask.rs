@@ -19,6 +19,9 @@ pub struct PageAsk {
     pub reason: String,
     /// FR-20.153: asked on lgrai.app's page of the server, and said down the link.
     pub cloud: bool,
+    /// The ways back made before it was asked (row 91). `None`: an API from before it said so, whose ask is judged by its name and
+    /// version alone.
+    pub ways_back: Option<u64>,
 }
 
 /// FR-20.153: a settle asked on lgrai.app, as the API says it (`settleAsk`). ⚠ A word of its own: a helper from before it reads
@@ -93,7 +96,7 @@ impl PageAsk {
         let a = &api["wayBackAsk"];
         let ask = a["ask"].as_str().filter(|n| named(n))?;
         let from = a["from"].as_str().filter(|v| crate::version::parse(v).is_some())?;
-        Some(PageAsk { ask: ask.into(), from: from.into(), by: line(&a["by"], 80), reason: line(&a["reason"], 200), cloud: a["cloud"] == true })
+        Some(PageAsk { ask: ask.into(), from: from.into(), by: line(&a["by"], 80), reason: line(&a["reason"], 200), cloud: a["cloud"] == true, ways_back: a["waysBack"].as_u64() })
     }
 }
 
@@ -169,6 +172,10 @@ pub(super) fn take_with(root: &Root, world: &dyn World, wait: &mut dyn FnMut() -
     }
     if let Err(why) = state.ask_verdict(&asked.ask, &asked.from) {
         return refuse(root, &asked, now, &why);
+    }
+    // One made since it was asked, and returned from: the version it names runs again, and the ask is of before.
+    if let Some(told) = asked.ways_back.filter(|n| *n != u64::from(state.ways_back)) {
+        return refuse(root, &asked, now, &install::NotGoneBack::new("went_back_since", format!("the way back was asked after {told} ways back, and the state counts {}", state.ways_back)));
     }
     // A till that began its install since the page was asked: its check would meet a server that is away.
     if a_till_is_in_its_turn(&says["api"]) {

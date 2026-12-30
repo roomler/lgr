@@ -90,6 +90,13 @@ pub fn said(root: &Root, running: &str, home: &str) -> serde_json::Value {
     })
 }
 
+/// FR-20.153: the health frame lgrai.app is sent, with the way back in it. ⚠ Whoever sends one sends this: without `goBack` lgrai.app
+/// takes the server for one from before the ask, and offers no way back.
+pub fn health(mut status: serde_json::Value, root: Option<&Root>, serving: &Serving, machine: crate::uplink::Machine, lan: Option<&serde_json::Value>) -> serde_json::Value {
+    status["goBack"] = root.map(|r| said(r, &serving.version(), &serving.home())).into();
+    crate::uplink::health_frame(&status, machine, lan)
+}
+
 /// The version before is on the disk, and the release that runs says that it reads what was written. ⚠ Not its files one by one,
 /// which are gigabytes: the helper checks them before it marks anything.
 fn readable(root: &Root, running: &str, to: &str) -> Result<(), NotGoneBack> {
@@ -197,6 +204,39 @@ mod tests {
         for (api, ask) in [(None, "ask-one-1"), (away(), "ask-one-1"), (away(), "ask one&x=1")] {
             let said = take_up(api, ask).await;
             assert!(!said.ok && said.status.is_none(), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn the_health_says_the_way_back_of_the_version_that_serves() {
+        let (_dir, root) = on_disk(&open());
+        let serving = Serving::default();
+        serving.started(crate::serving::Api::double("1.1.0", "nowhere.sock".into(), "secret".into()));
+        let machine = || crate::uplink::Machine { disk: None, oplog_window_secs: None };
+        let frame = health(serde_json::json!({}), Some(&root), &serving, machine(), None);
+        assert_eq!((frame["t"].as_str(), frame["goBack"]["from"].as_str(), frame["goBack"]["waysBack"].as_u64()), (Some("health"), Some("1.1.0"), Some(0)), "{frame}");
+        assert!(health(serde_json::json!({}), None, &serving, machine(), None)["goBack"].is_null(), "no versioned install");
+    }
+
+    /// FR-20.153: the API's word goes up as it was given. Whatever is no word on that ask is none, and lgrai.app says it again.
+    #[tokio::test]
+    async fn the_word_of_the_api_on_an_ask_goes_up_as_it_said_it() {
+        let cases = [
+            ("200 OK", r#"{"ask":"ask-one-1","state":"waits","code":"till_turn"}"#, Some(serde_json::json!({ "t": "server-ask-answer", "ask": "ask-one-1", "state": "waits", "code": "till_turn" }))),
+            ("200 OK", r#"{"ask":"ask-one-1","state":"stands","more":"x"}"#, Some(serde_json::json!({ "t": "server-ask-answer", "ask": "ask-one-1", "state": "stands" }))),
+            ("200 OK", r#"{"ask":"ask-one-1"}"#, None),
+            ("400 Bad Request", r#"{"ask":"ask-one-1","state":"taken"}"#, None),
+        ];
+        for (status, body, up) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("api.sock");
+            let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let api = crate::control::tests::serve_once(&socket, answer.into_bytes());
+            let serving = Serving::default();
+            serving.started(crate::serving::Api::double("1.1.0", socket, "secret".into()));
+            assert_eq!(from_the_cloud(&serving, &serde_json::json!({ "t": "server-ask", "ask": "ask-one-1" })).await, up, "{status} {body}");
+            let asked = String::from_utf8(api.join().unwrap()).unwrap();
+            assert!(asked.starts_with("POST /way-back/cloud ") && asked.contains(r#""ask":"ask-one-1""#), "{asked}");
         }
     }
 

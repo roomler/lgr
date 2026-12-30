@@ -933,7 +933,13 @@ one record of the second door, with an audit entry that names the person by what
 the taking back, the taking up and the helper are the second door's. It ends at lgrai.app after 60 minutes too, and each side remembers the names of
 those that ended. A server whose health says nothing of its way back does not know the message: nothing is asked of it, and the page names
 the command. **The settle** goes the same way under a word of its own (`settleAsk`), since a helper from before it reads the way back's word alone.
-The helper judges it under the update lock, and never makes a state that is missing for it.
+The helper judges it under the update lock, and never makes a state that is missing for it. Once made, it is in the audit log of every
+organization on the server, as a way back is.
+
+Both kinds name how many ways back the server had told of (row 91). A way back that names no count is judged by its name and version alone:
+one of an lgrai.app from before the count, of an API from before it under a newer helper, or of any API under a helper from before it. Before
+each saying lgrai.app reads whether the person who asked still has the right; without it the ask ends, and one the server may have is taken
+back there first. What the server has begun is made.
 
 Each door first says what going back will do, and asks for a yes: from which version to which, how
 long since the confirmation, that nothing is restored and nothing written since is lost; or that it

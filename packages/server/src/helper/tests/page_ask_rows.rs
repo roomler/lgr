@@ -20,9 +20,11 @@ fn took(root: &Root, w: &Recorded, quiet: Quiet) -> bool {
 /// The same mark as the command's, with the ask's name, and made by the same turn: asked before the stop, watched, returned from.
 #[test]
 fn an_ask_of_the_page_is_marked_and_made_as_update_back_is() {
-    let (_dir, root, _) = back_open();
+    let (_dir, root, open) = back_open();
     let at_the_server = {
         let (_dir, root, _) = back_open();
+        // The same state for both, its times too: two made one after the other may fall into two seconds.
+        open.save(&root).unwrap();
         back_as(&root, &Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) }, &[true], Quiet::Idle).0.unwrap();
         state(&root)
     };
@@ -260,4 +262,25 @@ fn a_way_back_asked_on_the_cloud_is_marked_as_such() {
     says["api"]["wayBackAsk"]["cloud"] = true.into();
     assert!(!took(&root, &Recorded { says, service: Some("1.1.0".into()), ..Recorded::on(&root) }, Quiet::Idle));
     assert_eq!(state(&root).going_back.unwrap().by, "cloud:ivan");
+}
+
+/// Row 91: a way back asked before one that was made and returned from, whose version runs again. One that names no count, of an API
+/// from before it did, is judged by its name and version alone.
+#[test]
+fn an_ask_from_before_a_way_back_that_was_returned_from_is_not_made() {
+    for (told, code, ways) in [(Some(0), "went_back_since", 1), (Some(1), install::ASK_MARKED, 2), (None, install::ASK_MARKED, 2)] {
+        let (_dir, root, _) = back_open();
+        let page = Recorded { says: asks("1.1.0", ASK, "1.1.0"), service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert!(!took(&root, &page, Quiet::Idle));
+        let marked = state(&root);
+        marked.returned_to_left(marked.going_back.as_ref().unwrap(), "it does not run", 70).return_judged(70, Ok(()), 80).save(&root).unwrap();
+
+        let mut says = asks("1.1.0", "an-ask-from-before", "1.1.0");
+        if let Some(told) = told {
+            says["api"]["wayBackAsk"]["waysBack"] = told.into();
+        }
+        assert!(!took(&root, &Recorded { says, service: Some("1.1.0".into()), ..Recorded::on(&root) }, Quiet::Idle));
+        let s = state(&root);
+        assert_eq!((s.last_ask.unwrap().code.as_str(), s.ways_back, s.going_back.is_some()), (code, ways, ways == 2), "{told:?}");
+    }
 }

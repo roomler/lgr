@@ -36,7 +36,7 @@ const onCloud = (w: WayBack) => w.settleRefused !== undefined
 const WHY = [
   'supervisor_silent', 'at_the_server', 'state_missing', 'under_way', 'watched', 'returning', 'nothing_before', 'not_confirmed', 'settled', 'not_whole',
   'cannot_read', 'updating', 'till_turn', 'other_version', 'in_flight', 'not_made', 'reason_required', 'elsewhere',
-  'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up', 'settling', 'clone', 'went_back_since', 'taken',
+  'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up', 'settling', 'clone', 'went_back_since', 'taken', 'no_right',
 ]
 
 /** Why not, by its code. */
@@ -55,8 +55,11 @@ export function wayBackSays(w: WayBack, t: Translate) {
     : asked ? t(asked.kind === 'settle' ? 'serverStatus.wayBack.cloud.settleAsked' : 'serverStatus.wayBack.asked', versions(asked)) : ''
   const can = !now && !w.refused && !!w.from && !!w.to
   let came = ''
-  if (last && !goingBack && last.kind === 'settle') {
-    came = last.code === 'settled_now' ? t('serverStatus.wayBack.cloud.settleMade', versions(last)) : last.code === 'outcome_unknown' || last.code === 'taken' ? t('serverStatus.wayBack.cloud.settleUnknown', versions(last)) : t('serverStatus.wayBack.cloud.settleNot', { ...versions(last), why: wayBackWhy(last.code, t) })
+  const UNKNOWN = ['outcome_unknown', 'may_have_begun', 'taken']
+  if (last && !goingBack && last.code === 'no_right_unheard') {
+    came = t('serverStatus.wayBack.cloud.noRightUnheard', versions(last))
+  } else if (last && !goingBack && last.kind === 'settle') {
+    came = last.code === 'settled_now' ? t('serverStatus.wayBack.cloud.settleMade', versions(last)) : UNKNOWN.includes(last.code) ? t('serverStatus.wayBack.cloud.settleUnknown', versions(last)) : t('serverStatus.wayBack.cloud.settleNot', { ...versions(last), why: wayBackWhy(last.code, t) })
   } else if (last && !goingBack) {
     came = last.code === 'marked'
       ? t('serverStatus.wayBack.lastMade', versions(last))
@@ -64,6 +67,9 @@ export function wayBackSays(w: WayBack, t: Translate) {
         ? t('serverStatus.wayBack.lastReturned', versions(last))
         : last.code === 'outcome_unknown'
           ? t('serverStatus.wayBack.lastUnknown', versions(last))
+          // ⚠ Never "was not made" of one that may have been.
+          : last.code === 'may_have_begun' ? t('serverStatus.wayBack.cloud.lastMaybe', versions(last))
+          : last.code === 'taken' ? t('serverStatus.wayBack.cloud.lastTook', versions(last))
           : t('serverStatus.wayBack.lastNot', { when: formatDateTime(last.askedAt), why: wayBackWhy(last.code, t) })
   }
   const heard = !goingBack && asked && onCloud(w) && !asked.takenUp

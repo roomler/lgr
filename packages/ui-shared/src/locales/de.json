@@ -2870,6 +2870,7 @@
       "field": {
         "askedBy": "Angefordert von",
         "settled": "Endgültige Version",
+        "settleAsked": "Endgültig angefordert: Version",
         "askedFrom": "Angefordert auf",
         "askedFromOrg": "Angefordert aus Organisation",
         "accountId": "Konto",
@@ -7347,7 +7348,7 @@
         "takingBack": "Die Anforderung wird zurückgenommen: Die Antwort des Servers steht noch aus.",
         "settleAction": "Version {from} endgültig machen",
         "settleTitle": "Version {from} endgültig machen?",
-        "settle1": "Danach gibt es keinen Weg zurück zur Version davor: Der Server entfernt, was nur sie brauchte.",
+        "settle1": "Das kann nicht rückgängig gemacht werden. Danach gibt es keinen Weg zurück zur Version davor: Der Server entfernt, was nur sie brauchte.",
         "settle2": "Nichts hält an und nichts geht verloren. Die nächste neuere Version kann dann ohne die sieben Tage Wartezeit installiert werden.",
         "settle3": "Tun Sie das nur, wenn das Geschäft mit Version {from} gut gearbeitet hat.",
         "settleWhole": "Das gilt für alle Organisationen auf diesem Server.",
@@ -7356,7 +7357,10 @@
         "settleAsked": "Am {when} wurde angefordert, Version {from} endgültig zu machen. Der Server übernimmt es innerhalb von zwei Minuten, nachdem er es erhalten hat.",
         "settleMade": "Version {from} ist auf Anforderung vom {when} endgültig: Von ihr gibt es keinen Weg zurück mehr.",
         "settleUnknown": "Am {when} wurde angefordert, Version {from} endgültig zu machen; was daraus wurde, ist hier nicht bekannt. Wird der Rückweg noch angeboten, ist es nicht geschehen.",
-        "settleNot": "Version {from} wurde auf die Anforderung vom {when} nicht endgültig. {why}"
+        "settleNot": "Version {from} wurde auf die Anforderung vom {when} nicht endgültig. {why}",
+        "lastMaybe": "Die Anforderung vom {when} für den Rückweg von {from} zu {to} ist beendet, aber der Server hat ihn davor vielleicht begonnen: Er hat noch nicht geantwortet und wird weiter gefragt, bis er es tut.",
+        "lastTook": "Der Server hat den am {when} angeforderten Rückweg von {from} zu {to} übernommen. Das Ergebnis ist noch nicht auf dieser Seite angekommen.",
+        "noRightUnheard": "Die Anforderung vom {when} wurde beendet, weil die Person, die sie gestellt hat, das Recht dazu nicht mehr hat. Der Server hat noch nicht bestätigt, dass er nicht begonnen hatte. Eine andere Person mit diesem Recht kann es sofort neu anfordern."
       },
       "why": {
         "supervisor_silent": "LGR Server meldet sich nicht, daher kann der Rückweg hier nicht angefordert werden. Bitten Sie einen Administrator des Computers, dort „lgr-server update back“ auszuführen.",
@@ -7385,7 +7389,8 @@
         "elsewhere": "Die Organisation ist nicht auf diesem Server.",
         "settling": "Auf lgrai.app wurde angefordert, die Version dieses Servers endgültig zu machen, und das steht noch aus. Der Server übernimmt es innerhalb von zwei Minuten: Sehen Sie danach wieder auf die Seite.",
         "clone": "Zwei Rechner melden sich als dieser Server. Entscheiden Sie zuerst, welcher der echte ist.",
-        "went_back_since": "Der Server ist nach dieser Anforderung zur Version davor zurückgekehrt, deshalb wurde nichts geändert. Fordern Sie es erneut an, wenn die jetzt laufende Version endgültig werden soll.",
+        "went_back_since": "Der Server ist nach dieser Anforderung zur Version davor zurückgekehrt, deshalb wurde für sie nichts geändert. Sehen Sie nach, welche Version jetzt läuft, bevor Sie es erneut anfordern.",
+        "no_right": "Die Person, die es angefordert hat, hat das Recht dazu nicht mehr, deshalb wurde die Anforderung beendet. Es wurde nichts geändert. Eine andere Person mit diesem Recht kann es sofort neu anfordern.",
         "taken": "Der Server hat es übernommen; das Ergebnis ist noch nicht auf dieser Seite angekommen."
       }
     },

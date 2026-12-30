@@ -78,6 +78,7 @@ async function shop(slug: string) {
   const admin = await person(org, 'admin')
   // Before the org's home is its server: from then on lgrai.app writes none of its people.
   const employee = await person(org, 'employee')
+  const second = await person(org, 'admin', { username: `${slug}-second`, email: `second@${slug}.test` })
   const platform = await person(org, 'super_admin', { systemRole: 'sysadmin' })
   const stub = makeNodeStub()
   const { code } = await mintNodeEnrollmentCode(String(org._id), admin.id)
@@ -110,7 +111,7 @@ async function shop(slug: string) {
     if (answer) await handleUplinkMessage(ws, JSON.stringify({ t: 'server-ask-answer', ...answer }))
     return answer
   }
-  return { org, orgId: String(org._id), admin, employee, platform, nodeId: stub.nodeId as string, url, link, asks, health, view, server, ask: (body: object = {}, token = admin.token) => call('POST', `${url}/${stub.nodeId}/ask`, token, { kind: 'way-back', from: FROM, to: TO, reason: 'a wrong total', ...body }) }
+  return { org, orgId: String(org._id), admin, second, employee, platform, nodeId: stub.nodeId as string, url, link, asks, health, view, server, ask: (body: object = {}, token = admin.token) => call('POST', `${url}/${stub.nodeId}/ask`, token, { kind: 'way-back', from: FROM, to: TO, reason: 'a wrong total', ...body }) }
 }
 
 describe('the way back asked on lgrai.app', () => {
@@ -188,7 +189,7 @@ describe('the way back asked on lgrai.app', () => {
     as('global')
     cloudAskClock.now = () => Date.now() + 61 * 60_000
     // The server may have begun it, its answer lost: that is what is said, and it is asked on, past its hour whatever this clock says.
-    expect((await s.view()).last.code).toBe('outcome_unknown')
+    expect((await s.view()).last.code).toBe('may_have_begun')
     Object.assign(cloudAskClock, clocks.cloud)
     const ws = await s.link()
     expect(s.asks(ws).map((m: any) => [m.ask, m.ageMs >= 60 * 60_000])).toEqual([[frame.ask, true]])
@@ -374,5 +375,286 @@ describe('the alarm for a way back', () => {
     await handleUplinkMessage(ws, JSON.stringify({ t: 'server-ask-answer', ask, state: 'taken' }))
     expect((await s.view()).asked).toMatchObject({ ask, heard: null })
     expect((await s.view()).refused).toBe('clone')
+  })
+})
+
+describe('the ends of an ask, whatever comes in between (the review of #1890)', () => {
+  /** What stands at the server, and whether its helper may begin it. */
+  const lives = async (ask: string) => ({ said: [(await wayBackWord())?.ask, (await settleWord())?.ask].includes(ask), begun: await takeUpWayBack(ask) })
+
+  for (const kind of ['way-back', 'settle'] as const) {
+    it(`a ${kind} taken back while its first copy is judged is never begun, whichever is first`, async () => {
+      const s = await shop(`cloudrace${kind.replace('-', '')}`)
+      const ws = await s.health(FROM, BACK)
+      await s.ask({ kind })
+      const [frame] = s.asks(ws)
+      serverSays()
+      as('master', s.nodeId)
+      for (const order of ['the ask first', 'the taking back first']) {
+        for (let i = 0; i < 20; i++) {
+          await NodeState.deleteMany({})
+          // The record is there in half of the rounds: the first ask of a server makes it.
+          if (i % 2) await NodeState.create({ _id: 'wayBackAsk', value: { open: null, last: null } } as any)
+          const back = { ...frame, takeBack: frame.by }
+          const answers = await Promise.all((order === 'the ask first' ? [frame, back] : [back, frame]).map(f => cloudAsk(f)))
+          const word = answers[order === 'the ask first' ? 1 : 0]
+          expect([order, word, await lives(frame.ask)]).toEqual([order, { ask: frame.ask, state: 'ended', code: 'taken_back' }, { said: false, begun: false }])
+        }
+      }
+    }, 60_000)
+
+    it(`the write of a ${kind} looks at the names that ended, and the end at what was opened since`, async () => {
+      const s = await shop(`cloudwrite${kind.replace('-', '')}`)
+      const ws = await s.health(FROM, BACK)
+      await s.ask({ kind })
+      const [frame] = s.asks(ws)
+      serverSays()
+      as('master', s.nodeId)
+      const real = OrgHome.findOne
+      try {
+        // Between what the ask read and its write, the taking back comes and goes.
+        let once = true
+        ;(OrgHome as any).findOne = function (...a: any[]) {
+          const q = (real as any).apply(OrgHome, a)
+          if (!once) return q
+          once = false
+          return { lean: async () => { await cloudAsk({ ...frame, takeBack: frame.by }); return q.lean() } }
+        }
+        expect(await cloudAsk(frame)).toEqual({ ask: frame.ask, state: 'ended', code: 'taken_back' })
+      } finally { (OrgHome as any).findOne = real }
+      expect(await lives(frame.ask)).toEqual({ said: false, begun: false })
+
+      // The other order: the ask is opened between what its taking back read and wrote.
+      await NodeState.deleteMany({})
+      const read = NodeState.findById
+      try {
+        let looks = 0
+        ;(NodeState as any).findById = function (...a: any[]) {
+          const q = (read as any).apply(NodeState, a)
+          if (++looks !== 2) return q
+          return { lean: async () => { const was = await q.lean(); await cloudAsk(frame); return was } }
+        }
+        expect(await cloudAsk({ ...frame, takeBack: frame.by })).toEqual({ ask: frame.ask, state: 'ended', code: 'taken_back' })
+      } finally { (NodeState as any).findById = read }
+      expect(await lives(frame.ask)).toEqual({ said: false, begun: false })
+    })
+  }
+
+  it('one asked before a way back that was made and returned from is refused, of both kinds; one that names no count is judged as before', async () => {
+    const s = await shop('cloudcount')
+    const ws = await s.health(FROM, BACK)
+    await s.ask()
+    const [frame] = s.asks(ws)
+    expect(frame.waysBack).toBe(0)
+    serverSays({ waysBack: 1 })
+    as('master', s.nodeId)
+    expect(await cloudAsk(frame)).toEqual({ ask: frame.ask, state: 'ended', code: 'went_back_since' })
+    const { waysBack: _none, ...old } = frame
+    expect((await cloudAsk({ ...old, ask: 'of-an-old-cloud' }))!.state).toBe('stands')
+    expect(await wayBackWord()).toMatchObject({ ask: 'of-an-old-cloud', waysBack: 1 })
+  })
+})
+
+describe('what the page says of an ask the server was not heard of again', () => {
+  it('its last word of the moment is not what came of it', async () => {
+    const s = await shop('cloudword')
+    const ws = await s.health(FROM, BACK)
+    await s.ask()
+    const [frame] = s.asks(ws)
+    serverSays()
+    await s.server(ws, frame)
+    as('master', s.nodeId)
+    await takeUpWayBack(frame.ask)
+    as('global')
+    expect(await s.server(ws, frame)).toMatchObject({ code: 'taken_up' })
+    await s.health(TO, null)
+    expect((await s.view()).last.code).toBe('marked')
+    // Kept, once the next version runs.
+    await s.health('0.1.21', null)
+    expect((await s.view()).last.code).toBe('marked')
+  })
+
+  it('may have begun, as far as lgrai.app knows: never told as begun, nor as nothing changed, its own clock set back too', async () => {
+    for (const [slug, word, clock] of [['cloudnever', null, 61], ['cloudwaited', 'waits', 61], ['cloudclock', null, -5]] as const) {
+      const s = await shop(slug)
+      const ws = await s.health(FROM, BACK)
+      await s.ask()
+      if (word) await handleUplinkMessage(ws, JSON.stringify({ t: 'server-ask-answer', ask: s.asks(ws)[0].ask, state: word, code: 'till_turn' }))
+      cloudAskClock.now = () => Date.now() + clock * 60_000
+      expect([slug, (await s.view()).last.code]).toEqual([slug, 'may_have_begun'])
+      Object.assign(cloudAskClock, clocks.cloud)
+    }
+    // One no link has carried changed nothing.
+    const s = await shop('cloudunsaid')
+    await s.health(FROM, BACK)
+    for (const w of sockets.splice(0)) await handleUplinkClose(w)
+    await s.ask()
+    cloudAskClock.now = () => Date.now() - 5 * 60_000
+    expect((await s.view()).last.code).toBe('clock_changed')
+  })
+
+  it('what came of it stays, once the server has taken another ask', async () => {
+    const s = await shop('cloudstays')
+    await s.health(FROM, BACK)
+    await s.ask()
+    const { ask } = (await s.view()).asked
+    await s.health(FROM, { ...BACK, waysBack: 1, last: { ask, code: 'returned' }, returned: { from: TO } })
+    expect((await s.view()).last.code).toBe('returned')
+    await s.health(FROM, { ...BACK, waysBack: 1, last: { ask: 'another-ask-9', code: 'in_flight' } })
+    expect((await s.view()).last.code).toBe('returned')
+  })
+})
+
+describe('the right of the person who asked, read live', () => {
+  const lose = async (slug: string) => {
+    const employee: any = await User.collection.findOne({ username: `${slug}-employee` })
+    await User.collection.updateOne({ username: `${slug}-admin` }, { $set: { roleId: employee.roleId } })
+  }
+  const kept = async () => [...await GlobalAuditEntry.find({ entityType: 'node' }).lean(), ...await AuditLog.find({ entityType: 'node' }).lean()] as any[]
+
+  it('ends an ask that was not said, with why on the page and in the audit log, and another person asks anew at once', async () => {
+    const s = await shop('cloudright')
+    await s.health(FROM, BACK)
+    for (const w of sockets.splice(0)) await handleUplinkClose(w)
+    await s.ask()
+    await lose('cloudright')
+    expect(s.asks(await s.link())).toEqual([])
+    const entries = await kept()
+    expect(entries.filter(e => /no longer has the right/.test(e.entityName)).map(e => [e.userId, e.actor?.kind, String(e.orgId)])).toEqual([[undefined, 'system', s.orgId]])
+    const row = async (token: string) => (await call('GET', s.url, token)).json.nodes[0].wayBack
+    expect((await row(s.second.token)).last.code).toBe('no_right')
+    expect((await s.ask({}, s.second.token)).status).toBe(200)
+  })
+
+  it('one the server may have is taken back there first, and what the next person asks follows its word', async () => {
+    const s = await shop('cloudrightsaid')
+    const row = async () => (await call('GET', s.url, s.second.token)).json.nodes[0].wayBack
+    const ws = await s.health(FROM, BACK)
+    await s.ask()
+    const [first] = s.asks(ws)
+    serverSays()
+    expect((await s.server(ws, first)).state).toBe('stands')
+    await lose('cloudrightsaid')
+    expect((await row()).last.code).toBe('no_right_unheard')
+    expect((await s.ask({ reason: 'the second' }, s.second.token)).status).toBe(200)
+    const back = s.asks(ws).at(-1)
+    expect([back.ask, !!back.takeBack]).toEqual([first.ask, true])
+    // Its word lets the next one through, on the same link.
+    expect(await s.server(ws, back)).toEqual({ ask: first.ask, state: 'ended', code: 'taken_back' })
+    const next = s.asks(ws).at(-1)
+    expect([next.reason, next.takeBack]).toEqual(['the second', undefined])
+    expect((await row()).last.code).toBe('no_right')
+    expect((await s.server(ws, next)).state).toBe('stands')
+    const there: any[] = await AuditLog.find({ entityType: 'server', entityName: /taken back/ }).lean()
+    expect(there.map(e => e.changes.map((c: any) => [c.field, c.newValue]).slice(1))).toEqual([[['askedFrom', 'lgrai.app'], ['askedBy', 'lgrai.app'], ['reason', 'the person who asked no longer has the right to it']]])
+  })
+
+  it('does not stop one the server has begun', async () => {
+    const s = await shop('cloudrightbegun')
+    const ws = await s.health(FROM, BACK)
+    await s.ask()
+    const [frame] = s.asks(ws)
+    serverSays()
+    await s.server(ws, frame)
+    as('master', s.nodeId)
+    expect(await takeUpWayBack(frame.ask)).toBe(true)
+    as('global')
+    // Begun, and lgrai.app has not heard of it yet: its taking back finds that out.
+    await lose('cloudrightbegun')
+    const again = await s.link()
+    const [back] = s.asks(again)
+    expect(back.takeBack).toBeTruthy()
+    expect(await s.server(again, back)).toEqual({ ask: frame.ask, state: 'stands', code: 'taken_up' })
+    serverSays({ asksTaken: [frame.ask], last: { ask: frame.ask, code: 'marked' } })
+    expect(await s.server(again, back)).toEqual({ ask: frame.ask, state: 'taken', code: 'marked' })
+    const n: any = await ServerNode.findById(s.nodeId).lean()
+    expect([n.serverAsk.last.ended.why, n.serverAsk.last.heard.code, n.serverAsk.withdrawn]).toEqual(['taken', 'marked', undefined])
+  })
+})
+
+describe('the audit entries of a settle and of a taking back', () => {
+  it('a settle that was made is in the audit log of every organization on the server, one that was refused in none', async () => {
+    const s = await shop('cloudsettled')
+    const beside: any = await createTestOrg({ slug: 'cloudsettledtwo' } as any)
+    await OrgHome.updateOne({ orgId: beside._id }, { $set: { home: s.nodeId, epoch: 1, state: 'active', since: new Date() } }, { upsert: true })
+    const ws = await s.health(FROM, BACK)
+    for (const [code, orgs] of [['went_back_since', []], ['settled_now', [s.orgId, String(beside._id)]]] as const) {
+      as('global')
+      await ServerNode.updateOne({ _id: s.nodeId }, { $unset: { serverAsk: 1 } })
+      expect((await s.ask({ kind: 'settle' })).status).toBe(200)
+      const frame = s.asks(ws).at(-1)
+      serverSays()
+      await s.server(ws, frame)
+      as('master', s.nodeId)
+      await takeUpWayBack(frame.ask)
+      serverSays({ asksTaken: [frame.ask], last: { ask: frame.ask, code } })
+      await settleWord()
+      await wayBackWord()
+      await wayBackWord()
+      const made: any[] = await AuditLog.find({ 'actor.name': 'settle' }).lean()
+      expect(made.map(e => String(e.orgId)).sort()).toEqual([...orgs].sort())
+      for (const e of made) expect([e.userId, e.entityName, e.changes.map((c: any) => [c.field, c.newValue])]).toEqual([undefined, 'the version that runs was settled', [['settled', FROM], ['askedBy', frame.by.name], ['askedFromOrg', s.org.name], ['reason', 'a wrong total'], ['askedFrom', 'lgrai.app']]])
+    }
+    // The ask itself says that it was asked, not that it was done.
+    const asked: any[] = await AuditLog.find({ entityName: /settle the version that runs$/ }).lean()
+    expect([asked.length > 0, asked.every(e => e.changes[0].field === 'settleAsked')]).toEqual([true, true])
+  })
+
+  it('a settle taken back is no change of version, and a taking back without its entry is not made', async () => {
+    const s = await shop('cloudsettleback')
+    const ws = await s.health(FROM, BACK)
+    await s.ask({ kind: 'settle' })
+    const { ask } = (await s.view()).asked
+    const back = () => call('POST', `${s.url}/${s.nodeId}/ask/take-back`, s.admin.token, { ask })
+    const [create, keep] = [AuditLog.create, GlobalAuditEntry.create]
+    try {
+      ;(AuditLog as any).create = (GlobalAuditEntry as any).create = async () => { throw new Error('the disk is full') }
+      expect((await back()).status).toBe(500)
+    } finally { (AuditLog as any).create = create; (GlobalAuditEntry as any).create = keep }
+    expect((await s.view()).asked).toMatchObject({ ask, takingBack: false })
+    expect(s.asks(ws).some((m: any) => m.takeBack)).toBe(false)
+    expect((await back()).status).toBe(200)
+    expect(s.asks(ws).at(-1).takeBack.email).toBe('admin@cloudsettleback.test')
+    const rows: any[] = [...await GlobalAuditEntry.find({ entityName: /taken back/ }).lean(), ...await AuditLog.find({ entityName: /taken back/ }).lean()]
+    expect(rows.map(r => r.changes.map((c: any) => [c.field, c.oldValue, c.newValue]))).toEqual([[['settleAsked', FROM, null]]])
+  })
+})
+
+describe('the alarm for a way back, from the health alone', () => {
+  const alarmsOf = async (s: Awaited<ReturnType<typeof shop>>) => (await alarmsOfNode(s.nodeId, s.orgId)).filter(a => a.kind.startsWith('way_back')).map(a => [a.kind, a.detail])
+  const ON_TO = { ...BACK, from: TO, to: null, confirmedAt: null, waysBack: 1 }
+
+  it('stands after a way back in a handover\'s watch, seen while it was watched or not at all, and ends with the next version', async () => {
+    for (const [slug, seen] of [['cloudwatchseen', true], ['cloudwatchmissed', false]] as const) {
+      const s = await shop(slug)
+      await s.health(FROM, { ...BACK, by: 'handover', confirmedAt: null })
+      if (seen) await s.health(TO, { ...ON_TO, refused: 'under_way', goingBack: { left: FROM, to: TO } })
+      await s.health(TO, { ...ON_TO, refused: 'nothing_before' })
+      expect([slug, await alarmsOf(s)]).toEqual([slug, [['way_back', TO]]])
+      await s.health(TO, { ...ON_TO, refused: 'nothing_before' })
+      expect(await alarmsOf(s)).toEqual([['way_back', TO]])
+      // The next version is installed, fails its watch, and the server returns by itself: no way back of a person's.
+      await s.health('0.1.21', { ...BACK, from: '0.1.21', to: TO, confirmedAt: null, waysBack: 1 })
+      expect(await alarmsOf(s)).toEqual([])
+      await s.health(TO, { ...ON_TO, refused: 'nothing_before' })
+      expect(await alarmsOf(s)).toEqual([])
+    }
+  })
+
+  it('is written with the health that shows it: a process that ends after one write loses neither', async () => {
+    const s = await shop('cloudonewrite')
+    await s.health(FROM, BACK)
+    const ws = await s.link()
+    const real = ServerNode.updateOne
+    try {
+      // The process ends where the alarm would be written by itself.
+      ;(ServerNode as any).updateOne = function (f: any, u: any, ...rest: any[]) {
+        if (u?.$set?.wentBack && !u.$set.health) throw new Error('the process has ended')
+        return (real as any).call(ServerNode, f, u, ...rest)
+      }
+      await handleUplinkMessage(ws, JSON.stringify({ t: 'health', versions: { app: TO, protocol: 1 } })).catch(() => { /* ended */ })
+    } finally { (ServerNode as any).updateOne = real }
+    await s.health(TO, null)
+    expect(await alarmsOf(s)).toEqual([['way_back', TO]])
   })
 })

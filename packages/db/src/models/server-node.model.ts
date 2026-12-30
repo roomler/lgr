@@ -60,8 +60,9 @@ export interface IServerNode extends Omit<Document, '_id'> {
   cloneAlarm?: { at: Date; channel: string; bootNonces: string[] }
   /** FR-20.57: the master's last `health` frame (every 60 s on its interactive socket), sanitised. */
   health?: Record<string, unknown>
-  /** FR-20.153: the way back or the settle asked of this server here, the one that stands and the last (`cloud-ask.service.ts`). */
-  serverAsk?: { open?: Record<string, unknown> | null; last?: Record<string, unknown> | null }
+  /** FR-20.153: the way back or the settle asked of this server here, the one that stands, the last, and one
+   * the server is still told to end, since its person lost the right (`cloud-ask.service.ts`). */
+  serverAsk?: { open?: Record<string, unknown> | null; last?: Record<string, unknown> | null; withdrawn?: Record<string, unknown> }
   /** FR-20.153: the last way back its health showed, for the alarm (`node-alarms.ts`). */
   wentBack?: { from: string; to: string; at: Date }
   /**

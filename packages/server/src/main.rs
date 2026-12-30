@@ -492,10 +492,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                                         None => None,
                                     };
                                     let machine = uplink::Machine { disk: preflight::disk_space(&data), oplog_window_secs };
-                                    let mut status = sup.status_with_api().await;
-                                    let serving = sup.serving();
-                                    status["goBack"] = install::Root::here().map(|r| way_back_page::said(&r, &serving.version(), &serving.home())).into();
-                                    uplink::health_frame(&status, machine, uplink::read_lan(lan.as_deref()).as_ref())
+                                    way_back_page::health(sup.status_with_api().await, install::Root::here().as_ref(), &sup.serving(), machine, uplink::read_lan(lan.as_deref()).as_ref())
                                 })
                             })
                         };

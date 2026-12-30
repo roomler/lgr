@@ -1,6 +1,6 @@
-import { grantOfRole, ownerGrantedOf, roleDisplay, type Grant } from 'config/access'
+import { can, grantOfRole, ownerGrantedOf, roleDisplay, type CapabilityId, type Grant } from 'config/access'
 import { mongoose } from 'db/connection'
-import { Role, User } from 'db/models'
+import { Identity, Role, User } from 'db/models'
 import { ageOf, momentNow, type Moment } from '../../utils/moment'
 
 /**
@@ -132,6 +132,24 @@ export async function liveRoleOf(user: LiveSession): Promise<LiveRole | null> {
   } catch (e) {
     throw new RoleCheckUnavailableError(e)
   }
+}
+
+/**
+ * FR-20.153: whether a person who asked for something earlier may still do it, for what acts on it later without a session of
+ * theirs. ⚠ Read from the database and never from the minute's memory: what follows cannot be undone. Switched off, here or as a
+ * person of lgrai.app, they may do nothing. Throws `RoleCheckUnavailableError` when it could not be read: that is no answer.
+ */
+export async function holdsNow(userId: string, orgId: string, cap: CapabilityId): Promise<boolean> {
+  const [id, org] = [oid(userId), oid(orgId)]
+  if (!id || !org) return false
+  return await readingRoles((async () => {
+    const member: any = await collection(User.collection.collectionName).findOne({ _id: id, orgId: org }, { projection: { roleId: 1, isActive: 1, identityId: 1 } })
+    if (!member?.roleId || member.isActive === false) return false
+    const person: any = member.identityId ? await collection(Identity.collection.collectionName).findOne({ _id: member.identityId }, { projection: { isActive: 1 } }) : { isActive: true }
+    if (!person?.isActive) return false
+    const role = await collection(Role.collection.collectionName).findOne({ _id: oid(String(member.roleId)) as any, orgId: org }) as LiveRole | null
+    return !!role && can(grantOfRole(role), cap)
+  })())
 }
 
 /**

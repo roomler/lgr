@@ -10,7 +10,7 @@ import { config } from 'config'
 import { loadActiveNode, NODE_UNREAD, NodeError, sanitizeHealth, verifyNodeToken, type NodeTokenClaims } from 'services/biz/node/node.service'
 import { countTraffic } from 'services/biz/node/node-traffic'
 import { meetsMinimum } from 'services/biz/desktop/version'
-import { serverAskFrame, serverAskHeard, wentBackBetween } from 'services/biz/node/cloud-ask.service'
+import { keepHealth, serverAskFrame, serverAskHeard } from 'services/biz/node/cloud-ask.service'
 import { issueLicences, licenceTerms } from 'services/biz/licence/licence-issue.service'
 import { recordHomeFacts } from 'services/biz/licence/grace-admins'
 import { logger } from 'services/logger'
@@ -243,11 +243,8 @@ export async function handleUplinkMessage(ws: any, raw: any): Promise<void> {
     // Interactive only, from a socket that holds its place, at most one per 20 s.
     if (conn.ch !== 'interactive' || conn.suspended || Date.now() - conn.lastHealthAt < HEALTH_EVERY_MS) return
     conn.lastHealthAt = Date.now()
-    const health = sanitizeHealth(msg)
-    const before: any = await ServerNode.findOneAndUpdate({ _id: conn.nodeId, status: 'active' }, { $set: { health } }, { returnDocument: 'before', projection: { health: 1 } }).lean()
-    // FR-20.153: a way back, at whichever door it was asked, is an alarm.
-    const wentBack = wentBackBetween(before?.health, health)
-    if (wentBack) await ServerNode.updateOne({ _id: conn.nodeId }, { $set: { wentBack } })
+    // FR-20.153: with the way back it shows, at whichever door it was asked: an alarm.
+    await keepHealth(conn.nodeId!, sanitizeHealth(msg))
     // #1445: the orgs homed on it, for the grace mail: their admins' identity ids, and their name, language and zone.
     // Kept apart from `health` (never in it), on each org's `LicenceGrace` row. A failure here costs the list, never
     // the frame: the supervisor sends it again within the hour.
@@ -258,7 +255,7 @@ export async function handleUplinkMessage(ws: any, raw: any): Promise<void> {
     return
   }
   if (msg.t === 'server-ask-answer') {
-    if (conn.ch === 'interactive' && isTrusted(ws)) await serverAskHeard(conn.nodeId!, msg)
+    if (conn.ch === 'interactive' && isTrusted(ws) && (await serverAskHeard(conn.nodeId!, msg))) await sayServerAsk(ws, conn)
     return
   }
   if (msg.t.startsWith('tun-')) {

@@ -9,11 +9,14 @@
  * ⚠ It ends here after 60 minutes too, by this clock, and what ended is written so: a clock set back brings none back.
  * ⚠ A server whose health says no `goBack` (0.1.18 and before, and one gone back to such a version) ignores the message: nothing
  * is asked of it, and the page names the command. By that word, never by a list of versions.
+ * ⚠ The right of the person who asked is read live before each saying ([`current`]). Without it the ask ends; one the server may
+ * have is taken back there, by a record of its own (`withdrawn`), so that another person can ask at once.
  */
 import { randomUUID } from 'node:crypto'
 import { config, nodeRole } from 'config'
 import { OrgHome, ServerNode } from 'db/models'
-import { recordAuditEntry } from '../audit-log.service.js'
+import { holdsNow } from '../access/live.js'
+import { recordAuditEntry, systemActor } from '../audit-log.service.js'
 import { meetsMinimum } from '../desktop/version.js'
 import { WAY_BACK_STANDS_MS, WayBackError } from './way-back-ask.service.js'
 
@@ -26,7 +29,7 @@ export interface CloudServerAsk {
   orgId: string
   from: string
   to: string
-  /** Of a settle: how many ways back the server had told of when it was asked (row 91). */
+  /** How many ways back the server had told of when it was asked (row 91). */
   waysBack?: number
   by: Person
   reason: string
@@ -35,11 +38,14 @@ export interface CloudServerAsk {
   ready?: boolean
   /** It was said to the server: only its own word tells then whether it began. */
   said?: boolean
-  takeBack?: Person & { at: Date }
+  /** `ready` as the ask's own: only with its entry written is it said. */
+  takeBack?: Person & { at: Date; ready?: boolean }
   /** The server's last word on it. */
   heard?: { state: string; code?: string; at: Date }
   /** It is over: by the server's word, or here after its 60 minutes. */
   ended?: { why: string; at: Date }
+  /** What the server's health said came of it: kept, since its next frames may tell of another ask. */
+  came?: string
 }
 
 /** This clock: the tests' handle. */
@@ -57,7 +63,8 @@ function overBy(n: any, a: CloudServerAsk): string | null {
   if (ranAfter(n, a)) return 'taken'
   const age = ageOf(a)
   // ⚠ Never "nothing was changed" of one the server may have begun: its answer may be lost with the link.
-  return age >= WAY_BACK_STANDS_MS ? (a.said ? 'outcome_unknown' : 'expired') : age < -2 * 60_000 ? 'clock_changed' : null
+  const over = age >= WAY_BACK_STANDS_MS ? 'expired' : age < -2 * 60_000 ? 'clock_changed' : null
+  return over && a.said ? 'outcome_unknown' : over
 }
 
 /** The node's ask that stands and its last one, ended first when it is over. */
@@ -66,7 +73,9 @@ async function standing(n: any): Promise<{ open: CloudServerAsk | null; last: Cl
   const last: CloudServerAsk | null = n.serverAsk?.last ?? null
   const why = open && overBy(n, open)
   if (!open || !why) return { open, last }
-  return { open: null, last: await end(String(n._id), open, why) }
+  const told = n.health?.goBack?.last
+  const came = told?.ask === open.ask ? String(told.code) : open.came ?? (ranAfter(n, open) && open.heard?.state !== 'taken' ? 'marked' : undefined)
+  return { open: null, last: await end(String(n._id), came ? { ...open, came } : open, why) }
 }
 
 async function end(nodeId: string, a: CloudServerAsk, why: string): Promise<CloudServerAsk> {
@@ -74,6 +83,35 @@ async function end(nodeId: string, a: CloudServerAsk, why: string): Promise<Clou
   await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.open.ask': a.ask }, { $set: { 'serverAsk.open': null, 'serverAsk.last': last } })
   return last
 }
+
+/** The server has begun it: it is stopped by nobody any more. */
+const begun = (a: CloudServerAsk) => a.heard?.code === 'taken_up'
+
+/**
+ * The same, ended too when the person who asked has lost the right to it (ruled 2026-12-31: what a person may do is read live).
+ * ⚠ One the server may have ends here, and is said on with a taking back of lgrai.app's own (`withdrawn`) until the server has
+ * answered for it: one it has begun is made all the same. A right that cannot be read is thrown, and nothing is said meanwhile.
+ */
+async function current(n: any): Promise<{ open: CloudServerAsk | null; last: CloudServerAsk | null; withdrawn: CloudServerAsk | null }> {
+  const { open, last } = await standing(n)
+  const withdrawn: CloudServerAsk | null = n.serverAsk?.withdrawn ?? null
+  if (!open || open.takeBack?.ready || begun(open) || (await holdsNow(open.by.id, open.orgId, 'servers.manage'))) return { open, last, withdrawn }
+  const it: CloudServerAsk = { ...open, ended: { why: 'no_right', at: new Date(cloudAskClock.now()) } }
+  const { modifiedCount } = await ServerNode.updateOne(
+    // Said, or begun, since it was read: judged again.
+    { '_id': n._id, 'serverAsk.open.ask': open.ask, 'serverAsk.open.said': open.said ? true : { $ne: true }, 'serverAsk.open.heard.code': { $ne: 'taken_up' } },
+    { $set: { 'serverAsk.open': null, 'serverAsk.last': it, ...(open.said ? { 'serverAsk.withdrawn': it } : {}) } },
+  )
+  if (!modifiedCount) return current((await ServerNode.findById(n._id).lean()) ?? {})
+  // It ends without its entry too: a failure to write it is counted, and makes no way back.
+  await audit(open.orgId, n, null, `${ENTRY[open.kind]}, ended: the person who asked no longer has the right to it`, [undoneOf(open), { field: 'askedBy', oldValue: null, newValue: open.by.name }])
+  return { open: null, last: it, withdrawn: open.said ? it : withdrawn }
+}
+
+/** What the audit log calls an ask, and the change that names it. */
+const ENTRY: Record<AskKind, string> = { 'way-back': 'way back to the version before', 'settle': 'settle the version that runs' }
+const askedOf = (a: CloudServerAsk) => (a.kind === 'settle' ? { field: 'settleAsked', oldValue: null, newValue: a.from } : { field: 'version', oldValue: a.from, newValue: a.to })
+const undoneOf = (a: CloudServerAsk) => { const c = askedOf(a); return { field: c.field, oldValue: c.newValue, newValue: c.oldValue } }
 
 /** Why no ask of this kind can be made of the server, by its code; null when one can. By what the server last said. */
 function whyNot(n: any, kind: AskKind): string | null {
@@ -91,23 +129,29 @@ function whyNot(n: any, kind: AskKind): string | null {
 
 /** What the page shows of one server, for one of its orgs: the shape of the server's own page (`wayBackView`), and the settle. */
 export async function cloudAskView(orgId: string, n: any) {
-  const { open, last } = await standing(n)
+  const { open, last, withdrawn } = await current(n)
   const g = n.health?.goBack ?? {}
   const said = (a: CloudServerAsk) => ({ kind: a.kind, from: a.from, to: a.to, askedAt: a.askedAt, ...(a.orgId === orgId ? { by: a.by.name, reason: a.reason } : {}) })
   const came = (a: CloudServerAsk) => {
     if (g.last?.ask === a.ask) return String(g.last.code)
-    if (a.ended!.why === 'outcome_unknown' && ranAfter(n, a)) return 'marked'
-    if (a.ended!.why === 'never_known') return 'outcome_unknown'
-    if (a.ended!.why !== 'taken') return a.ended!.why
-    return a.heard?.code ?? (a.kind === 'way-back' && n.health?.versions?.app === a.to ? 'marked' : 'taken')
+    if (a.came) return a.came
+    const why = a.ended!.why
+    if (why === 'outcome_unknown' && ranAfter(n, a)) return 'marked'
+    // ⚠ That the server began it is said only where the server said so: what lgrai.app wrote to the link may have reached nobody.
+    if (why === 'outcome_unknown') return begun(a) || a.heard?.state === 'ended' ? why : 'may_have_begun'
+    if (why === 'no_right' && withdrawn?.ask === a.ask) return begun(a) ? 'outcome_unknown' : 'no_right_unheard'
+    if (why === 'never_known') return 'outcome_unknown'
+    if (why !== 'taken') return why
+    // Its last word of the moment ("stands", "waits") is not what came of it.
+    return (a.heard?.state === 'taken' ? a.heard.code : undefined) ?? (a.kind === 'way-back' && n.health?.versions?.app === a.to ? 'marked' : 'taken')
   }
   return {
     from: g.from ?? null, to: g.to ?? null, by: g.by === 'handover' ? 'handover' : 'restart', confirmedAt: g.confirmedAt ?? null,
     refused: whyNot(n, 'way-back'), settleRefused: whyNot(n, 'settle'),
     goingBack: g.goingBack ? { left: g.goingBack.left ?? null, to: g.goingBack.to ?? null, at: g.goingBack.at ?? null } : null,
     asked: open && {
-      ...said(open), endsAt: new Date(new Date(open.askedAt).getTime() + WAY_BACK_STANDS_MS), takenUp: open.heard?.code === 'taken_up',
-      heard: open.heard ? { state: open.heard.state, code: open.heard.code ?? null } : null, takingBack: !!open.takeBack, ...(open.orgId === orgId ? { ask: open.ask } : {}),
+      ...said(open), endsAt: new Date(new Date(open.askedAt).getTime() + WAY_BACK_STANDS_MS), takenUp: begun(open),
+      heard: open.heard ? { state: open.heard.state, code: open.heard.code ?? null } : null, takingBack: !!open.takeBack?.ready, ...(open.orgId === orgId ? { ask: open.ask } : {}),
     },
     last: last && { ...said(last), at: last.ended!.at, code: came(last) },
   }
@@ -131,7 +175,7 @@ export async function askServer(orgId: string, nodeId: string, body: { kind: Ask
   if (nodeRole() !== 'global') return null
   const n = await nodeOf(orgId, nodeId)
   if (!n) return null
-  const { open } = await standing(n)
+  const { open } = await current(n)
   if (open) {
     if (open.kind === body.kind) return open
     throw new WayBackError(409, open.kind === 'settle' ? 'settling' : 'under_way', 'Another ask stands for this server')
@@ -144,13 +188,12 @@ export async function askServer(orgId: string, nodeId: string, body: { kind: Ask
   if (!reason) throw new WayBackError(422, 'reason_required', 'Say why')
   const it: CloudServerAsk = {
     ask: randomUUID(), kind: body.kind, orgId, from: body.from, to: body.to, by: { id: by.id, name: by.name, email: by.email }, reason, askedAt: new Date(cloudAskClock.now()),
-    ...(body.kind === 'settle' ? { waysBack: Number(g.waysBack ?? 0) } : {}),
+    waysBack: Number(g.waysBack ?? 0),
   }
   const { modifiedCount } = await ServerNode.updateOne({ '_id': nodeId, 'orgIds': orgId, 'serverAsk.open': null }, { $set: { 'serverAsk.open': it } })
   if (!modifiedCount) throw new WayBackError(409, 'under_way', 'Another ask stands for this server')
   // ⚠ No ask without its entry: it is said to the server only once that is written.
-  const field = body.kind === 'settle' ? { field: 'settled', oldValue: null, newValue: it.from } : { field: 'version', oldValue: it.from, newValue: it.to }
-  if (!(await audit(orgId, n, by, body.kind === 'settle' ? 'settle the version that runs' : 'way back to the version before', [field, { field: 'reason', oldValue: null, newValue: reason }]))) {
+  if (!(await audit(orgId, n, by, ENTRY[it.kind], [askedOf(it), { field: 'reason', oldValue: null, newValue: reason }]))) {
     await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.open.ask': it.ask }, { $set: { 'serverAsk.open': null } })
     throw new Error('The ask could not be recorded in the audit log, so it was not made')
   }
@@ -158,9 +201,10 @@ export async function askServer(orgId: string, nodeId: string, body: { kind: Ask
   return it
 }
 
-async function audit(orgId: string, n: any, by: By, what: string, changes: Array<{ field: string; oldValue: unknown; newValue: unknown }>): Promise<boolean> {
+/** `by` null: lgrai.app's own act. */
+async function audit(orgId: string, n: any, by: By | null, what: string, changes: Array<{ field: string; oldValue: unknown; newValue: unknown }>): Promise<boolean> {
   return await recordAuditEntry(
-    { orgId, userId: by.id, operatorCode: by.operatorCode, action: 'update', module: 'admin', entityType: 'node', entityId: String(n._id), entityName: `${n.name}: ${what}`, changes },
+    { orgId, ...(by ? { userId: by.id, operatorCode: by.operatorCode } : { actor: systemActor('way-back') }), action: 'update', module: 'admin', entityType: 'node', entityId: String(n._id), entityName: `${n.name}: ${what}`, changes },
     { keepOnGlobal: true },
   )
 }
@@ -176,56 +220,106 @@ export async function takeBackServerAsk(orgId: string, nodeId: string, ask: stri
   const { open, last } = await standing(n)
   if (last?.ask === ask && last.orgId === orgId && last.ended?.why === 'taken_back') return true
   if (open?.ask !== ask || open.orgId !== orgId) throw new WayBackError(409, 'no_ask', 'This ask does not stand any more')
-  if (open.heard?.code === 'taken_up') throw new WayBackError(409, 'taken_up', 'The server has taken it up already')
-  if (open.takeBack) return true
+  if (begun(open)) throw new WayBackError(409, 'taken_up', 'The server has taken it up already')
+  if (open.takeBack?.ready) return true
+  const at = new Date(cloudAskClock.now())
   const { modifiedCount } = await ServerNode.updateOne(
-    { '_id': nodeId, 'serverAsk.open.ask': ask, 'serverAsk.open.takeBack': { $exists: false } },
-    { $set: { 'serverAsk.open.takeBack': { id: by.id, name: by.name, email: by.email, at: new Date(cloudAskClock.now()) } } },
+    { '_id': nodeId, 'serverAsk.open.ask': ask, 'serverAsk.open.takeBack.ready': { $ne: true } },
+    { $set: { 'serverAsk.open.takeBack': { id: by.id, name: by.name, email: by.email, at } } },
   )
-  if (modifiedCount) await audit(orgId, n, by, open.kind === 'settle' ? 'settle the version that runs, taken back' : 'way back to the version before, taken back', [{ field: 'version', oldValue: open.to, newValue: open.from }])
+  if (!modifiedCount) return true
+  const mine = { '_id': nodeId, 'serverAsk.open.ask': ask, 'serverAsk.open.takeBack.at': at }
+  // ⚠ None without its entry, as the ask itself.
+  if (!(await audit(orgId, n, by, `${ENTRY[open.kind]}, taken back`, [undoneOf(open)]))) {
+    await ServerNode.updateOne(mine, { $unset: { 'serverAsk.open.takeBack': 1 } })
+    throw new Error('The taking back could not be recorded in the audit log, so it was not made')
+  }
+  await ServerNode.updateOne(mine, { $set: { 'serverAsk.open.takeBack.ready': true } })
   return true
 }
 
 /** The message for the server, or null when nothing stands. One that is over here with its outcome not known is said on, past its hour
- * so that the server begins nothing for it, until the server says what came of it. `ageMs`: its age by this clock, since the server's may be hours off. */
+ * so that the server begins nothing for it, until the server says what came of it. ⚠ One whose person lost the right goes first and
+ * alone: what is asked after it would be refused there while it stands. `ageMs`: its age by this clock, since the server's may be hours off. */
 export async function serverAskFrame(nodeId: string): Promise<Record<string, unknown> | null> {
   const n: any = await ServerNode.findOne({ _id: nodeId, status: 'active' }, { serverAsk: 1, health: 1, orgIds: 1 }).lean()
   if (!n?.serverAsk) return null
-  const { open: stands, last } = await standing(n)
-  const open = stands?.ready ? stands : !stands && last?.ended?.why === 'outcome_unknown' ? last : null
+  const { open: stands, last, withdrawn } = await current(n)
+  const open = withdrawn ?? (stands?.ready ? stands : !stands && last?.ended?.why === 'outcome_unknown' ? last : null)
   if (!open) return null
   if (!(n.orgIds ?? []).some((o: unknown) => String(o) === open.orgId)) {
-    if (!open.ended) await end(nodeId, open, 'elsewhere')
+    if (withdrawn) await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.withdrawn.ask': open.ask }, { $unset: { 'serverAsk.withdrawn': 1 } })
+    else if (!open.ended) await end(nodeId, open, 'elsewhere')
     return null
   }
-  if (!open.said) await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.open.ask': open.ask }, { $set: { 'serverAsk.open.said': true } })
+  // ⚠ Written before it is said, and not said when it has ended since it was read.
+  if (!open.said && !(await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.open.ask': open.ask }, { $set: { 'serverAsk.open.said': true } })).matchedCount) return null
+  const back = withdrawn ? { id: '', name: 'lgrai.app', email: '', reason: 'the person who asked no longer has the right to it' } : open.takeBack?.ready ? { id: open.takeBack.id, name: open.takeBack.name, email: open.takeBack.email } : null
   return {
     t: 'server-ask', kind: open.kind, ask: open.ask, orgId: open.orgId, from: open.from, to: open.to, ageMs: Math.max(open.ended ? WAY_BACK_STANDS_MS : 0, ageOf(open)), by: open.by, reason: open.reason,
-    ...(open.kind === 'settle' ? { waysBack: open.waysBack } : {}), ...(open.takeBack ? { takeBack: { id: open.takeBack.id, name: open.takeBack.name, email: open.takeBack.email } } : {}),
+    waysBack: open.waysBack, ...(back ? { takeBack: back } : {}),
   }
 }
 
-/** The server's word on the ask that stands; one about any other is a late copy, and changes nothing. */
-export async function serverAskHeard(nodeId: string, msg: any): Promise<void> {
+/** The server's word on the ask that stands; one about any other is a late copy, and changes nothing. True: another ask waited for
+ * this word, and can be said now. */
+export async function serverAskHeard(nodeId: string, msg: any): Promise<boolean> {
   const state = ['stands', 'waits', 'taken', 'ended'].includes(msg?.state) ? String(msg.state) : null
   const code = typeof msg?.code === 'string' && /^[a-z_]{1,40}$/.test(msg.code) ? msg.code : undefined
-  if (typeof msg?.ask !== 'string' || !state) return
+  if (typeof msg?.ask !== 'string' || !state) return false
   const heard = { state, ...(code ? { code } : {}), at: new Date(cloudAskClock.now()) }
+  const why = state === 'taken' ? 'taken' : code ?? 'not_known'
+  const over = state === 'taken' || state === 'ended'
+  // One whose person lost the right: it ended here already, and only what the server had begun is told anew.
+  const { modifiedCount } = await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.withdrawn.ask': msg.ask }, over ? { $unset: { 'serverAsk.withdrawn': 1 } } : { $set: { 'serverAsk.withdrawn.heard': heard } })
+  if (modifiedCount) {
+    const made = state === 'taken' ? 'taken' : why === 'outcome_unknown' ? 'never_known' : null
+    await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.last.ask': msg.ask }, { $set: { 'serverAsk.last.heard': heard, ...(over && made ? { 'serverAsk.last.ended.why': made } : {}) } })
+    return over
+  }
   const n: any = await ServerNode.findOneAndUpdate({ '_id': nodeId, 'serverAsk.open.ask': msg.ask }, { $set: { 'serverAsk.open.heard': heard } }, { returnDocument: 'after', projection: { serverAsk: 1 } }).lean()
   const open = n?.serverAsk?.open
-  if (state !== 'taken' && state !== 'ended') return
-  const why = state === 'taken' ? 'taken' : code ?? 'not_known'
+  if (!over) return false
   if (open) await end(nodeId, open, why)
   // Over here before its word came. One the server itself cannot tell of is said no more.
   else await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.last.ask': msg.ask, 'serverAsk.last.ended.why': 'outcome_unknown' }, { $set: { 'serverAsk.last.heard': heard, 'serverAsk.last.ended.why': why === 'outcome_unknown' ? 'never_known' : why } })
+  return false
 }
 
 /**
- * The way back a health frame shows, whichever door asked for it: the version that runs is lower than the confirmed one the
- * server said before. By the versions, so that it is seen of a server gone back to one that says no `goBack` too.
+ * The way back the server's health shows, whichever door asked for it, for as long as the version gone back to runs: by its mark,
+ * which only a person's way back has; by the count of ways back; or by the versions alone, the one that runs being lower than the
+ * confirmed one before it, so that it is seen of a server gone back to one that says no `goBack` too. ⚠ Never by a lower version
+ * without one of them: a version that fails its watch is returned from by the server itself. Null: none, or another version runs.
  */
-export function wentBackBetween(before: any, after: any): { from: string; to: string; at: Date } | null {
-  const [was, is] = [before?.versions?.app, after?.versions?.app]
-  if (!was || !is || was === is || !before.goBack?.confirmedAt || before.goBack.from !== was || meetsMinimum(is, was)) return null
-  return { from: was, to: is, at: after.at }
+export function wentBackOf(node: { health?: any; wentBack?: { from: string; to: string; at: Date } }, now: any): { from: string; to: string; at: Date } | null {
+  const [was, is] = [node.health?.versions?.app, now?.versions?.app]
+  if (!is) return node.wentBack ?? null
+  if (node.wentBack?.to === is) return node.wentBack!
+  const [before, after] = [node.health?.goBack, now.goBack]
+  const mark = [after?.goingBack, before?.goingBack].find(m => m?.left && m.to === is && m.left !== is)
+  if (mark) return { from: mark.left, to: is, at: now.at }
+  if (!was || was === is || meetsMinimum(is, was)) return null
+  const counted = before && after && Number(after.waysBack ?? 0) > Number(before.waysBack ?? 0)
+  return counted || (before?.confirmedAt && before.from === was) ? { from: was, to: is, at: now.at } : null
+}
+
+/**
+ * A health frame, kept with the way back it shows. ⚠ In one write, on the health it was compared with: a process that ends between
+ * two would lose the alarm for good, since the next frame shows no change any more.
+ */
+export async function keepHealth(nodeId: string, health: any): Promise<void> {
+  for (let tries = 0; tries < 5; tries++) {
+    const n: any = await ServerNode.findOne({ _id: nodeId, status: 'active' }, { health: 1, wentBack: 1 }).lean()
+    if (!n) return
+    const wentBack = wentBackOf(n, health)
+    const { matchedCount } = await ServerNode.updateOne({ '_id': nodeId, 'status': 'active', 'health.at': n.health?.at ?? null }, wentBack ? { $set: { health, wentBack } } : { $set: { health }, $unset: { wentBack: 1 } })
+    if (matchedCount) break
+  }
+  // What came of an ask, by its name. Said by each frame until another ask is taken, so a write that is lost is made by the next.
+  const { ask, code } = health.goBack?.last ?? {}
+  for (const slot of ask ? ['open', 'last'] : []) await ServerNode.updateOne({ '_id': nodeId, [`serverAsk.${slot}.ask`]: ask }, { $set: { [`serverAsk.${slot}.came`]: code } })
+  // Or by the version it goes back to, which runs: the next one may be installed before anybody looks.
+  const app = health.versions?.app
+  if (app) await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.last.kind': 'way-back', 'serverAsk.last.to': app, 'serverAsk.last.came': { $exists: false }, 'serverAsk.last.heard.state': { $ne: 'taken' }, 'serverAsk.last.ended.why': { $in: ['taken', 'outcome_unknown'] } }, { $set: { 'serverAsk.last.came': 'marked' } })
 }

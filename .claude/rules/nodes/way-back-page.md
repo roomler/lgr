@@ -70,6 +70,15 @@ The path: the yes on the Servers page (`ServerNode.serverAsk`, `cloud-ask.servic
 - ⚠ **Nothing is taken from, or said to, a link with a clone alarm** (`isTrusted`; `suspended` in `uplink.rs`).
 - ⚠ **An ask that was said to the server ends here as `outcome_unknown`, never as `expired`** (`overBy`): it may have been begun, its answer lost with
   the link. It is said on past its hour (`ageMs` of an hour at least, so nothing begins for it) until the server's word tells.
-- ⚠ **`keepWhatCame` writes the way back's entries for one asked on lgrai.app too, and never for a settle** (`heard`: a name taken with no word on it means
-  "marked" of a way back alone).
+- ⚠ **`keepWhatCame` writes the way back's entries for one asked on lgrai.app too, and a settle's own once it was made** (`settled_now`; `heard`: a name taken
+  with no word on it means "marked" of a way back alone). The ask's entry says `settleAsked`, never `settled`.
+- ⚠ **The end of an ask and its opening each look at the other in the write's own filter** (`write`, `end` in `cloudAsk`): the API may judge two copies
+  at once. A read before the write proves nothing; what it finds changed is judged again (`moved`).
+- ⚠ **The right of the person who asked is read live before each saying** (`cloud-ask.service.ts#current`, `holdsNow`, never the minute's memory). An ask
+  that was said is then kept in `serverAsk.withdrawn` and said with a taking back, before any other, until the server's word; never dropped.
+- ⚠ **The server's word is what came of an ask only in the state `taken`** (`cloudAskView`): "stands, taken_up" is of the moment. `may_have_begun` where the
+  server never said that it began.
+- ⚠ **The health and `wentBack` are one write** (`keepHealth`), on the health it was compared with: the change is seen once. It goes with the next version.
+- ⚠ **`waysBack` goes with both kinds, at each step** (frame, record, the API's word, `PageAsk`). Absent is an older side's, and is no refusal.
+- ⚠ **`way_back_page.rs#health` is the one maker of the health frame that is sent**: without `goBack` lgrai.app takes the server for an old one.
 - What is of the moment is in `PASSES`; a new code that is not there ends the ask.

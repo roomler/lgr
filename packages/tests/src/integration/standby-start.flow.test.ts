@@ -14,7 +14,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
+import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { mongoose } from 'db/connection'
@@ -337,6 +337,13 @@ describe('B51: told to serve', () => {
       expect(opened.lastCommunicationAt.getTime()).toBeGreaterThanOrEqual(told)
       // Asked again: it serves.
       expect(await (await control(socket, '/serve', { method: 'POST' })).json()).toMatchObject({ serving: true })
+      // B48: each ask under its own name. A helper from before the settle goes back for whatever stands under the way back's.
+      for (const [kind, name, other] of [[undefined, 'wayBackAsk', 'settleAsk'], ['settle', 'settleAsk', 'wayBackAsk']] as const) {
+        const open = { ...(kind ? { kind, waysBack: 0 } : {}), ask: `an-ask-${name}`, orgId: String(here), from: '9.9.8', to: '9.9.7', name: 'Ivan', reason: 'x', askedAt: new Date(), up: uptime() * 1000 }
+        await db.collection('node_state').updateOne({ _id: 'wayBackAsk' as any }, { $set: { value: { open, last: null } } }, { upsert: true })
+        const said = await (await control(socket, '/status')).json() as any
+        expect([name, said[name]?.ask, said[other]]).toEqual([name, `an-ask-${name}`, null])
+      }
       await stopThrough(socket, node)
       stopped = true
     } finally {
