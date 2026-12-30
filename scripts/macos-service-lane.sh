@@ -120,7 +120,9 @@ sudo $ROOT/installer/lgr-server update install-bundle "$WORK/1.0.3.tar.gz"
 is_current 1.0.3 || fail "the service is not pointed at 1.0.3"
 # Past the watch of the way back (20 s), and the 30 s after which a watch gives up on another version.
 sleep 65
-{ [ "$(pid)" = "$before" ] && serves 1.0.1 >/dev/null; } || fail "the package's install restarted the server"
+[ "$(pid)" = "$before" ] || fail "the package's install restarted the server"
+# Asked by the version that runs: `current` names the one that cannot answer.
+sudo $ROOT/versions/1.0.1/lgr-server status --json | jq -e '.homeVersion == "1.0.1" and .api.ok == true' >/dev/null || fail "1.0.1 does not serve on"
 [[ "$(sudo launchctl print $JOB.update)" == *"state = running"* ]] || fail "no helper waits for the version's start"
 sudo launchctl kill SIGTERM $JOB
 until_true 120 "gone back to 1.0.1" is_current 1.0.1
