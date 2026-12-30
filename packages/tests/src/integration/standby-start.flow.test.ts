@@ -135,6 +135,8 @@ describe('B51: an API started as a standby', () => {
   test('connected, it builds no index, starts no scheduler, takes no lease, accepts no bridge, and writes nothing; its status and its check say so', async () => {
     const name = 'standby'
     await versionBefore(name)
+    // FR-20.152: an ask for the way back whose hour is over. The API that serves writes its end down, and a standby does not.
+    await client.db(name).collection('node_state').insertOne({ _id: 'wayBackAsk' as any, value: { open: { ask: 'an-ask-1', orgId: String(new ObjectId()), from: '9.9.8', to: '9.9.7', askedAt: new Date(Date.now() - 2 * 3600_000), up: 0 }, last: null } })
     const indexesBefore = await indexesOf(name)
     const changes = await watch(name)
     const socket = join(scratch, 'a.sock')
@@ -179,6 +181,7 @@ describe('B51: an API started as a standby', () => {
       expect(status.standby.check.indexes).toEqual({ missing: [] })
       expect(status.migrations.standby).toMatchObject({ applied: [], caughtUp: [], waiting: [] })
       expect(status.schedulers).toEqual([])
+      expect(status.wayBackAsk).toBeNull()
       expect(status.indexes).toBeNull()
       expect(status.fiscalInFlight).toBe(0)
 
@@ -192,7 +195,7 @@ describe('B51: an API started as a standby', () => {
     expect(await changes.stop()).toEqual([])
     const db = client.db(name)
     const collections = (await db.listCollections({}, { nameOnly: true }).toArray()).map(c => c.name).sort()
-    expect(collections).toEqual([COLLECTION, 'orgs'])
+    expect(collections).toEqual([COLLECTION, 'node_state', 'orgs'])
     expect(await indexesOf(name)).toEqual(indexesBefore)
     expect(await db.collection(COLLECTION).countDocuments()).toBe(MIGRATIONS.length)
   }, 240_000)

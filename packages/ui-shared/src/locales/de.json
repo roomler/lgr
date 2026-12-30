@@ -2858,6 +2858,8 @@
         "journal_entry_other": "Andere Buchung"
       },
       "field": {
+        "askedBy": "Angefordert von",
+        "askedFromOrg": "Angefordert aus Organisation",
         "accountId": "Konto",
         "accountNumber": "Kontonummer",
         "accountPayableId": "Verbindlichkeitenkonto",
@@ -7302,9 +7304,10 @@
       "nothingLost": "Es wird nichts wiederhergestellt und es geht nichts verloren: Jeder Verkauf, Beleg und jedes Dokument bleibt, auch was seit dem Update erfasst wurde.",
       "gapRestart": "Der Server startet neu. LGR antwortet etwa zehn Sekunden nicht, auf einem langsamen Computer bis zu einer Minute, und so lange kann keine Kasse verkaufen. Der Neustart kommt innerhalb von zwei Minuten nach Ihrem Ja, nach einem Beleg, der gerade gedruckt wird.",
       "gapHandover": "Nichts wird angehalten: Die vorige Version übernimmt, und eine Kasse wartet vielleicht ein paar Sekunden.",
+      "backup": "Läuft gerade eine Sicherung, kann der Neustart sie abbrechen. Die nächtliche Sicherung wird danach von selbst noch einmal gemacht; eine von Hand gestartete starten Sie noch einmal.",
       "tills": "Schließen oder leeren Sie zuerst die offenen Warenkörbe: Eine jetzt offene Kassenseite gehört zu Version {from}, bis sie neu geladen wird.",
       "after": "Version {from} wird nicht von selbst wieder installiert. Die nächste neuere Version wird wie üblich installiert. Läuft Version {to} nicht, kehrt der Server von selbst zu {from} zurück.",
-      "whole": "Der Server geht für alle Organisationen auf ihm zurück.",
+      "whole": "Der Server geht für alle Organisationen auf ihm zurück, und im Prüfprotokoll jeder Organisation steht dann, wer es angefordert hat, aus welcher Organisation und warum.",
       "standsFor": "Die Anforderung gilt 60 Minuten. Sie können sie hier zurücknehmen, solange der Server nicht begonnen hat. Hat er bis dahin nicht begonnen, endet sie und nichts ändert sich. Sie endet auch, wenn der Computer des Servers neu gestartet oder seine Uhr gestellt wird.",
       "reason": "Warum (steht im Prüfprotokoll)",
       "confirm": "Zurückgehen",
@@ -7318,6 +7321,7 @@
       "going": "Der Server geht von {from} zu {to} zurück. Er beobachtet Version {to} mindestens zehn Minuten und kehrt von selbst um, wenn sie nicht läuft.",
       "lastMade": "Der Server ging von {from} zu {to} zurück, angefordert am {when}.",
       "lastReturned": "Der Rückweg von {from} zu {to}, angefordert am {when}, ist gescheitert: Version {to} lief nicht, und der Server kehrte von selbst zu {from} zurück.",
+      "lastUnknown": "Der Server hat den am {when} angeforderten Rückweg von {from} zu {to} begonnen, aber was daraus wurde, ist nicht festgehalten. Welche Version jetzt läuft, steht auf dieser Seite.",
       "lastNot": "Der am {when} angeforderte Rückweg wurde nicht gemacht. {why}",
       "why": {
         "supervisor_silent": "LGR Server meldet sich nicht, daher kann der Rückweg hier nicht angefordert werden. Bitten Sie einen Administrator des Computers, dort „lgr-server update back“ auszuführen.",

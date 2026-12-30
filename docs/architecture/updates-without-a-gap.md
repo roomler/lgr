@@ -924,7 +924,7 @@ helper has taken are in its status file (`goBack.asksTaken`), and by them the AP
 door's own code (`helper/page_ask.rs`). What is of the moment, an API that gives no answer, a till in its turn or a switch that is watched,
 leaves the ask standing: the page has nobody to put a second question to. **An ask ends**: a person may take it back until the helper has
 taken it up, with an audit entry of its own, and it ends by itself after 60 minutes, or once its age cannot be told, the clock set or the
-computer started again since. The helper asks the API for it by its name right before its mark, and one that ended is never marked. After a handover in reverse that was not made, a restart is
+computer started again since. The helper asks the API for it by its name right before its mark, and one that ended is never marked. Once the server went back, the audit log of every organization on it says who asked, from which one and why. After a handover in reverse that was not made, a restart is
 offered at the first door alone.
 
 Each door first says what going back will do, and asks for a yes: from which version to which, how

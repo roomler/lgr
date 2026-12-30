@@ -5989,6 +5989,8 @@ mod tests {
         says: serde_json::Value,
         /// FR-20.152: the API's word on the ask that is about to be marked; None: no answer.
         stands_still: Option<bool>,
+        /// And its status once the update lock is held, where it is another by then.
+        says_under_the_lock: Option<serde_json::Value>,
         /// FR-20.138: the standby's answer, the handover's, and who serves, in turn, the last one standing.
         stands: std::result::Result<(), by_handover::Off>,
         handed: Option<std::result::Result<(), by_handover::Off>>,
@@ -6106,6 +6108,7 @@ mod tests {
                 fail_helper: false,
                 not_taken: false,
                 stands_still: Some(true),
+                says_under_the_lock: None,
                 helper_run: None,
                 taken: Default::default(),
                 unwatched: false,
@@ -6298,6 +6301,9 @@ mod tests {
             self.handover_gate[n.min(self.handover_gate.len() - 1)].clone()
         }
         fn says(&self) -> serde_json::Value {
+            if let Some(says) = self.says_under_the_lock.as_ref().filter(|_| Lock::take_within(&self.root, Duration::ZERO).unwrap().is_none()) {
+                return says.clone();
+            }
             if let Some((stops, secs, then)) = self.after_restart.as_ref().filter(|_| self.asked.borrow().iter().any(|(what, _)| what == "restart")) {
                 return if self.paused.get().as_secs() < *secs { stops } else { then }.clone();
             }
