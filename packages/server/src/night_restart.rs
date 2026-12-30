@@ -127,6 +127,18 @@ pub enum Decision {
     Busy(String),
     /// Now: stop the children and start again in place.
     Restart,
+    /// FR-20.146 (row 62): now, and never in place, which would start this home's API over the one handed over to: the update
+    /// helper is asked for the restart that follows, through the service and from the pointer. Asked once a night.
+    AskTheHelper,
+}
+
+/// FR-20.146: what a server owes whose API is of another version than itself (`restart_that_follows.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follows {
+    /// The restart that follows, which the helper makes.
+    Owed,
+    /// And automatic updates are off, so nothing makes it.
+    Off,
 }
 
 /// Nights blocked by open tills before the alarm: the update gate's count (FR-20.20), so one shop's
@@ -182,6 +194,8 @@ pub struct Facts<'a> {
     pub watching: Option<&'a str>,
     /// The version this service runs, when the supervisor knows it: its API's (B52).
     pub runs: Option<&'a str>,
+    /// The restart that follows a handover, once it may be made; None before that too, while the version is `watching`.
+    pub follows: Option<Follows>,
     /// The update gate opened tonight: the helper's switch restarts the service anyway.
     pub update_installing: bool,
     /// `/proc/self/exe` was removed: there is nothing to re-execute.
@@ -255,12 +269,18 @@ pub fn decide(f: &Facts) -> Decision {
         return Decision::Wait(format!("waits for the maintenance window, {}", window_text(f.settings.window)));
     };
     if f.last_night == Some(tonight) {
+        if f.follows.is_some() {
+            return wait("the update helper was asked for the restart of the server tonight already: waits for the next night");
+        }
         return wait("restarted for libraries tonight already: waits for the next night");
     }
     // #1062: only the version that runs is watched. One a package installed while the service runs
     // the version before is not, until the service's next start: that version restarts in place for
     // its libraries as on any night (it is what starts again), and the new one goes on waiting.
-    if let Some(v) = f.watching {
+    if f.follows == Some(Follows::Off) {
+        return wait("waits for the last step of the update, a restart of the server, and automatic updates are off (UPDATE_AUTO=off): restart it at a quiet moment");
+    }
+    if let Some(v) = f.watching.filter(|_| f.follows.is_none()) {
         if f.runs.is_none_or(|r| r == v) {
             return Decision::Wait(format!("waits while the update helper watches the switch to {v}"));
         }
@@ -268,7 +288,8 @@ pub fn decide(f: &Facts) -> Decision {
     if f.update_installing {
         return wait("waits: an update installs tonight, and its restart runs the new libraries");
     }
-    if f.binary_gone {
+    // The restart that follows is that next start.
+    if f.binary_gone && f.follows.is_none() {
         return wait("waits: the running version's files were removed, so the service's next start runs the new libraries");
     }
     let busy = |why: &str| Decision::Busy(why.to_string());
@@ -292,6 +313,7 @@ pub fn decide(f: &Facts) -> Decision {
     // B44: a background task in mid-run, an import's commit or a backup, which a stop would cut.
     // Not a till: it keeps the night out, and counts nothing toward the alarm.
     match tasks_counted(f.background_task_secs, f.window_open_secs) {
+        0 if f.follows.is_some() => Decision::AskTheHelper,
         0 => Decision::Restart,
         n => Decision::Wait(format!("waits: {n} background task(s) running")),
     }
@@ -459,7 +481,7 @@ mod linux {
     /// it is time, record the restart and ask the supervisor to start again in place.
     pub async fn run(sup: Arc<Supervisor>, settings: Settings, root: Option<Root>, file: PathBuf) {
         let status = sup.night_restart_status();
-        let last = read_last(&file);
+        let mut last = read_last(&file);
         let mut since: Option<String> = None;
         let mut seen: Vec<String> = vec![];
         let mut blocked = Blocked::default();
@@ -490,18 +512,24 @@ mod linux {
                 _ => ApiFacts::default(),
             };
             let said = sup.status();
+            // FR-20.146: the restart that follows, asked of the helper instead, once the version ran its clean minutes.
+            let state = root.as_ref().and_then(|r| UpdateState::load(r).ok());
+            let alone = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
+            let owed = crate::restart_that_follows::owed(state.as_ref(), &sup.serving().home(), &sup.serving().version());
+            let follows = owed.filter(|_| alone).map(|_| if sup.updates_by_itself() { Follows::Owed } else { Follows::Off });
             // B52 (row 86): while another version's API serves, handed over to, none is made in place, whatever the state
             // says: it would start this home's own API again. Read as a switch that is watched, which waits for the
             // service's next start.
             let watching = crate::serving::handed_over_to(&said)
                 .map(str::to_string)
-                .or_else(|| root.as_ref().and_then(|r| UpdateState::load(r).ok()).and_then(|s| s.attempting).map(|a| a.version));
+                .or_else(|| state.and_then(|s| s.attempting).map(|a| a.version));
             let runs = Some(sup.serving().version()).filter(|v| !v.is_empty());
             let decision = decide(&Facts {
                 settings,
                 stale: &found.libraries,
                 tonight: tonight.as_deref(),
                 last_night: last.as_ref().map(|l| l.night.as_str()),
+                follows,
                 watching: watching.as_deref(),
                 runs: runs.as_deref(),
                 // #952: an update that fails every night (`failing`) never holds it.
@@ -531,6 +559,7 @@ mod linux {
                 "waiting": match &decision {
                     Decision::Wait(why) | Decision::Busy(why) => Some(why.as_str()),
                     Decision::Restart => Some("restarting now"),
+                    Decision::AskTheHelper => Some("the update helper is asked for the restart of the server"),
                     Decision::Nothing => None,
                 },
                 // #373: the nights a till kept it out, and the alarm after ALARM_NIGHTS of them.
@@ -539,12 +568,19 @@ mod linux {
                 "last": last,
                 "checkedAt": at,
             });
-            if decision == Decision::Restart {
+            if matches!(decision, Decision::Restart | Decision::AskTheHelper) {
                 let record = Last { night: tonight.unwrap_or_default(), at, libraries: found.libraries.clone() };
                 // Recorded first, so a restart that finds the same libraries again cannot repeat tonight.
                 let recorded = serde_json::to_vec_pretty(&record).map_err(anyhow::Error::from).and_then(|bytes| crate::config::write_durable(&file, &bytes, 0o644));
                 match recorded {
                     Err(e) => tracing::error!(error = %format!("{e:#}"), file = %file.display(), "the night restart could not be recorded, so it is not taken"),
+                    Ok(()) if decision == Decision::AskTheHelper => {
+                        tracing::warn!(libraries = ?record.libraries, "libraries this server runs on were replaced, and the version handed over to waits for its restart: waking the update helper, whose restart runs both");
+                        if let Err(e) = crate::pointer::wake_helper(file.parent().and_then(Path::parent).unwrap_or(&file)) {
+                            tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken: asked again the next night");
+                        }
+                        last = Some(record);
+                    }
                     Ok(()) => {
                         tracing::warn!(
                             libraries = ?record.libraries,
@@ -645,6 +681,7 @@ mod tests {
             last_night: Some("2026-10-28"),
             watching: None,
             runs: Some("0.1.4"),
+            follows: None,
             update_installing: false,
             binary_gone: false,
             pos_open: Some(0),
@@ -705,6 +742,31 @@ mod tests {
                 Decision::Busy(w) => assert!(w.contains(why), "{w:?} should say {why:?}"),
                 other => panic!("{other:?} where a till should keep it out: {why}"),
             }
+        }
+    }
+
+    /// FR-20.146 (row 62): while the restart that follows a handover is owed, none is made in place: the helper is asked at the
+    /// same gate, once a night, its old files gone or not; and nobody is, where automatic updates are off.
+    #[test]
+    fn after_a_handover_the_helper_is_asked_and_nothing_restarts_in_place() {
+        let libs = vec!["/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string()];
+        let handed = || Facts { watching: Some("0.1.5"), runs: Some("0.1.5"), follows: Some(Follows::Owed), ..facts(&libs) };
+        assert_eq!(decide(&handed()), Decision::AskTheHelper);
+        assert_eq!(decide(&Facts { binary_gone: true, ..handed() }), Decision::AskTheHelper);
+        let turn = |install_secs_ago| Some(TillTurn { held: true, install_secs_ago });
+        assert_eq!(decide(&Facts { till_turn: turn(Some(900)), ..handed() }), Decision::AskTheHelper);
+        for busy in [Facts { till_turn: turn(Some(899)), ..handed() }, Facts { till_turn: turn(None), ..handed() }, Facts { pos_open: Some(1), ..handed() }, Facts { fiscal_in_flight: Some(1), ..handed() }] {
+            assert!(matches!(decide(&busy), Decision::Busy(_)), "{:?}", decide(&busy));
+        }
+        for (f, why) in [
+            (Facts { last_night: Some("2026-10-29"), ..handed() }, "asked for the restart of the server tonight already"),
+            (Facts { follows: Some(Follows::Off), ..handed() }, "UPDATE_AUTO=off"),
+            (Facts { background_task_secs: &[60], ..handed() }, "background task"),
+            (Facts { tonight: None, ..handed() }, "maintenance window"),
+            // Not clean yet, or failed.
+            (Facts { follows: None, ..handed() }, "watches the switch to 0.1.5"),
+        ] {
+            assert!(matches!(decide(&f), Decision::Wait(w) if w.contains(why)), "{why}: {:?}", decide(&f));
         }
     }
 

@@ -43,6 +43,7 @@ mod pointer;
 mod preflight;
 mod register;
 mod replication;
+mod restart_that_follows;
 mod service;
 mod service_env;
 mod serving;
@@ -954,7 +955,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                     }
                 }
                 // FR-20.20: what runs, what is offered, and what keeps it out.
-                if let Some(u) = status["update"].as_object() {
+                if let Some(line) = restart_that_follows::status_line(&status["update"]) {
+                    println!("{line}");
+                } else if let Some(u) = status["update"].as_object() {
                     let state = u.get("state").and_then(|v| v.as_str()).unwrap_or("?");
                     let available = u.get("available").and_then(|v| v.as_str()).map(|v| format!(" {v} available")).unwrap_or_default();
                     let reason = u.get("reason").and_then(|v| v.as_str()).map(|r| format!(" ({r})")).unwrap_or_default();

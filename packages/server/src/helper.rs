@@ -43,6 +43,7 @@
 //! may impersonate, can never act as SYSTEM through it.
 
 mod by_handover;
+mod follows;
 
 use crate::install::{self, Attempt, Lock, Plan, Root, UpdateState};
 use crate::pointer;
@@ -2215,6 +2216,10 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
             return Ok(Turn::Done);
         }
     }
+    // FR-20.146 (row 72): before anything restarts, so that whatever starts next is watched.
+    if follows::mark_own_way_back(root, &state, world)? {
+        state = UpdateState::load(root)?;
+    }
     let mut made = reconcile(root, &state, world)?;
     let resumed = resumed_watch(&state, made.moved);
     let watches_itself = matches!(resumed, Resumed::Back(_) | Resumed::Return(_));
@@ -2356,7 +2361,7 @@ fn turns(root: &Root) -> Result<()> {
     // #1414 (F1): none while its own restart is in force: systemd starts it again a minute after.
     let limit = pointer::helper_run_limit().map(|limit| install::now_secs().saturating_add(i64::try_from(limit.as_secs()).unwrap_or(i64::MAX)));
     let until = || limit.filter(|_| !pointer::helper_restart_in_force());
-    // #1062: a switch's lost restart is tried once a run ([`restart_lost`]).
+    // #1062: a switch's lost restart is tried once a run ([`restart_lost`]), and so is the one that follows a handover.
     let mut restart_tried = false;
     loop {
         // #1414 (F1): the helper's own restart, on while the state marks what a run takes up.
@@ -2375,6 +2380,9 @@ fn turns(root: &Root) -> Result<()> {
                     // B47 mend 4 (finding 3): nothing runs to wake a later run: this one tries again.
                     // B47 mend 5 (F2, F5): the way back's own start refused too. B47 mend 6 (F5): both
                     // say until when this run tries.
+                    if end == BackEnd::Stands && follows::own_way_back_made(root, &mark, &mut restart_tried, &Live)? {
+                        continue;
+                    }
                     if let BackEnd::ReturnWaits(due) | BackEnd::StartRefused(due) = end {
                         note_retry_end(root, until());
                         if wait_to_retry(due, &install::now_secs, &|| Live.running(), &|| STOP.load(Ordering::SeqCst), &mut std::thread::sleep) {
@@ -2465,6 +2473,9 @@ fn turns(root: &Root) -> Result<()> {
         match verdict {
             Verdict::LeftToTheSupervisor => {
                 tracing::info!(version = %attempt.version, "handed over to, it ran cleanly: the supervisor watches it on, and wakes this helper when it fails; it is confirmed after the restart that follows");
+                if follows::restart(root, &attempt.version, &state, _lock, &mut restart_tried, &Live)? {
+                    continue;
+                }
                 return Ok(());
             }
             Verdict::Wait => {
@@ -4309,6 +4320,9 @@ pub fn status(json: bool) -> Result<i32> {
     if let Some(a) = &state.attempting {
         println!("attempt        {} (watched once the service runs it; goes back to {} if it fails)", a.version, a.from);
     }
+    if let Some(line) = follows::line(&state, &Live.says()) {
+        println!("last step      {line}");
+    }
     for f in &state.failed {
         println!("failed         {} ({})", f.version, f.reason);
     }
@@ -4531,6 +4545,7 @@ mod windows {
 mod tests {
     mod by_handover_return;
     mod by_handover_rows;
+    mod follows_rows;
     // On macOS no second API starts: its memory is not read there.
     #[cfg(not(target_os = "macos"))]
     mod by_handover_pipe;
@@ -6264,11 +6279,12 @@ mod tests {
         }
     }
 
-    /// FR-20.137: under every supervisor of today the switch is a restart as before it: the same calls in the same order,
+    /// FR-20.137: under every supervisor that does not say the word the switch is a restart as before it: the same calls in the same order,
     /// and the same bytes in the update state, though both releases' lines allow a handover.
     #[test]
     fn under_a_supervisor_of_today_the_switch_is_the_restart_it_was() {
-        for (says, left) in [(serde_json::Value::Null, false), (crate::supervisor::Supervisor::new(Default::default()).status(), false), (crate::supervisor::Supervisor::new(Default::default()).status(), true)] {
+        let older = || serde_json::json!({ "homeVersion": "1.0.0", "nightRestart": null });
+        for (says, left) in [(serde_json::Value::Null, false), (older(), false), (older(), true)] {
             let (_dir, root) = a_pair();
             if left {
                 // A handover chosen under a newer supervisor, which a person's way back left (row 86).

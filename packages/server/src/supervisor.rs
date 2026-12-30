@@ -1331,6 +1331,8 @@ impl Supervisor {
             "licences": self.registrar.lock().unwrap().as_ref().map(|r| crate::licence::list(&r.data)),
             "update": self.updates.lock().unwrap().as_ref().map(|u| u.status.lock().unwrap_or_else(|p| p.into_inner()).clone()),
             "nightRestart": self.night_restart.lock().unwrap().clone(),
+            // FR-20.146 (row 86): it knows the restart that follows a handover: the helper hands over only under this word.
+            crate::updates::RESTART_THAT_FOLLOWS: true,
             // FR-20 P1-2: mongod's version, what its data is compatible with, and where the raise stands.
             // ⚠ The update helper reads `compatibility` here before it switches to another release.
             "database": self.database.lock().unwrap().clone(),
@@ -1495,10 +1497,16 @@ impl Supervisor {
         crate::standby::enough_memory(free, api)
     }
 
-    /// FR-20.137: what the handover's gate asks of this machine, or `None` while this supervisor does not say that it
-    /// knows the restart that follows: there is one gate then, today's. Read from its own status, which the helper reads too.
+    /// FR-20.137: what the handover's gate asks of this machine. `None`, one gate, is a supervisor's from before
+    /// [`crate::updates::RESTART_THAT_FOLLOWS`].
     pub fn second_api(&self) -> Option<Result<(), String>> {
-        (self.status()[crate::updates::RESTART_THAT_FOLLOWS] == true).then(|| self.room_beside(|pid| (crate::preflight::free_ram(), crate::preflight::used_by(pid))))
+        Some(self.room_beside(|pid| (crate::preflight::free_ram(), crate::preflight::used_by(pid))))
+    }
+
+    /// Whether automatic updates are on; not where their settings are wrong, or this server is not registered.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn updates_by_itself(&self) -> bool {
+        self.updates.lock().unwrap().as_ref().is_some_and(|u| u.settings.auto)
     }
 
     /// FR-20.127: [`Supervisor::start_standby`] for a handover: none begins while a move of an organization is in work.
