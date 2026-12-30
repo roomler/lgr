@@ -919,6 +919,14 @@ before did not start, exited, or was never proven, none is: it would leave the s
 That restart is marked as any other person's (`GoingBack.by_restart`): it is watched, and where the version before does not run after
 all, the helper returns once to the version left (row 65), confirms it when it runs clean, and stays on it when it does not (row 73).
 
+**At the second door** (built, FR-20.152) the ask is one record of the server's own, written with its audit entry; the names of those the
+helper has taken are in its status file (`goBack.asksTaken`), and by them the API ends its word. The helper marks it by the first
+door's own code (`helper/page_ask.rs`). What is of the moment, an API that gives no answer, a till in its turn or a switch that is watched,
+leaves the ask standing: the page has nobody to put a second question to. **An ask ends**: a person may take it back until the helper has
+taken it up, with an audit entry of its own, and it ends by itself after 60 minutes, or once its age cannot be told, the clock set or the
+computer started again since. The helper asks the API for it by its name right before its mark, and one that ended is never marked. After a handover in reverse that was not made, a restart is
+offered at the first door alone.
+
 Each door first says what going back will do, and asks for a yes: from which version to which, how
 long since the confirmation, that nothing is restored and nothing written since is lost; or that it
 cannot be done, and why. The person gives a reason. The status, the audit log and the cloud's page

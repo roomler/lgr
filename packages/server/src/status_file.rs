@@ -34,7 +34,10 @@ pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Opti
         // FR-20 P1-2: read at every write, so a refusal shows within half a minute of the package
         // or the `update apply` that met it, and goes within half a minute of the next attempt.
         let refused = crate::updates::refused_of(&sup.serving().version(), root.as_ref().and_then(LastAttempt::load).as_ref());
-        let status = account(sup.status(), crate::preflight::disk_space(&data), oplog_window_secs, refused);
+        let mut status = account(sup.status(), crate::preflight::disk_space(&data), oplog_window_secs, refused);
+        // FR-20.152: read at every write too, with no update look needed: the way back needs no internet.
+        let serving = sup.serving();
+        status["goBack"] = root.as_ref().map(|r| crate::way_back_page::said(r, &serving.version(), &serving.home())).into();
         match write(&file, &status) {
             Ok(()) => failing = false,
             // Once, not every half minute: a reader holding the file a moment is no news.

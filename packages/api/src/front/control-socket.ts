@@ -80,6 +80,8 @@ export interface ControlHandlers {
    * hold, with the names of the APIs it knows are gone (`?gone=`, FR-20.127). Answers once it serves (`serving: true`, the word), or why it does not (500: it stays a standby).
    */
   serve?: (gone: string[]) => Promise<{ serving: boolean } & Record<string, unknown>>
+  /** FR-20.152: the update helper takes up the way back asked on the server's page (`?ask=`), right before it marks it: whether it stands still. */
+  takeUpWayBack?: (ask: string) => Promise<boolean>
 }
 
 export interface ReplicationHandlers {
@@ -108,7 +110,7 @@ const json = (status: number, body: unknown) =>
  * #1283: the asks that write, each counted as work while it runs (`GET /work`), also when the supervisor has given up on
  * its answer. Not the reads: a mirror's page or a file's chunk cut by a stop is asked again of the next API.
  */
-const WRITES = new Set(['/backup', '/backup/room', '/replication/resend', '/serve'])
+const WRITES = new Set(['/backup', '/backup/room', '/replication/resend', '/serve', '/way-back/take-up'])
 
 export function startControlSocket(path: string, secret: string, handlers: ControlHandlers): { close: () => void } {
   mkdirSync(dirname(path), { recursive: true })
@@ -135,6 +137,10 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
       return json(answer.serving ? 200 : 500, answer)
     }
     if (request.method === 'POST' && pathname === '/migrations/release' && handlers.migrations) return json(200, await handlers.migrations.release())
+    if (request.method === 'POST' && pathname === '/way-back/take-up' && handlers.takeUpWayBack) {
+      // One that cannot be read is said so, never answered as ended.
+      return handlers.takeUpWayBack(asked.get('ask') ?? '').then(stands => json(200, { stands }), () => json(500, { code: 'ask_unreadable' }))
+    }
     if (request.method === 'POST' && pathname === '/backup' && handlers.backup) {
       // Awaited: the helper switches only on an answer that says the backup is done.
       const result = await handlers.backup(asked.has('byHand'))

@@ -44,6 +44,7 @@
 
 mod by_handover;
 mod follows;
+pub mod page_ask;
 
 use crate::install::{self, Attempt, Lock, Plan, Root, UpdateState};
 use crate::pointer;
@@ -866,6 +867,8 @@ trait World {
     fn handover_gate(&self) -> HandoverGate;
     /// FR-20.137: what the supervisor that runs says of itself, its status; null with no answer within 5 seconds.
     fn says(&self) -> serde_json::Value;
+    /// FR-20.152: whether the ask of the server's page still stands ([`page_ask::take_up_at`]).
+    fn take_up(&self, ask: &str) -> Option<bool>;
     /// FR-20.138: which version's API serves.
     fn api(&self) -> by_handover::Api;
     /// The API of `version` stands by beside it, proven; else why not.
@@ -992,6 +995,9 @@ impl World for Live {
     }
     fn says(&self) -> serde_json::Value {
         supervisor_status().unwrap_or_default()
+    }
+    fn take_up(&self, ask: &str) -> Option<bool> {
+        page_ask::take_up_at(&crate::ipc::default_endpoint(), ask)
     }
     fn api(&self) -> by_handover::Api {
         by_handover::Api::read(supervisor_status().as_ref())
@@ -2506,6 +2512,8 @@ fn turns(root: &Root) -> Result<()> {
     // #1062: a switch's lost restart is tried once a run ([`restart_lost`]), and so is the one that follows a handover.
     let mut restart_tried = false;
     loop {
+        // FR-20.152: an ask from the server's page, marked as `update back` marks its own; the turn below makes it.
+        let ask_waits = page_ask::take(root, &Live);
         // #1414 (F1): the helper's own restart, on while the state marks what a run takes up.
         keep_restart(root, &mut pointer::keep_helper_restart);
         let attempt: Attempt = {
@@ -2559,6 +2567,8 @@ fn turns(root: &Root) -> Result<()> {
                     }
                     return Ok(());
                 }
+                // FR-20.152: a person asked to go back, and something of the moment holds it: no newer version meanwhile.
+                Turn::Nothing if ask_waits => return Ok(()),
                 Turn::Nothing => {
                     // B47 mend 5 (F1): a return judged failed whose version a person started again after
                     // the verdict: watched by the full numbers, and its alarm ends only if it runs clean.
@@ -3064,6 +3074,9 @@ struct BackAsked<'a> {
     /// #1414 (F1): whether the helper's own service manager starts a run of it again that ended
     /// abnormally ([`pointer::helper_can_restart`]): what the words before the yes promise.
     restarts: bool,
+    /// FR-20.152: the ask from the server's page this answers. The helper's own run makes it then: it holds the run already, so
+    /// only the update lock is waited for, and nothing is started or followed.
+    ask: Option<&'a str>,
 }
 
 /// B47 (FR-20.126): `lgr-server update back`: a person at the server goes back to the version before,
@@ -3093,7 +3106,7 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
     };
     let now = install::now_secs();
-    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: pointer::helper_can_restart() };
+    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: pointer::helper_can_restart(), ask: None };
     let Some((said, handed, mark)) = back_with(&root, &Live, asked)? else {
         println!("Not gone back: nothing was changed.");
         return Ok(1);
@@ -3108,7 +3121,7 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
     // FR-20.140 (row 56): the person is told what held it, and offered the restart, with its gap said before the yes.
     let state = UpdateState::load(&root)?;
     let Some(not) = state.back_not_made.as_ref().filter(|n| n.asked_at == now) else { return Ok(0) };
-    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: false };
+    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: false, ask: None };
     let (code, mark) = after_not_made(&root, &Live, asked, &state, not, yes, &mut say)?;
     if let Some(mark) = mark {
         follow_back(&mark, &mut || seen_here(&root), &mut Wall(Instant::now()), &mut say);
@@ -3236,12 +3249,12 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
     if let Some(attempt) = handed_back_from(&state, world) {
         return back_over_with(root, world, asked, &state, attempt, false);
     }
-    let to = state.back_to().map_err(|why| anyhow::anyhow!("not gone back: {why}"))?;
-    install::verify_home(&root.version_dir(&to)).with_context(|| format!("not gone back: {to}, the version before, is not whole on disk"))?;
+    let to = state.back_to().map_err(|why| not_gone_back(why.code, why.said))?;
+    install::verify_home(&root.version_dir(&to)).with_context(|| install::NotGoneBack::new("not_whole", format!("not gone back: {to}, the version before, is not whole on disk")))?;
     // B47 mend (N2): a HOME.json that cannot be read refuses, naming the file: its fourth line is unknown.
-    let lines = install::ReleaseLines::read(&root.version_dir(&state.current)).map_err(|e| anyhow::anyhow!("not gone back: {e:#}, so whether {to} reads what {} wrote is not known", state.current))?;
+    let lines = install::ReleaseLines::read(&root.version_dir(&state.current)).map_err(|e| not_gone_back("not_known", format!("{e:#}, so whether {to} reads what {} wrote is not known", state.current)))?;
     if let Some(why) = lines.back_refused(&state.current, &to) {
-        anyhow::bail!("not gone back: {why}");
+        return Err(not_gone_back("cannot_read", why));
     }
     if !(asked.yes)(&back_word(&state, &to, asked.now, asked.restarts)) {
         return Ok(None);
@@ -3260,16 +3273,22 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
                 (true, false) => "a receipt is printing (a fiscal command is in flight)".to_string(),
                 _ => format!("{tasks} background task(s) run"),
             };
-            anyhow::bail!("not gone back: {what} after {} seconds of waiting; nothing was changed, ask again once it has ended", PERSON_WAITS.as_secs());
+            return Err(not_gone_back("in_flight", format!("{what} after {} seconds of waiting; nothing was changed, ask again once it has ended", PERSON_WAITS.as_secs())));
         }
         Quiet::Stopped => return Ok(None),
     }
-    let lock = settle_lock(root, asked.patience).map_err(|e| anyhow::anyhow!("not gone back: {e:#}"))?;
+    let lock = match asked.ask {
+        None => settle_lock(root, asked.patience).map_err(|e| anyhow::anyhow!("not gone back: {e:#}"))?,
+        Some(_) => Lock::take_within(root, asked.patience)?.context("not gone back: another update is in progress")?,
+    };
     if UpdateState::load(root)? != state {
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
+    if !page_ask::stands(world, asked.ask)? {
+        return Ok(None);
+    }
     let left = state.current.clone();
-    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None, over: None, by_restart: false };
+    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: asked.ask.map(str::to_string), over: None, by_restart: false };
     let mut next = state.going_back_marked(mark.clone());
     // B47 mend 7 (F3): what was recorded of the pointing at the version left is over with this mark.
     next.serving = next.serving.and_then(install::ServingFault::decided_again);
@@ -3279,7 +3298,7 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
     // Taken up: the helper changed the state (the mark ended, a return), or pointed the service at `to`.
     let marked = UpdateState::load(root).ok();
     let taken = || UpdateState::load(root).ok() != marked || world.service_version(root).as_deref() == Some(to.as_str());
-    let handed = world.hand_over(root, &taken);
+    let handed = if asked.ask.is_some() { Ok(HandedOver::TakenUp) } else { world.hand_over(root, &taken) };
     let runs = world.running().then_some(left.as_str());
     let said = match &handed {
         Ok(HandedOver::TakenUp) => format!(
@@ -3290,6 +3309,12 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
         Err(e) => format!("Going back from {left} to {to}: marked.\n{}", not_taken_word("nothing makes the way back", Some(e), runs)),
     };
     Ok(Some((said, handed.ok(), mark)))
+}
+
+/// A person's way back that is refused, by its code ([`install::NotGoneBack`]). An error without one is of the moment: another
+/// run or a state that changed, after which the same ask may still be made.
+fn not_gone_back(code: &'static str, why: String) -> anyhow::Error {
+    install::NotGoneBack::new(code, format!("not gone back: {why}")).into()
 }
 
 /// FR-20.140 (row 56): the attempt a person's way back leaves by the handover in reverse: at a version handed over to, whose
@@ -3308,10 +3333,10 @@ fn handed_back_from(state: &UpdateState, world: &dyn World) -> Option<Attempt> {
 /// A run of the helper may be watching: only the update lock is waited for, and that run ends its watch for the mark.
 fn back_over_with(root: &Root, world: &dyn World, asked: BackAsked, state: &UpdateState, attempt: Attempt, by_restart: bool) -> Result<Option<Marked>> {
     let (left, to) = (attempt.version.clone(), attempt.from.clone());
-    install::verify_home(&root.version_dir(&to)).with_context(|| format!("not gone back: {to}, the version before, is not whole on disk"))?;
-    let lines = install::ReleaseLines::read(&root.version_dir(&left)).map_err(|e| anyhow::anyhow!("not gone back: {e:#}, so whether {to} reads what {left} wrote is not known"))?;
+    install::verify_home(&root.version_dir(&to)).with_context(|| install::NotGoneBack::new("not_whole", format!("not gone back: {to}, the version before, is not whole on disk")))?;
+    let lines = install::ReleaseLines::read(&root.version_dir(&left)).map_err(|e| not_gone_back("not_known", format!("{e:#}, so whether {to} reads what {left} wrote is not known")))?;
     if let Some(why) = lines.back_refused(&left, &to) {
-        anyhow::bail!("not gone back: {why}");
+        return Err(not_gone_back("cannot_read", why));
     }
     let how = if by_restart {
         format!("by a restart of the service: the server is away for that restart. If {to} does not run, the update helper returns to {left} by itself, once, by one more restart")
@@ -3342,12 +3367,18 @@ fn back_over_with(root: &Root, world: &dyn World, asked: BackAsked, state: &Upda
     if UpdateState::load(root)? != *state {
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
-    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.into(), reason: asked.reason.into(), ask: None, over: Some(attempt), by_restart };
+    if !page_ask::stands(world, asked.ask)? {
+        return Ok(None);
+    }
+    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.into(), reason: asked.reason.into(), ask: asked.ask.map(str::to_string), over: Some(attempt), by_restart };
     let marked = state.back_from_attempt_marked(mark.clone());
     marked.save(root)?;
     drop(lock);
     tracing::warn!(%left, %to, by = %asked.by, reason = %asked.reason, by_restart, "a person goes back from a version handed over to: marked, and the update helper makes it");
-    let handed = world.hand_over(root, &|| UpdateState::load(root).ok().as_ref() != Some(&marked) || (by_restart && world.service_version(root).as_deref() == Some(to.as_str())));
+    let handed = match asked.ask {
+        Some(_) => Ok(HandedOver::TakenUp),
+        None => world.hand_over(root, &|| UpdateState::load(root).ok().as_ref() != Some(&marked) || (by_restart && world.service_version(root).as_deref() == Some(to.as_str()))),
+    };
     let runs = world.running().then_some(to.as_str());
     let next = match &handed {
         Ok(HandedOver::TakenUp) => "The update helper makes it now, as a service of its own: closing this window changes nothing. `lgr-server update status` says how it stands.".to_string(),
@@ -4733,6 +4764,7 @@ mod tests {
     mod by_handover_return;
     mod by_handover_rows;
     mod follows_rows;
+    mod page_ask_rows;
     // On macOS no second API starts: its memory is not read there.
     #[cfg(not(target_os = "macos"))]
     mod by_handover_pipe;
@@ -5955,6 +5987,8 @@ mod tests {
         /// FR-20.150: the backups at work at each look, the last for good.
         backups_at_work: std::cell::RefCell<Vec<Vec<u64>>>,
         says: serde_json::Value,
+        /// FR-20.152: the API's word on the ask that is about to be marked; None: no answer.
+        stands_still: Option<bool>,
         /// FR-20.138: the standby's answer, the handover's, and who serves, in turn, the last one standing.
         stands: std::result::Result<(), by_handover::Off>,
         handed: Option<std::result::Result<(), by_handover::Off>>,
@@ -6071,6 +6105,7 @@ mod tests {
                 pipe: None,
                 fail_helper: false,
                 not_taken: false,
+                stands_still: Some(true),
                 helper_run: None,
                 taken: Default::default(),
                 unwatched: false,
@@ -6267,6 +6302,11 @@ mod tests {
                 return if self.paused.get().as_secs() < *secs { stops } else { then }.clone();
             }
             self.pipe.as_ref().map_or_else(|| self.since_the_backup().map_or(&self.says, |(says, _)| says).clone(), |at| asks(at).unwrap_or_default())
+        }
+        fn take_up(&self, _ask: &str) -> Option<bool> {
+            assert!(Lock::take_within(&self.root, Duration::ZERO).unwrap().is_none(), "asked under the update lock");
+            self.note("take-up");
+            self.stands_still
         }
         fn api(&self) -> by_handover::Api {
             if let Some(at) = &self.pipe {
@@ -7455,7 +7495,7 @@ mod tests {
             answers.next().unwrap_or(false)
         };
         let mut wait = || quiet;
-        let result = back_with(root, world, BackAsked { by: BY, reason: "a wrong total on every receipt", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true });
+        let result = back_with(root, world, BackAsked { by: BY, reason: "a wrong total on every receipt", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true, ask: None });
         (result.map(|said| said.map(|(said, ..)| said)), asked)
     }
 
@@ -7492,7 +7532,7 @@ mod tests {
         assert!(install::to_prune(&["1.0.0".into(), "1.1.0".into()], &s).is_empty());
         assert!(crate::migration_hold::decide(&Ok(s.clone()), "1.0.0").hold);
         // While it stands: no other way back, no settle, and no newer version.
-        assert!(s.back_to().unwrap_err().contains("a way back from 1.1.0 to 1.0.0 is under way"));
+        assert!(s.back_to().unwrap_err().said.contains("a way back from 1.1.0 to 1.0.0 is under way"));
         assert!(s.clone().settle(70, BY).unwrap_err().contains("is watched"));
         assert!(matches!(install::plan(&s, "1.2.0", true), Plan::Refused(why) if why.contains("is watched")));
         // Nothing marked before: the state on disk before the way back was the open one.
@@ -8896,7 +8936,9 @@ mod tests {
         let run = &run[..run.find("\n}\n").unwrap()];
         assert!(run.contains("let ran = turns(root);\n") && run.contains("keep_restart(root, &mut pointer::keep_helper_restart);\n    ran"), "{run}");
         let turns = &source[source.find("\nfn turns(root: &Root) -> Result<()> {\n").unwrap()..];
-        assert!(turns.contains("    loop {\n        // #1414 (F1): the helper's own restart, on while the state marks what a run takes up.\n        keep_restart(root, &mut pointer::keep_helper_restart);\n"), "at the top of each turn");
+        assert!(turns.contains("    loop {\n        // FR-20.152: an ask from the server's page, marked as `update back` marks its own; the turn below makes it.\n        let ask_waits = page_ask::take(root, &Live);\n        // #1414 (F1): the helper's own restart, on while the state marks what a run takes up.\n        keep_restart(root, &mut pointer::keep_helper_restart);\n"), "at the top of each turn");
+        // FR-20.152: while an ask stands, the run that could not take it looks for no newer version.
+        assert!(turns.contains("Turn::Nothing if ask_waits => return Ok(()),\n                Turn::Nothing => {"));
         // ⚠ No end said while it is in force: systemd starts the run again after its limit.
         assert!(turns.contains("let until = || limit.filter(|_| !pointer::helper_restart_in_force());"));
     }
@@ -8981,7 +9023,7 @@ mod tests {
         let ask = |world: &Recorded, root: &Root| {
             let mut yes = |_: &str| true;
             let mut wait = || Quiet::Idle;
-            back_with(root, world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true }).unwrap().unwrap()
+            back_with(root, world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true, ask: None }).unwrap().unwrap()
         };
         let (_dir, root, _) = back_open();
         let (said, handed, _) = ask(&Recorded { service: Some("1.1.0".into()), not_taken: true, ..Recorded::on(&root) }, &root);
@@ -9065,7 +9107,7 @@ mod tests {
             world.helper_run = Some(run);
             let mut yes = |_: &str| true;
             let mut wait = || Quiet::Idle;
-            let (said, handed, _) = back_with(&root, &world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true }).unwrap().unwrap();
+            let (said, handed, _) = back_with(&root, &world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true, ask: None }).unwrap().unwrap();
             (world.taken(), handed, said)
         };
         let (taken, handed, said) = ask(Box::new(|_: &Recorded| {}));

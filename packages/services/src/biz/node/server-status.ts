@@ -15,9 +15,7 @@
  * ⚠ One server may hold several orgs: an org's admin sees this org's licence, backups and devices,
  * never another's.
  */
-import { readFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
-import { dirname, join } from 'node:path'
 import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { BackupRun, Desktop, FiscalDevice, OrgHome, Outbox, ReplEngine, ReplOrg } from 'db/models'
@@ -30,34 +28,19 @@ import { JOURNALED_STATES, captureOn } from '../replication/engine.js'
 import { inspectionOf, inspectionView, type TunnelReach } from './inspection.service.js'
 import { ALARM_AT } from './node-alarms.js'
 import { inTheWayOf, returnFailedOf } from './node.service.js'
+import { readSupervisor, supervisorFresh } from './supervisor-status.js'
+import { wayBackView } from './way-back-ask.service.js'
 
-/** A status file older than this: the supervisor is not writing it. */
-const STALE_MS = 2 * 60_000
 /** A desktop seen this recently is online. */
 const ONLINE_MS = 5 * 60_000
 
 const oid = (v: string) => new mongoose.Types.ObjectId(v)
-
-function statusFile(): string | null {
-  const token = config.outbox.tokenFile
-  return token ? join(dirname(token), 'status.json') : null
-}
 
 /** host:port of the database, as the API reaches it: what Прил. 32 calls the DB address. */
 function databaseAddress(): string | null {
   try {
     const u = new URL(config.mongodb.uri)
     return u.host || null
-  } catch {
-    return null
-  }
-}
-
-/** What the supervisor last wrote of itself, or null. */
-async function readSupervisor(): Promise<any> {
-  const file = statusFile()
-  try {
-    return file ? JSON.parse(await readFile(file, 'utf8')) : null
   } catch {
     return null
   }
@@ -77,7 +60,7 @@ function reachOf(sup: any, orgId: string): TunnelReach {
 export async function serverOnTrial(now = Date.now()): Promise<boolean | null> {
   if (nodeRole() !== 'master') return false
   const sup = await readSupervisor()
-  if (!sup?.writtenAt || now - new Date(sup.writtenAt).getTime() > STALE_MS) return null
+  if (!supervisorFresh(sup, now)) return null
   const word = sup.apiWatch?.underWatch
   return typeof word === 'boolean' ? word : null
 }
@@ -193,7 +176,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
           homeVersion: handedOverTo ?? (typeof sup.homeVersion === 'string' ? sup.homeVersion : null),
           uptimeSecs: sup.uptimeSecs ?? null,
           writtenAt,
-          fresh: !!writtenAt && now.getTime() - writtenAt.getTime() < STALE_MS,
+          fresh: supervisorFresh(sup, now.getTime()),
           children: (sup.children ?? []).map((c: any) => ({ name: c.name, state: c.state, failures: c.failures ?? 0 })),
           uplink: {
             interactive: sup.uplink?.interactive?.state ?? null,
@@ -227,6 +210,8 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
       fiscalDevices: devices.map(d => ({ name: d.name, deviceNumber: d.deviceNumber, manufacturer: d.manufacturer, connectionType: d.connectionType, status: d.status })),
       desktops: { active: desktops.length, online },
     },
+    // FR-20.152: the way back to the version before, and what was asked of it here.
+    wayBack: home?.home === thisNode() ? await wayBackView(orgId, sup, now.getTime()) : null,
     // FR-20.50: what the trader's Прил. 32 asks of the installation, as this server is now.
     pril32: {
       installation: 'lan',
