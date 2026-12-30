@@ -1,4 +1,5 @@
 import { bookedFromPaper } from 'services/biz/doc-import/hand-delivery'
+import { belowZeroQuestion, movementComingIn } from 'services/biz/price-below-zero'
 import { deliveryBookedMessage } from 'services/biz/doc-import/delivery-booked-words'
 import { mayReadMovements } from 'services/biz/doc-import/target-access'
 import { Elysia, t } from 'elysia'
@@ -636,6 +637,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       // The version the page loaded: a booked movement's only (`movement-edit.service`), never written onto a draft.
       const revision = body.revision
       delete body.revision
+      const takeBelowZero = body.takeBelowZero === true
+      delete body.takeBelowZero
       const showsCosts = seesCosts(grantOf(user))
       // A booked movement's lines keep their costs for a role that sees none, in the edit's own transaction.
       if (!booked || showsCosts) {
@@ -655,7 +658,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         }
         try {
           const edit: BookedMovementEdit = { ...(body as BookedMovementEdit), ...(revision !== undefined ? { revision } : {}) }
-          const done = await editBookedMovement(orgId, id, edit, user.id, { keepCosts: !showsCosts })
+          const done = await editBookedMovement(orgId, id, edit, user.id, { keepCosts: !showsCosts, takeBelowZero })
           if (!done) return status(404, { message: 'Stock movement not found' })
           // FR-27.11.C.1 / C.2: no cost and no total for a role without them, as the page reads the movement.
           const grant = grantOf(user)
@@ -719,6 +722,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         productUpdates: t.Optional(t.Array(AnObject)),
         // A booked movement's edit: the revision the page loaded (`movement-edit.service`). A draft ignores it.
         revision: t.Optional(t.Number()),
+        // #1841: the answer to 409 `price_below_zero`; never written.
+        takeBelowZero: t.Optional(t.Boolean()),
       }),
     },
   )
@@ -752,6 +757,10 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       const named = mayReadMovements(user!) ? papers : []
       return status(409, { code: 'delivery_booked', message: await deliveryBookedMessage(orgId, named.map(p => p.number), request.headers.get('accept-language')), deliveries: named })
     }
+
+    // #1841: goods at a price below zero, each role by what it sees of costs.
+    const below = body?.takeBelowZero === true ? null : await belowZeroQuestion(orgId, movementComingIn(movement), { showsPrices: seesCosts(grantOf(user)) })
+    if (below) return status(409, below)
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory
     // count (the reverse of count-complete → adjustment). Opt-in via createCount — the UI
@@ -836,7 +845,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     return { stockMovement: inventoryCountId ? { ...shown, inventoryCountId } : shown }
   }, {
     isSignIn: true,
-    body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()), /** #1763: the person said that it is not the delivery booked from a paper of its number. */ anotherDelivery: t.Optional(t.Boolean()) })),
+    body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()), /** #1763: the person said that it is not the delivery booked from a paper of its number. */ anotherDelivery: t.Optional(t.Boolean()), /** #1841: a price below zero is right. */ takeBelowZero: t.Optional(t.Boolean()) })),
   })
   /**
    * Owner, 2026-12-07: a booked movement reverted, by its mirror image booked at its own costs, so the stock and its

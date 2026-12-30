@@ -14,6 +14,7 @@ import { issuableRefusal } from '../invoice-numbering.service.js'
 import { unclaimedDraft } from '../invoice-payment.js'
 import { issueDocument, IssueLostError, IssueStockError } from '../issue-document.service.js'
 import { receiptsOverlapping } from '../receipt-bill.service.js'
+import { billBelowZero } from '../price-below-zero.js'
 import { carryLinkedBillPrices } from './bill-prices.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { PendingTransferError, confirmTransferMovements, discardPendingTransfers } from '../stock-transfer.service.js'
@@ -50,7 +51,7 @@ export interface SendRequest {
   orgId: string
   id: string
   user: any
-  /** `{ pendingTransferIds?, acknowledgeOverlap? }`, or nothing (the Issue button sends none). */
+  /** `{ pendingTransferIds?, acknowledgeOverlap?, takeBelowZero? }`, or nothing (the Issue button sends none). */
   body: any
   key?: string
   hash?: string
@@ -148,6 +149,13 @@ export async function sendDocument(req: SendRequest): Promise<unknown> {
   if (noParty) {
     await discardAsked()
     return refuse(422, noParty)
+  }
+
+  // #1841: a bill's goods at a price below zero, asked as `/receive` asks.
+  const below = body?.takeBelowZero === true ? null : await billBelowZero(orgId, invoice)
+  if (below) {
+    await discardAsked()
+    return refuse(409, below)
   }
 
   // FR-23 §2.3: a document paid at the counter prints, in the open session of whoever issues it.

@@ -520,7 +520,7 @@ function commitItemFor(doc: any, opts: CommitDocOptions) {
   const a: any = doc.analysis
   return {
     fileId: String(doc.fileId), booked: doc.committedIds, another: opts.another, mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
-    options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false, takeStatedCosts: opts.takeStatedCosts ?? false },
+    options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false, takeStatedCosts: opts.takeStatedCosts ?? false, takeBelowZero: opts.takeBelowZero ?? false },
   }
 }
 
@@ -572,7 +572,7 @@ async function stampSuperseded(orgId: string, userId: string, doc: any, result: 
 }
 
 export interface CommitDocOptions {
-  convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean
+  convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean; takeBelowZero?: boolean
   /** #1763: a person's answers about the deliveries entered by hand, by id: `same` is this one, or its parts together (#1770), and nothing is booked; `another` are not. */
   same?: string | string[]
   another?: string[]
@@ -662,8 +662,8 @@ export async function ocrDocFilesBatch(
  */
 export async function commitDocFilesBatch(
   orgId: string, by: string | ImportActor, docFileIds: string[],
-  /** `takeStatedCosts`: the documents whose costs that are not certain a person took (#1602). */
-  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: string[]; hand?: Array<{ docFileId: string; movementId: string; same: boolean }> } = {},
+  /** `takeStatedCosts`: the documents whose costs that are not certain a person took (#1602). `takeBelowZero`: those whose prices below zero are right (#1841). */
+  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: string[]; takeBelowZero?: string[]; hand?: Array<{ docFileId: string; movementId: string; same: boolean }> } = {},
   onProgress?: (done: number, total: number, label: string) => void,
 ) {
   const userId = userIdOf(by)
@@ -703,8 +703,8 @@ export async function commitDocFilesBatch(
       }
       if (!a?.mapped) return { docFileId: id, docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }
       const answers = (opts.hand ?? []).filter(h => h.docFileId === id)
-      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id), same: answers.filter(h => h.same).map(h => h.movementId), another: answers.filter(h => !h.same).map(h => h.movementId) }, claim)
-      return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.kept ? { kept: true, differs: result.differs } : {}), ...(result?.code && !result.refused ? { code: result.code } : {}), ...(result?.hand ? { hand: result.hand } : {}), ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
+      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id), takeBelowZero: opts.takeBelowZero?.includes(id), same: answers.filter(h => h.same).map(h => h.movementId), another: answers.filter(h => !h.same).map(h => h.movementId) }, claim)
+      return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.kept ? { kept: true, differs: result.differs } : {}), ...(result?.code && !result.refused ? { code: result.code } : {}), ...(result?.hand ? { hand: result.hand } : {}), ...(result?.belowZero ? { belowZero: result.belowZero } : {}), ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
       }))
     } catch (e: any) {
       results.push({ docFileId: id, docNumber: listed?.docNumber, ok: false, ...(e instanceof DocFileBusyError ? { code: e.code } : {}), error: errorWords(e) })

@@ -28,6 +28,7 @@ import { withoutAmounts } from './cost-view.js'
 import { analysisOf, withWithheldCosts } from './withheld-costs.js'
 import { validateReservationLineRefs } from '../document/document-checks.js'
 import { guessedRefusal, itemRefusal, mayReadMovements, type DocumentRefusal, type ImportActor, type RefusedPart } from './target-access.js'
+import { belowZeroQuestion, billBelowZero, importBelowZero, movementComingIn, type BelowZeroLine } from '../price-below-zero.js'
 import type { HandDelivery, ImportTarget, MappedInvoice, MappedMovement } from './types.js'
 
 export interface CommitItemOptions {
@@ -51,6 +52,8 @@ export interface CommitItemOptions {
   history?: boolean
   /** #1602: a person takes the costs of a stock document that are not certain: they move the averages. Only from a role that sees costs. */
   takeStatedCosts?: boolean
+  /** #1841: a person said that prices below zero are right. */
+  takeBelowZero?: boolean
 }
 
 export interface CommitItem {
@@ -93,6 +96,8 @@ export interface CommitResult {
   stockSource?: string
   /** Why it was refused, when a person can be told in their language. */
   code?: string
+  /** #1841: with `price_below_zero`: the goods it asks about. Nothing was made. */
+  belowZero?: BelowZeroLine[]
   /** #1551: what of it the role may not import, the document's own number, and the capabilities the role lacks. */
   refused?: RefusedPart
   reference?: string
@@ -163,6 +168,10 @@ async function commitInvoice(
   // analysis time its movements did not exist yet.
   const named = item.options?.stockSource
   const conversion = item.options?.adjustStock === false || item.options?.history || named ? null : await findStockNoteConversion(orgId, mapped)
+  // #1841: asked before anything is made: a draft left behind would be found as this document when the answer comes.
+  const books = item.options?.convert && item.options.adjustStock !== false && !item.options.history && !conversion && !named
+  const below = books && !item.options?.takeBelowZero ? await billBelowZero(orgId, { ...draft, orgId } as any) : null
+  if (below) return { fileId: item.fileId, ...importBelowZero(below) }
   // The draft, what moved its goods, its file and its conversion: all of it or nothing (#1563).
   const { id, conv } = await inTransaction(async (session) => {
     await hold(session)
@@ -174,7 +183,7 @@ async function commitInvoice(
     if (!item.options?.convert) return { id, conv: null }
     // A conversion's goods left on the разписка — issuing must not dispatch them again.
     const adjustStock = item.options.adjustStock !== false && !conversion && !named
-    return { id, conv: await convertDraftIn(orgId, id, userId, { adjustStock, history: item.options.history === true, looked: true }, session) }
+    return { id, conv: await convertDraftIn(orgId, id, userId, { adjustStock, history: item.options.history === true, looked: true, takeBelowZero: true }, session) }
   })
   await conv?.after?.()
 
@@ -207,6 +216,13 @@ async function commitMovement(
   for (const m of all) {
     const misfit = movementWarehouseRefusal({ ...m, ...await movementExternalSides(orgId, m) })
     if (misfit) return { fileId: item.fileId, ok: false, code: misfit.code, error: misfit.message }
+  }
+  if (item.options?.adjustStock !== false && !item.options?.takeBelowZero) {
+    const stated = seesCosts && item.options?.takeStatedCosts === true
+    // At the article's average (`atAverage`) the paper's price counts only where a person takes it.
+    const coming = all.filter(m => !half?.booked.has(sideOf(m))).flatMap(m => movementComingIn({ ...m, lines: m.lines.map(l => ({ ...l, unitCost: (stated ? l.statedCost : undefined) ?? (l.atAverage ? 0 : l.unitCost) })) }))
+    const below = await belowZeroQuestion(orgId, coming, { showsPrices: seesCosts })
+    if (below) return { fileId: item.fileId, ...importBelowZero(below) }
   }
   const numbers: string[] = []
   const allIds: string[] = []

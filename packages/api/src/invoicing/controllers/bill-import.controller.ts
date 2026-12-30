@@ -158,12 +158,12 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
             results.push({ invoiceId: id, ok: false, ...refused })
             continue
           }
-          results.push({ invoiceId: id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
+          results.push({ invoiceId: id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false, takeBelowZero: body.takeBelowZero })) })
         } catch (e: any) {
           results.push({ invoiceId: id, ok: false, error: errorWords(e) })
         }
       }
       return { results, converted: results.filter(r => r.ok).length }
     },
-    { isSignIn: true, body: t.Object({ invoiceIds: t.Array(t.String()), adjustStock: t.Optional(t.Boolean()) }) },
+    { isSignIn: true, body: t.Object({ invoiceIds: t.Array(t.String()), adjustStock: t.Optional(t.Boolean()), /** #1841: the prices below zero of these are right. */ takeBelowZero: t.Optional(t.Boolean()) }) },
   )
