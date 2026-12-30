@@ -2961,7 +2961,7 @@ mod tests {
         };
         assert_eq!(follows(tonight), (0, 1, Some("backupFolder".into())));
         assert_eq!(follows(the_next).0, 1);
-        assert_eq!(next_night(Settings::default(), 23 * 60, 1_000_000_020), 1_000_000_020 - 0 + 23 * 3600);
+        assert_eq!(next_night(Settings::default(), 23 * 60, 1_000_000_020), 1_000_000_020 + 23 * 3600);
     }
 
     /// FR-20.150: the restart that follows a handover: a wake that a backup met is made again at the first look after it.
