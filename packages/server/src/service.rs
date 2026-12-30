@@ -202,6 +202,27 @@ pub fn systemd_unit(exe: &Path, user: &str, data: &Path) -> String {
     )
 }
 
+/// macOS: the folders `service install` makes under `data`, each given (`give`) to the service's user with
+/// its mode. ⚠ The package sets the owner of what it made, not of all below it: what the service made is its
+/// own already, and what an administrator put there (`config/`) stays theirs, as with the Linux package.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn give_folders(data: &Path, give: &mut dyn FnMut(&Path, u32) -> Result<()>) -> Result<()> {
+    give(data, 0o750)?;
+    give(&data.join("keys"), 0o700)?;
+    give(&data.join("run"), 0o755)
+}
+
+/// One folder's owner and mode. A folder only, and itself: what a link names is refused.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn give_folder(folder: &Path, uid: u32, gid: u32, mode: u32) -> Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::{fchown, OpenOptionsExt, PermissionsExt};
+    let open = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder).with_context(|| format!("{} is not a folder of its own", folder.display()))?;
+    fchown(&open, Some(uid), Some(gid)).with_context(|| format!("giving {} to the service's user", folder.display()))?;
+    open.set_permissions(std::fs::Permissions::from_mode(mode)).with_context(|| format!("setting the mode of {}", folder.display()))
+}
+
 /// The LaunchDaemon for `exe`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn launchd_plist(exe: &Path, user: &str, data: &Path) -> String {
@@ -547,13 +568,15 @@ pub mod platform {
         std::process::Command::new("id").arg(user).output().map(|o| o.status.success()).unwrap_or(false)
     }
 
-    /// The service's own account and group: hidden, no password, no shell, no home.
+    /// The service's own account and group: hidden, no password, no shell, no home. With the id that owns
+    /// the data of an earlier install where that one is free, so the account made again reads it.
     #[cfg(target_os = "macos")]
-    fn create_user() -> Result<()> {
+    fn create_user(data: &Path) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
         let list = |what: &str, key: &str| -> Result<String> {
             Ok(String::from_utf8_lossy(&std::process::Command::new("/usr/bin/dscl").args([".", "-list", what, key]).output().context("running dscl")?.stdout).into_owned())
         };
-        let id = crate::launchd::free_id(&list("/Users", "UniqueID")?, &list("/Groups", "PrimaryGroupID")?).context("no free id for the service's account")?.to_string();
+        let id = crate::launchd::free_id(&list("/Users", "UniqueID")?, &list("/Groups", "PrimaryGroupID")?, std::fs::metadata(data).ok().map(|m| m.uid())).context("no free id for the service's account")?.to_string();
         let (user, group) = (&*format!("/Users/{USER}"), &*format!("/Groups/{USER}"));
         for args in [
             vec![group],
@@ -571,6 +594,13 @@ pub mod platform {
         Ok(())
     }
 
+    /// An id of the service's account: `-u` its user's, `-g` its group's.
+    #[cfg(target_os = "macos")]
+    fn id(flag: &str) -> Result<u32> {
+        let out = std::process::Command::new("/usr/bin/id").args([flag, USER]).output().context("running id")?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().context("the service's account has no id")
+    }
+
     /// launchd refuses a definition others than root may write.
     #[cfg(target_os = "macos")]
     fn write_plist(file: &Path, text: &str) -> Result<()> {
@@ -583,7 +613,7 @@ pub mod platform {
         let exe = crate::install::this_exe()?;
         if !user_exists(USER) {
             #[cfg(target_os = "macos")]
-            create_user()?;
+            create_user(data)?;
             #[cfg(not(target_os = "macos"))]
             sh("useradd", &["--system", "--home-dir", &data.to_string_lossy(), "--shell", "/usr/sbin/nologin", USER])?;
         }
@@ -591,9 +621,17 @@ pub mod platform {
         // The folder of the file launchd wakes the helper by: there before launchd looks for it.
         #[cfg(target_os = "macos")]
         std::fs::create_dir_all(data.join("run"))?;
-        sh("chown", &["-R", &format!("{USER}:{USER}"), &data.to_string_lossy()])?;
-        sh("chmod", &["0750", &data.to_string_lossy()])?;
-        sh("chmod", &["0700", &data.join("keys").to_string_lossy()])?;
+        #[cfg(target_os = "macos")]
+        {
+            let (uid, gid) = (id("-u")?, id("-g")?);
+            super::give_folders(data, &mut |folder, mode| super::give_folder(folder, uid, gid, mode))?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            sh("chown", &["-R", &format!("{USER}:{USER}"), &data.to_string_lossy()])?;
+            sh("chmod", &["0750", &data.to_string_lossy()])?;
+            sh("chmod", &["0700", &data.join("keys").to_string_lossy()])?;
+        }
         #[cfg(target_os = "macos")]
         {
             use crate::launchd::{helper_plist, live::launchctl, load, plist_of, HELPER_LABEL, LABEL};
@@ -682,6 +720,42 @@ mod tests {
         // packaging/linux/lgr-server.service ships in the .deb; it must not drift from this.
         let packaged = include_str!("../packaging/linux/lgr-server.service").replace("\r\n", "\n");
         assert_eq!(packaged, systemd_unit(&PathBuf::from("/opt/lgr-server/current/lgr-server"), "lgr", &PathBuf::from("/var/lib/lgr")));
+    }
+
+    /// macOS: three folders by name, and nothing that lies in them (the Mac lane installs again over an
+    /// administrator's file and looks at its owner).
+    #[test]
+    fn an_install_gives_the_service_the_folders_it_made_and_nothing_below_them() {
+        let mut given = vec![];
+        give_folders(Path::new("/data"), &mut |f, mode| {
+            given.push((f.to_path_buf(), mode));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(given, [(PathBuf::from("/data"), 0o750), (Path::new("/data").join("keys"), 0o700), (Path::new("/data").join("run"), 0o755)]);
+        let source = include_str!("service.rs").replace("\r\n", "\n");
+        let install = &source[source.find("    pub fn install(data: &Path, start: bool)").unwrap()..];
+        let recursive = install.find("sh(\"chown\", &[\"-R\"").expect("Linux's");
+        assert!(install[..recursive].ends_with("#[cfg(not(target_os = \"macos\"))]\n        {\n            "), "never on a Mac");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_given_itself_and_never_what_a_link_names() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link, file) = (dir.path().join("real"), dir.path().join("link"), dir.path().join("file"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let me = std::fs::metadata(&real).unwrap();
+        let mode = || std::fs::metadata(&real).unwrap().mode() & 0o777;
+        assert!(give_folder(&link, me.uid(), me.gid(), 0o700).is_err());
+        assert!(give_folder(&file, me.uid(), me.gid(), 0o700).is_err());
+        assert_eq!(mode(), 0o755);
+        give_folder(&real, me.uid(), me.gid(), 0o700).unwrap();
+        assert_eq!(mode(), 0o700);
     }
 
     #[test]

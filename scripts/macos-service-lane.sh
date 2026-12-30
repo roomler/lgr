@@ -5,8 +5,9 @@
 #   scripts/macos-service-lane.sh <lgr-server> <server package> <bun> <mongod>
 #
 # Installed as a LaunchDaemon; the database and the API up, as the service's own user; a switch to a
-# new version and its confirmation; a version that crashes and the way back; a supervisor killed; a stop
-# by hand; removed with the data kept. No signature is checked here: `update install-bundle` is the package's.
+# new version and its confirmation; a version that crashes and the way back; one installed without a start,
+# gone back from once it is; a supervisor killed; installed again; removed with the data kept.
+# No signature is checked here: `update install-bundle` is the package's.
 set -euo pipefail
 BIN=$1 PACKAGE=$2 BUN=$3 MONGOD=$4
 ROOT=/opt/lgr-server DATA="/Library/Application Support/LGR" JOB=system/ai.lgrai.server
@@ -90,11 +91,33 @@ until_true 120 "gone back to 1.0.1" is_current 1.0.1
 until_true 120 "1.0.1 serves again" serves 1.0.1
 sudo jq '{current, lastKnownGood, failed}' $ROOT/update/state.json
 
+say "a version installed and not started: the helper waits for its start, and goes back"
+# At once, so the helper still watches the way back it just made: it takes this one up after it.
+before=$(pid); bundle 1.0.3 $'#!/bin/bash\nsleep 1; exit 3'
+sudo $ROOT/installer/lgr-server update install-bundle "$WORK/1.0.3.tar.gz"
+is_current 1.0.3 || fail "the service is not pointed at 1.0.3"
+# Past the watch of the way back (20 s), and the 30 s after which a watch gives up on another version.
+sleep 65
+{ [ "$(pid)" = "$before" ] && serves 1.0.1 >/dev/null; } || fail "the package's install restarted the server"
+[[ "$(sudo launchctl print $JOB.update)" == *"state = running"* ]] || fail "no helper waits for the version's start"
+sudo launchctl kill SIGTERM $JOB
+until_true 120 "gone back to 1.0.1" is_current 1.0.1
+until_true 120 "1.0.1 serves again" serves 1.0.1
+sudo jq -e '.current == "1.0.1" and ([.failed[].version] | index("1.0.3") != null)' $ROOT/update/state.json || fail "1.0.3 is not recorded as failed"
+
 say "a supervisor that is killed: what it left is ended, and it serves again"
 sudo kill -9 "$(pid)"; sleep 1
 until_true 120 "1.0.1 serves after the kill" serves 1.0.1
 [ "$(pgrep -u _lgrserver -x mongod | wc -l)" -eq 1 ] || fail "not one database runs"
 sudo grep -h "ended without its children" "$DATA"/logs/*.log | tail -1 || true
+
+say "installed again over it: what an administrator put in the data stays an administrator's"
+sudo mkdir -p "$DATA/config"
+echo "# an administrator's" | sudo tee "$DATA/config/api.env" >/dev/null
+sudo $ROOT/installer/lgr-server service install
+until_true 120 "1.0.1 serves after the install" serves 1.0.1
+[ "$(sudo stat -f %Su "$DATA/config" "$DATA/config/api.env" | sort -u)" = root ] || fail "the install took the administrator's file"
+[ "$(sudo stat -f '%Su %Lp' "$DATA/keys")" = "_lgrserver 700" ] || fail "keys/ is not the service's alone"
 
 say "removed, the data kept"
 sudo $ROOT/installer/lgr-server service uninstall

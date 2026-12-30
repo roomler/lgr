@@ -20,6 +20,9 @@ pointed at a version, and a started path was taken for the version's own folder,
   `kickstart` waits out the throttle, `bootout` returns before the process has ended. Each is in the module's head.
 - A request held at a switch whose client goes is never sent on (FR-20.124): nothing watched the client on a Mac, which the first run
   of the crate's tests there showed. The connection's own state is asked there now.
+- After its review: the package sets the owner of what it made, not of all below it. A version installed and not started has a helper that
+  waits for its start (launchd has no `Wants=`). A process names the version it was started as, also after the link moved. What a killed
+  supervisor left ends the API first, then the database.
 - `.github/workflows/server-macos.yml`: the crate's lint and tests on a Mac, then `scripts/macos-service-lane.sh`: installed, a switch
   confirmed, a crashing version gone back from, a killed supervisor, removed with the data kept. A Mac starts once for each content of the crate.
 

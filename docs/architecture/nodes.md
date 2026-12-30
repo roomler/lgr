@@ -946,8 +946,10 @@ The server runs under launchd by the same rules: the update helper, its watch an
 | A restart | `systemctl restart` | `launchctl kill SIGTERM`; `KeepAlive` starts it again |
 | A stop under way is seen by | `deactivating` | what the helper asked itself, or launchd's `SIGTERMed` |
 | The helper is woken by | a path unit | `WatchPaths` on the same file |
+| A version installed and not started is watched | the service's start brings the helper (`Wants=`) | the install starts the helper, which waits for the version's start |
 | The helper starts again after an abnormal end | a drop-in, a minute later | `KeepAlive`'s `PathState` on `update/helper-restart`, within 10 s |
-| A supervisor that is killed | systemd ends its children with it | its next start ends them first |
+| A supervisor that is killed | systemd ends its children with it | its next start ends them first, the API before the database |
+| The data's owner, at an install | the package sets the folder and `keys` | it sets the folder, `keys` and `run`; what lies below keeps its owner |
 | The longest stop | an hour | ⚠ 60 s when launchd asks it (a shutdown, `bootout`), so the API waits for a receipt as in the image, not for a Z report |
 
 Not there yet: the package and its signature (B27), the node key in the System keychain (a `0600` file of the service's user, as on
