@@ -116,7 +116,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
         state: u.state ?? null, running: u.running ?? null, available: u.available ?? null, reason: u.reason ?? null, blockedWindows: u.blockedWindows ?? 0, alarm: !!u.alarm, supto: u.supto ?? null, suptoWaiting: u.suptoWaiting ?? null,
         // #952: a failing update's error and its next try (none from a supervisor before it).
         error: u.error ?? null, failedAt: u.failedAt ?? null, nextTryAt: u.nextTryAt ?? null,
-        returnFailed: returnFailedOf(u) ?? null,
+        returnFailed: returnFailedOf(u) ?? null, lastStep: u.lastStep === true,
       }
     : null
   // #356/#380: the address watch, and another machine claiming this server's LAN address as it

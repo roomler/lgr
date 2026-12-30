@@ -7,6 +7,29 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The restart that follows a handover (2026-12-30, FR-20.146, B54 steps 1 and 2, #1285)
+
+**The requirement (FR-20.146):** after a handover the update helper restarts the service once, at the first quiet gate and after a backup,
+so that the whole of the new version runs, and the version is confirmed only when that has passed the watch. While it waits, the
+server says so and why, and raises the alarm after seven windows.
+
+After a handover the API is the new version's and the supervisor the version before's. Nothing asked for the restart that ends that, so
+no supervisor said that it knew it, and every update was a restart.
+
+- The supervisor says the word (`restartThatFollows`) and has two gates, so **the first update under it can be a handover**.
+- Once the new version has served its clean minutes, the supervisor wakes the helper at the restart's gate, an hour apart. That gate asks for a
+  till in its turn, up to 15 minutes from its install. The helper takes a backup, asks the gate and the supervisor again, and restarts.
+- No mark is written for it: the attempt's stands since the handover, so a start by a power cut or by a person is watched the same.
+- A restart refused or lost, and a backup that fails, are said in the status, and tried again an hour later in the window.
+- The night's restart for replaced libraries is not made in place: the helper is asked for this one, at the same gate, once a night.
+- A newer offer waits, and the desktop app it needs does not hold the gate.
+- A window counts toward the alarm whatever shut the gate, not only a till: no newer version installs before this restart.
+- With `UPDATE_AUTO=off` it does not come by itself. The status and `lgr-server status` say so and what to do; the alarm comes all the same.
+- lgrai.app and the server's own page say "the last step of its update", in four languages (`update.lastStep`).
+- The supervisor's own way back (row 72) is built on doubles: `by_handover.rs#back` leaves no such state yet.
+- Under 0.1.17 and 0.1.18, which do not say the word, an update is the restart it was, to the byte of its state.
+- **Not yet run on a real machine**: the lane is step 3, with those of the handover itself.
+
 ## The server under launchd (2026-12-29, FR-20.141, B26, #1065)
 
 **The requirement (FR-20.141):** on macOS 13 or later on Apple silicon the server installs itself as a LaunchDaemon, runs its database

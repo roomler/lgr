@@ -635,6 +635,8 @@ function sanitizeUpdate(u: any, at: Date) {
     // #952: what the helper's last attempt said, when it failed, and when it is tried again.
     error: str(u.error, 200), failedAt: when(u.failedAt, at), nextTryAt: ahead(u.nextTryAt, at),
     returnFailed: returnFailedOf(u),
+    // FR-20.146: what waits is the restart that follows a handover to `available`, which serves already.
+    lastStep: u.lastStep === true || undefined,
   }
 }
 
@@ -787,7 +789,7 @@ export function nodeToWire(n: any) {
                 state: n.health.update.state, available: n.health.update.available, reason: n.health.update.reason, blockedWindows: n.health.update.blockedWindows, alarm: !!n.health.update.alarm, supto: n.health.update.supto, suptoWaiting: n.health.update.suptoWaiting,
                 // #952: a failing update's error and its next try.
                 error: n.health.update.error, failedAt: n.health.update.failedAt, nextTryAt: n.health.update.nextTryAt,
-                returnFailed: n.health.update.returnFailed,
+                returnFailed: n.health.update.returnFailed, lastStep: n.health.update.lastStep,
               }
             : undefined,
           // #356/#380: the conflict itself is an alarm (`node-alarms.ts`); this is what the row says.

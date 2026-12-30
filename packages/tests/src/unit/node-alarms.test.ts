@@ -161,6 +161,9 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     expect(odd.update).toEqual({ state: 'failing', available: '0.1.913', failedAt: at, nextTryAt: new Date(at.getTime() + 7 * 86_400_000) })
     // A server from before #952 sends none of it: kept as before.
     expect((sanitizeHealth({ update: { state: 'installing', available: '0.1.913' } }, at) as any).update).toEqual({ state: 'installing', available: '0.1.913' })
+    // FR-20.146: the last step of an update, a restart of the server, kept as that and as nothing else.
+    const step = (lastStep: unknown) => (sanitizeHealth({ update: { state: 'deferred', available: '0.1.913', lastStep } }, at) as any).update.lastStep
+    expect([true, 'yes', false, undefined].map(step)).toEqual([true, undefined, undefined, undefined])
   })
 
   it('a way back and its return that both failed: the two versions, only while a person is needed (FR-20.140)', () => {

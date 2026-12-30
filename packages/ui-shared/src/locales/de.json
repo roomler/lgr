@@ -6591,6 +6591,8 @@
     "updateInstalling": "installiert {version}",
     "updateWaits": "{version} wartet: {reason}",
     "updateAlarm": "seit {n} Nächten durch offene Kassen aufgehalten",
+    "updateLastStep": "{version} läuft; der letzte Schritt des Updates, ein Neustart des Servers, wartet: {reason}",
+    "updateLastStepAlarm": "seit {n} Nächten: vorher wird keine neuere Version installiert",
     "updateFailing": "{version} lässt sich nicht installieren: {error}",
     "updateNextTry": "nächster Versuch {when}",
     "returnFailed": "{from} lief nach dem Zurückgehen nicht, und {version} ist nach der Rückkehr ebenfalls fehlgeschlagen: Der Server bleibt auf {version} und ändert nichts von selbst. Beheben Sie am Server-Computer die Ursache und starten Sie den Dienst neu, oder installieren Sie eine neuere Version",

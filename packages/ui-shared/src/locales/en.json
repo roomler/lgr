@@ -6591,6 +6591,8 @@
     "updateInstalling": "installing {version}",
     "updateWaits": "{version} waits: {reason}",
     "updateAlarm": "kept out by open tills for {n} nights",
+    "updateLastStep": "{version} serves; the last step of its update, a restart of the server, waits: {reason}",
+    "updateLastStepAlarm": "for {n} nights: no newer version installs before it",
     "updateFailing": "{version} fails to install: {error}",
     "updateNextTry": "next try {when}",
     "returnFailed": "{from} did not run after the way back to it, and {version} failed after the return: the server stays on {version} and changes nothing by itself. At the server's computer, mend what stops it and restart the service, or install a newer version",

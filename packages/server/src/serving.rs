@@ -79,6 +79,11 @@ impl Serving {
         self.now().home = version.into();
     }
 
+    /// The version of the supervisor that runs, whatever API serves.
+    pub fn home(&self) -> String {
+        self.now().home.clone()
+    }
+
     /// The API the round's first start makes with `env`, whose contract steps are held by the rule of the switch
     /// ([`hold_until_settled`]) when its version was handed over to: a reload in place, whatever became of the attempt.
     pub fn first(&self, front: &Front, env: &mut BTreeMap<String, String>, state: Option<&anyhow::Result<UpdateState>>) -> Api {

@@ -36,7 +36,7 @@
 //!   and not revoked runs below it (the API's `desktopApps`), the gate is closed by that till, and
 //!   each such window counts toward the alarm, the till named ([`desktop_line`], [`tills_below`]).
 //! - **Two gates** (FR-20.137, row 95), and only under a supervisor that says it knows the restart that follows a
-//!   handover ([`RESTART_THAT_FOLLOWS`]; none does before B54, and there is today's gate alone then): the restart's, and
+//!   handover ([`RESTART_THAT_FOLLOWS`]; none does before B54, and there is the restart's gate alone then): the restart's, and
 //!   the handover's, which asks for no closed till and asks for memory for a second API ([`Gates`]). The helper is
 //!   woken at the gate of the kind it chose for the version, at either before it chose ([`wake_gate`]).
 //! - **The mark of a switch or of a way back** (B47, row 21): while the update state marks an attempt
@@ -44,6 +44,7 @@
 //!   runs, so a helper ended inside a watch takes it up again ([`mark_wake_due`]).
 
 use crate::install::{self, LastAttempt, Root, UpdateState};
+use crate::restart_that_follows as follows;
 use crate::serving::Serving;
 use crate::supervisor::{Registrar, Supervisor};
 
@@ -187,8 +188,8 @@ impl Gate {
     }
 }
 
-/// FR-20.137 (row 86): the word of the supervisor's status that it knows the restart that follows a handover. ⚠ B54 adds
-/// it with that restart, and never before: the helper hands over only under a supervisor that says it.
+/// FR-20.137 (row 86): the word of the supervisor's status that it knows the restart that follows a handover
+/// (`restart_that_follows.rs`). The helper hands over only under a supervisor that says it.
 pub const RESTART_THAT_FOLLOWS: &str = "restartThatFollows";
 
 /// FR-20.137: both gates, as they are now.
@@ -554,12 +555,14 @@ async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own
         let state = UpdateState::load(&root).ok();
         let since_last = last.map(|t| t.elapsed());
         let alone = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
-        if left_to_the_supervisor(state.as_ref(), &running, alone) {
+        // FR-20.146 (row 72): the supervisor's own way back, marked at once and then left to its gate.
+        let owed = follows::owed(state.as_ref(), &serving.home(), &running);
+        if left_to_the_supervisor(state.as_ref(), &running, alone) || follows::mark_left_alone(owed.as_ref(), state.as_ref(), alone) {
             tokio::time::sleep(MARK_LOOK).await;
             continue;
         }
         let named = || crate::pointer::service_version(&root);
-        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &named, since_last) || handover_wake_due(state.as_ref(), &running, &named, since_last) {
+        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &named, since_last) || handover_wake_due(state.as_ref(), &running, &named, since_last) || (follows::mark_wanted(owed.as_ref(), state.as_ref()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -1083,11 +1086,62 @@ impl Updates {
             network_changed_secs_ago: self.network_changed_secs_ago(),
             pos_open: api["posOpen"].as_u64(),
             fiscal_in_flight: api["fiscalInFlight"].as_u64(),
-            desktop: self.desktop_need(&api, candidate),
+            // FR-20.146: the restart that follows brings no version that a till could be below.
+            desktop: if self.owed().is_some() { None } else { self.desktop_need(&api, candidate) },
             till_turn: till_turn_from(&api),
             background_tasks: tasks_running(&api, local, self.settings.window),
         };
         (Gates::of(&facts, second_api), local.and_then(|(d, m)| window_day(d, m, self.settings.window)))
+    }
+
+    /// FR-20.146: the restart that this server owes after a handover.
+    fn owed(&self) -> Option<follows::Owed> {
+        follows::owed(self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).as_ref(), &self.serving.home(), &self.serving.version())
+    }
+
+    /// Counts a window of `day` under `name`: how many there are now, and whether this one is new.
+    fn count_window(&self, deferrals: &mut Deferrals, name: &str, day: time::Date) -> (usize, bool) {
+        let before = deferrals.clone();
+        let windows = deferrals.record(name, day);
+        if let Some(dir) = self.deferrals_file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&self.deferrals_file, serde_json::to_string(&deferrals).unwrap_or_default());
+        (windows, *deferrals != before)
+    }
+
+    /// FR-20.146: one look while the restart that follows is owed: the helper woken at the restart's gate, or the window counted
+    /// against it, and the status. ⚠ No offer is looked at meanwhile: none installs before this version is confirmed.
+    fn look_for_the_restart(&self, owed: &follows::Owed, clean: bool, (gate, day): (&Gate, Option<time::Date>), deferrals: &mut Deferrals, last: &mut Option<(String, Instant)>, checked_at: &str) {
+        let since = last.as_ref().filter(|(v, _)| *v == owed.serves).map(|(_, at)| at.elapsed());
+        let mut step = if clean { follows::step(gate, day.is_some(), since) } else { Default::default() };
+        if step.wake {
+            tracing::info!(version = %owed.serves, home = %owed.home, "the version handed over to serves under the supervisor of another, and nothing is in the way of its restart: waking the update helper");
+            match crate::pointer::wake_helper(&self.registrar.data) {
+                Ok(()) => *last = Some((owed.serves.clone(), Instant::now())),
+                Err(e) => {
+                    step.count = day.is_some();
+                    tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken");
+                }
+            }
+        }
+        let attempt = self.root.as_ref().and_then(LastAttempt::load);
+        if let Some(day) = day.filter(|_| step.count) {
+            let (windows, new) = self.count_window(deferrals, &follows::counted_as(owed), day);
+            if new && windows >= ALARM_WINDOWS {
+                tracing::error!(version = %owed.serves, windows, "the last step of an update, a restart of the server, has waited through {windows} maintenance windows: no newer version installs before it. Close the tills at night, or restart the service at a quiet moment");
+            } else if new {
+                tracing::warn!(version = %owed.serves, windows, "the last step of an update, a restart of the server, waits: `lgr-server status` says for what");
+            }
+        }
+        let supto = self.serving.supto();
+        let mut said = follows::status_of(&follows::Look { owed, clean, auto: self.settings.auto, gate, deferrals, last: attempt.as_ref(), supto: &supto, checked_at });
+        let state = self.root.as_ref().and_then(|r| UpdateState::load(r).ok());
+        let way_back = way_back_of(state.as_ref(), &owed.serves, local_now().map(|(d, _)| d));
+        if !way_back.is_null() {
+            said["wayBack"] = way_back;
+        }
+        self.set(said);
     }
 
     /// What the helper asks before it downloads and again before it switches: the gate, where
@@ -1173,6 +1227,8 @@ impl Updates {
         let mut last_failure_said: Option<(String, i64)> = None;
         // B46: the date the helper was last woken to count, and when.
         let mut last_day_wake: Option<(time::Date, Instant)> = None;
+        // FR-20.146: the version the helper was last woken for to restart into, and when.
+        let mut last_follow: Option<(String, Instant)> = None;
         // A minute after start: the API first, and a crash loop never asks global on every start.
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
@@ -1197,6 +1253,12 @@ impl Updates {
                 continue;
             }
             let (gates, day) = self.gates_now(sup.api_control(), sup.second_api(), candidate.as_ref().map(|c| c.version.as_str())).await;
+            if let Some(owed) = self.owed() {
+                let clean = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
+                self.look_for_the_restart(&owed, clean, (&gates.restart, day), &mut deferrals, &mut last_follow, &now);
+                tokio::time::sleep(TICK).await;
+                continue;
+            }
             let prepared = self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).zip(candidate.as_ref()).and_then(|(s, c)| s.prepared(&c.version).cloned());
             let gate = wake_gate(&gates, prepared.as_ref());
             // #1062: a version a package installed, waiting for the service's next start. The helper
@@ -1231,11 +1293,7 @@ impl Updates {
                 }
                 OfferStep::Count(v) => {
                     if let Some(day) = day {
-                        let blocked = deferrals.record(v, day);
-                        if let Some(dir) = self.deferrals_file.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        let _ = std::fs::write(&self.deferrals_file, serde_json::to_string(&deferrals).unwrap_or_default());
+                        let (blocked, _) = self.count_window(&mut deferrals, v, day);
                         if blocked >= ALARM_WINDOWS {
                             tracing::error!(version = %v, windows = blocked, "open sessions have kept this update from installing through {blocked} maintenance windows: close the tills at night");
                         }
@@ -1440,13 +1498,58 @@ mod tests {
         assert_eq!(tasks_running(&serde_json::Value::Null, None, Settings::default().window), 0);
     }
 
-    /// FR-20.137 (row 86): no supervisor says yet that it knows the restart that follows a handover, so it has one gate.
-    /// ⚠ B54 turns this round, with that restart in the same change.
+    /// FR-20.146 (row 86): this supervisor says that it knows the restart that follows a handover, so it has two gates.
     #[test]
-    fn this_supervisor_does_not_say_that_it_knows_the_restart_that_follows() {
+    fn this_supervisor_says_that_it_knows_the_restart_that_follows() {
         let sup = Supervisor::new(Default::default());
-        assert!(sup.status().get(RESTART_THAT_FOLLOWS).is_none());
-        assert_eq!(sup.second_api(), None);
+        assert_eq!(sup.status()[RESTART_THAT_FOLLOWS], true);
+        assert!(sup.second_api().is_some());
+    }
+
+    /// FR-20.146: while the restart that follows is owed, a newer offer is not looked at, the window is counted under a name of
+    /// its own, and the status says what waits; with `UPDATE_AUTO=off` too, where nothing makes it. A desktop app that a newer
+    /// version needs does not shut its gate.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_offer_waits_for_the_restart_that_follows_and_the_status_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        UpdateState {
+            current: "2.0.0".into(),
+            last_known_good: "1.0.0".into(),
+            attempting: Some(install::Attempt { version: "2.0.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() }),
+            preparing: Some(install::Preparing { version: "2.0.0".into(), handover: true, switched: true, ..Default::default() }),
+            ..Default::default()
+        }
+        .save(&root)
+        .unwrap();
+        std::fs::create_dir_all(root.version_dir("3.0.0")).unwrap();
+        let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::through("127.0.0.1", 9, None))).unwrap();
+        let registrar = Arc::new(Registrar { data: dir.path().join("data"), client, wake: tokio::sync::Notify::new() });
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        sup.serving().double_handed_over(dir.path(), "2.0.0", "9.9.9");
+        let u = Arc::new(Updates::new(registrar, Settings { auto: false, ..Settings::default() }, (0, String::new()), sup.serving(), Some(root.clone())));
+        assert_eq!(u.owed().map(|o| (o.serves, o.home, o.way_back)), Some(("2.0.0".into(), "1.0.0".into(), false)));
+        let task = tokio::spawn(u.clone().run_from(sup.clone(), None, Some(Candidate { version: "3.0.0".into(), supto_waiting: None })));
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        let said = u.status.lock().unwrap().clone();
+        assert_eq!((said["state"].as_str(), said["available"].as_str(), said["lastStep"].as_bool()), (Some("deferred"), Some("2.0.0"), Some(true)), "{said}");
+        assert!(said["reason"].as_str().unwrap().contains("UPDATE_AUTO=off"));
+        task.abort();
+        // The seven windows, each once, and each of them new.
+        let owed = u.owed().unwrap();
+        let (gate, mut kept, mut last) = (Gate::Closed { reason: "a till is updating in its turn".into(), busy: true }, Deferrals::default(), None);
+        for d in 1..=7 {
+            for _ in 0..2 {
+                u.look_for_the_restart(&owed, true, (&gate, Some(date(2026, 12, d))), &mut kept, &mut last, "now");
+            }
+            let said = u.status.lock().unwrap().clone();
+            assert_eq!((said["blockedWindows"].as_u64(), said["alarm"].as_bool()), (Some(u64::from(d)), Some(d == 7)), "{said}");
+        }
+        assert!(last.is_none(), "a till in its turn: no helper is woken");
+        let kept: Deferrals = serde_json::from_str(&std::fs::read_to_string(&u.deferrals_file).unwrap()).unwrap();
+        assert_eq!((kept.version.as_str(), kept.windows.len()), ("2.0.0 restart", 7));
+        sup.serving().forget();
     }
 
     #[test]

@@ -18,6 +18,8 @@ export interface UpdateHealth {
   nextTryAt?: string | null
   /** The version the server stays on, not confirmed, and the one gone back to that did not run. */
   returnFailed?: { version: string; from: string } | null
+  /** FR-20.146: `available` serves already, and what waits is the last step of its update, a restart of the server. */
+  lastStep?: boolean | null
 }
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -33,8 +35,8 @@ export const returnFailedLine = (u: UpdateHealth | null | undefined, t: Translat
 function offerLine(u: UpdateHealth | null | undefined, t: Translate): string {
   if (u?.state === 'installing') return t('servers.updateInstalling', { version: u.available })
   if (u?.state === 'deferred') {
-    const waits = t('servers.updateWaits', { version: u.available, reason: u.reason ?? '' })
-    return u.alarm ? `${waits} · ${t('servers.updateAlarm', { n: u.blockedWindows ?? 0 })}` : waits
+    const waits = t(u.lastStep ? 'servers.updateLastStep' : 'servers.updateWaits', { version: u.available, reason: u.reason ?? '' })
+    return u.alarm ? `${waits} · ${t(u.lastStep ? 'servers.updateLastStepAlarm' : 'servers.updateAlarm', { n: u.blockedWindows ?? 0 })}` : waits
   }
   if (u?.state === 'failing') {
     const failing = t('servers.updateFailing', { version: u.available, error: u.error ?? '' })
