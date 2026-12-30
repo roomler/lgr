@@ -283,7 +283,7 @@ import MovementReversal from '../components/MovementReversal.vue'
 import MovementKeptAlert from '../components/MovementKeptAlert.vue'
 import MovementInvoicing from '../components/MovementInvoicing.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
-import { QTY_DECIMALS, roundLevel } from 'ui-shared/composables/price-precision'
+import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -319,6 +319,7 @@ import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColu
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
+import { useLineStock } from '../composables/useLineStock'
 import { useStoredFirst } from '../composables/stored-first'
 import { movementDifferences, storedValues } from '../composables/kept-movement'
 import { importedCost, storedCost, useMovementValues } from '../composables/useMovementValues'
@@ -331,7 +332,6 @@ import {
 } from '../api/movements'
 import { getProduct, listProducts } from '../api/products'
 import { listProductCategories } from '../api/product-categories'
-import { listStockLevels } from '../api/stock-levels'
 import { listWarehouses } from '../api/warehouses'
 import { grColumnLabel } from 'ui-shared/composables/useGRColumns'
 // What a line stages for its product, and what reaches it — shared with the supplier bill's form.
@@ -684,8 +684,8 @@ const importCurrentForm = computed(() => ({ ...form.value }))
 
 /**
  * Merge an imported разписка into THIS open movement. Fields and lines are assigned
- * directly: routing through `onLineProductSelected` would call `fetchLineStock`, which
- * overwrites the quantity with whatever is currently on hand — the opposite of what a
+ * directly: routing through `onLineProductSelected` would read the stock as a pick does, which
+ * starts an empty quantity from whatever is currently on hand — the opposite of what a
  * delivery note says.
  */
 function applyImportedMovement(payload: { fields: Record<string, any>; lines: any[]; lineMode: 'replace' | 'append' | 'keep'; doc?: { fileId: string } }) {
@@ -925,46 +925,11 @@ const adjustsInto = computed(() => isAdjustment.value && !!form.value.toWarehous
  */
 const stockWarehouseId = computed(() => (arriving.value || adjustsInto.value ? form.value.toWarehouseId : form.value.fromWarehouseId))
 
-/**
- * What the warehouse currently holds for a line — CONTEXT, shown as the „stock" chip.
- *
- * It must not touch `quantity` or `unitCost`: those are the DOCUMENT's own values. This ran on
- * every load (the `fromWarehouseId` watcher below fires as soon as a movement is fetched) and
- * rewrote every line to the current on-hand figure — SM-2026-01005 dispatched 100 of „Винт
- * 5.5/6.3х145" and the page showed 251, the stock level, priced at today's avgCost. Confirmed
- * movements are read-only so nothing was ever saved back, but every quantity on screen was wrong.
- *
- * `prefill` is the one deliberate exception: picking a product onto an EMPTY line of a movement
- * that takes goods OUT fills in what is on hand as a starting point. It never overwrites a
- * quantity that is already there, and never where the goods arrive (`arriving`): what arrives is
- * not what is on hand.
- */
-async function fetchLineStock(idx: number, opts: { prefill?: boolean } = {}) {
-  const line = form.value.lines[idx]
-  const warehouseId = stockWarehouseId.value
-  if (!line?.productId || !warehouseId) {
-    if (line) line.stockQty = null
-    return
-  }
-  try {
-    const { stockLevels } = await listStockLevels({ productId: line.productId, warehouseId, size: 1 })
-    const sl = stockLevels[0]
-    if (!sl) { line.stockQty = 0; return }
-    line.stockQty = roundLevel(sl.availableQuantity ?? sl.quantity ?? 0)
-    // ⚠ An adjustment's quantity is the CHANGE, never what is on hand: started from the stock, a correction would add
-    // the whole stock again. Only its price is taken from the level.
-    if (opts.prefill && adjustsInto.value) {
-      if (Number(sl.avgCost) > 0) line.unitCost = sl.avgCost
-    } else if (opts.prefill && !arriving.value && !Number(line.quantity)) {
-      line.quantity = line.stockQty
-      line.unitCost = sl.avgCost || line.unitCost
-    }
-  } catch {
-    line.stockQty = null
-  }
-}
+/** What that warehouse holds for a line, the „stock" chip, and what a pick starts from (`useLineStock`, #1833). */
+const { readStock } = useLineStock({ warehouseId: () => stockWarehouseId.value, arriving: () => arriving.value, adjustsInto: () => adjustsInto.value })
 
-async function onLineProductSelected(idx: number, product: any) {
+/** Put the article on its line; the line, or nothing where there is none. `afterPick` reads what goes with it. */
+function putArticle(idx: number, product: any) {
   const line = form.value.lines[idx]
   if (!line) return
   line.productId = product._id
@@ -977,11 +942,22 @@ async function onLineProductSelected(idx: number, product: any) {
   line.productBase = undefined
   // FR-22.28: an article on the last line opens the next one, as on the invoice forms.
   if (idx === form.value.lines.length - 1) form.value.lines.push(emptyLine())
-  focusQuantity(idx)
-  await fetchLineStock(idx, { prefill: true })
+  return line
+}
 
+/** The stock of the lines just given an article, in one request, and what a pick starts from. */
+async function afterPick(lines: any[]) {
+  const costs = lines.map(line => line.unitCost)
+  await readStock(lines, { prefill: true })
   // When grWithUpdate is ON, load the full product so we can show/edit its fields.
-  if (grWithUpdate.value) await seedLineProductUpdate(idx, product.purchasePrice ?? 0)
+  for (const [i, line] of lines.entries()) if (grWithUpdate.value) await seedLineProductUpdate(line, costs[i])
+}
+
+async function onLineProductSelected(idx: number, product: any) {
+  const line = putArticle(idx, product)
+  if (!line) return
+  focusQuantity(idx)
+  await afterPick([line])
 }
 
 /**
@@ -1006,18 +982,16 @@ function focusQuantity(idx: number) {
  * what the payload compares against, so only what the user changes reaches the product
  * (`ui-shared/composables/gr-product-update.ts`). Tiers go by name: none is padded in.
  */
-async function seedLineProductUpdate(idx: number, costAtPick?: number) {
-  const line = form.value.lines[idx]
-  if (!line?.productId) return
+async function seedLineProductUpdate(line: any, costAtPick: number) {
+  if (!line.productId) return
   const productId = String(line.productId)
-  const costBefore = costAtPick ?? line.unitCost
   try {
     const { product } = await getProduct(productId)
     // The line may have been given another product while this one loaded.
     if (String(line.productId) !== productId) return
     Object.assign(line, seedFromProduct(product, productId))
     // A cost typed while the product loaded is its new purchase price, as if typed after.
-    if (line.unitCost !== costBefore) cascadePurchasePrice(line, line.unitCost)
+    if (line.unitCost !== costAtPick) cascadePurchasePrice(line, line.unitCost)
   } catch { /* keep defaults if fetch fails */ }
 }
 
@@ -1075,16 +1049,20 @@ function lineAfter(idx: number): number {
 
 /**
  * FR-28.28: several articles at once. The first goes on the line the dialog was opened from, as one pick would;
- * each of the others on the next free line. Each runs the line's own after-pick logic, in the order ticked.
+ * each of the others on the next free line, in the order ticked. Their stock is one request (#1833).
  */
 async function onProductsPicked(products: any[]) {
   let idx = productPickerRowIdx.value
   productPickerRowIdx.value = -1
   if (idx < 0 || !products.length) return
-  for (let i = 0; i < products.length; i++) {
+  const lines: any[] = []
+  for (const [i, product] of products.entries()) {
     if (i > 0) idx = lineAfter(idx)
-    await onLineProductSelected(idx, products[i])
+    const line = putArticle(idx, product)
+    if (line) lines.push(line)
   }
+  focusQuantity(idx)
+  await afterPick(lines)
 }
 
 // ── FR-22.30: „+ Нов продукт „…"" on a receipt line ──
@@ -1104,12 +1082,8 @@ async function onQuickProductCreated(product: any) {
   await onLineProductSelected(quickLine, product)
 }
 
-// Refreshes the „stock" chips when the warehouse they read changes. Info only — see fetchLineStock.
-watch(stockWarehouseId, () => {
-  form.value.lines.forEach((_line: any, idx: number) => {
-    if (_line.productId) fetchLineStock(idx)
-  })
-})
+// Refreshes the „stock" chips when the warehouse they read changes. Info only — see `useLineStock`.
+watch(stockWarehouseId, () => { void readStock(form.value.lines) })
 
 // From one movement to another the shell mounts this view afresh (#1274); where the view stays, load the one shown.
 watch(() => route.params.id, (id, was) => {
