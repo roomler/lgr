@@ -23,7 +23,7 @@
  * ⚠ A library is pinned with what loads it. {@link missingImports} reads every import table, because a
  * build machine has DLLs a shop's clean Windows does not, and a program that starts there proves nothing.
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { treeDigest } from './fetch-pdf-browser.ts'
@@ -128,13 +128,21 @@ export function missingOnMacos(tools: string, floor = 13): string[] {
   })
 }
 
-/** Where a Mac's fonts are, for a page whose font the PDF leaves out. The package installs its own in /Library/Fonts. */
+/**
+ * The fonts of a page that leaves its own out: the home's (`fonts/`) and the Mac's. ⚠ Helvetica, Times and Courier are
+ * what a PDF may always leave out, and a Mac has its own of these: tesseract read a number in its Helvetica as two.
+ */
 const FONTS_CONF = `<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
+  <dir prefix="relative">../../fonts</dir>
   <dir>/Library/Fonts</dir>
   <dir>/System/Library/Fonts</dir>
   <cachedir prefix="xdg">fontconfig</cachedir>
+${[['Helvetica', 'Sans'], ['Times', 'Serif'], ['Courier', 'Mono']].map(([asked, face]) => `  <match target="pattern">
+    <test name="family"><string>${asked}</string></test>
+    <edit name="family" mode="assign" binding="strong"><string>Liberation ${face}</string></edit>
+  </match>`).join('\n')}
 </fontconfig>
 `
 
@@ -237,7 +245,10 @@ export async function fetchPdfTools(home: string, cache = join(homedir(), '.cach
       if (p.source) {
         const source = await archive(p.source, cache)
         cpSync(source, join(licences, 'source', basename(new URL(p.source.url).pathname)))
-        cpSync(join(dir, parts.info), join(licences, 'source', `${build}-recipe.tar.zst`))
+        const recipe = join(licences, 'source', `${build}-recipe.tar.zst`)
+        cpSync(join(dir, parts.info), recipe)
+        // Its archive says 0600, and an installed home is root's: its source is for everyone to read.
+        chmodSync(recipe, 0o644)
         if (p.source.licences) {
           unpack(source, p.source.licences, dir)
           texts.push(...p.source.licences.map(l => join(dir, l)))

@@ -28,6 +28,9 @@ tar -xzf "$payload/opt/lgr-server/installer/lgr-server-bundle.tar.gz" -C "$work/
 [ "$(ls -A "$work/bundle" | wc -l)" -eq 1 ] || { echo "the bundle has more than one home at its top"; exit 1; }
 inside=$(echo "$work"/bundle/*)
 diff -r "$home" "$inside"
+# Installed it is root's, and the service is another user.
+closed=$(find "$inside" \( -type f ! -perm -444 \) -o \( -type d ! -perm -555 \))
+[ -z "$closed" ] || { echo "not for every user to read:"; echo "$closed"; exit 1; }
 files=$(find "$inside" -type f | wc -l | tr -d ' ')
 bytes=$(find "$inside" -type f ! -path "$inside/HOME.json" -print0 | xargs -0 stat -f %z | awk '{ s += $1 } END { printf "%.0f", s }')
 [ "$(plutil -extract target raw "$inside/HOME.json")" = macos-arm64 ]

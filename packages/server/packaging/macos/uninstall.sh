@@ -41,6 +41,10 @@ if [ "$purge" = 1 ]; then
   /usr/bin/security delete-generic-password -s "$LABEL.node-key" /Library/Keychains/System.keychain >/dev/null 2>&1 || true
   /usr/bin/dscl . -delete "/Users/$USER_NAME" 2>/dev/null || true
   /usr/bin/dscl . -delete "/Groups/$USER_NAME" 2>/dev/null || true
+  if /usr/bin/id "$USER_NAME" >/dev/null 2>&1; then
+    echo "LGR Server and its data are removed, but macOS kept the account $USER_NAME. Give the terminal Full Disk Access (System Settings, Privacy & Security), then: sudo dscl . -delete /Users/$USER_NAME" >&2
+    exit 1
+  fi
   echo "LGR Server and its data are removed."
 else
   echo "LGR Server is removed. Its data stays in $DATA."

@@ -22,6 +22,8 @@ it keeps the data unless a person asks otherwise.
 - `macos` in `server-release.yml` builds, signs, notarises and staples. `macos-test`, on another Mac that knows no secret, installs the
   package with nothing started, starts it as the guide says, upgrades it under a server that runs with no update helper beside it,
   removes it with the data kept, and removes it with the data.
+- The first run on a Mac found two things. The sources of five tools could be read by root alone. And a page without its Helvetica was
+  painted with the Mac's own, in which tesseract read an invoice's number as two: the home's Liberation stands for it now.
 - A release's dispatch can leave the Mac out (`macos` off): what the other two carry is then what it was.
 - **Not yet seen**: a real signature and Apple's answer, which only the first rehearsal on master gives.
 

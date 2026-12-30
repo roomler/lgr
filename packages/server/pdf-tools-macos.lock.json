@@ -1,6 +1,6 @@
 {
   "about": "FR-20 B27: the programs a macOS server (Apple silicon) reads a PDF with, in <home>/tools/: the same four of pdf-tools.lock.json, the same versions of poppler, tesseract and bul.traineddata, with every library they load in tools/lib/. All of it is conda-forge's, pinned by the package's sha256; `tree` pins what is laid out in tools/, `texts` its licences, notices and sources. A file given as [path, name] is a library under the name its users load it by. One OpenSSL: libcurl, libssh2 and krb5 are the builds made against openssl 3. scripts/fetch-pdf-tools.ts refuses anything else.",
-  "tree": "sha256:1257c36889b4fe8a5b209e31675b3e2ee2e07a613241d367cdca5f59fdb871ed",
+  "tree": "sha256:38cc9569793976b7bae1f8198e6fd5fefed2393a70169f555e7b57669b94da42",
   "texts": "sha256:790e554062e875bc34a8eacda6c8b2d4b580d0184613ea59460fbc54c62900b5",
   "packages": [
     {"name":"poppler","version":"26.09.0","licence":"GPL-3.0-only","url":"https://conda.anaconda.org/conda-forge/osx-arm64/poppler-26.09.0-hb6e6627_0.conda","sha256":"0d2e5190ab4657da34560810bf326f4c5a22766152fecca603b5a06d1eba30b1","files":["bin/pdftotext","bin/pdftoppm","bin/pdfinfo",["lib/libpoppler.164.0.0.dylib","libpoppler.164.dylib"]],"licences":["info/licenses/COPYING"],"upstream":"https://poppler.freedesktop.org/poppler-26.09.0.tar.xz","source":{"url":"https://poppler.freedesktop.org/poppler-26.09.0.tar.xz","sha256":"8059eadb6805340768f138c465b57f8164c92b4a0773c37ef031ea6c0d987b2e","licences":["poppler-26.09.0/COPYING3","poppler-26.09.0/README-XPDF"]}},

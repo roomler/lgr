@@ -56,5 +56,8 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - A pull request starts the two Macs once for each content of the package (`macos-wanted` in `server-release.yml`); each push that
   changes `packages/server/**` also starts `server-macos.yml`. So push without a pull request until the Linux part is green.
 - A dispatch with `macos` off releases without the package: for a day Apple cannot sign and a release cannot wait.
+- ⚠ A page may leave Helvetica, Times or Courier out, and a Mac's own Helvetica made tesseract read a number as two. `tools/etc/fonts.conf`
+  gives Liberation for them, from the home. Try a change of it on a Linux first (`FONTCONFIG_FILE=… pdftoppm`).
+- Every file of a home is readable by all (`check-pkg.sh`): installed it is root's, and the service is another user.
 - A bump of the PDF tools is a bump of both locks (`pdf-tools.lock.json`, `pdf-tools-macos.lock.json`), then
   `bun scripts/fetch-pdf-tools.ts --update-lock --target macos-arm64`.
