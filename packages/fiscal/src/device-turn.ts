@@ -90,7 +90,7 @@ export class DeviceRefusalUnreadError extends DeviceBusyError {
 }
 
 /** #1434 (N6): the record's word on the device, within `REFUSAL_READ_MS`, or `DeviceRefusalUnreadError`. */
-async function refusedNow(read: TurnRefusal, deviceId: string): Promise<string | null> {
+async function refusedNow(read: TurnRefusal, deviceId: string): Promise<Refused | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DeviceRefusalUnreadError(deviceId)), REFUSAL_READ_MS) })
   const word = read(deviceId, REFUSAL_READ_MS)
@@ -104,11 +104,13 @@ async function refusedNow(read: TurnRefusal, deviceId: string): Promise<string |
   }
 }
 
+/** What refuses the device: the name of a turn or of a yes, or (#1845) of a yes that is only being asked for and that nobody has said. */
+export type Refused = string | { asking: string }
 /**
- * #1287: the yes the hub keeps in the rollout's record, which every process reads: the name of the turn or the yes that
- * refuses the device now, or null. Installed by the API (`api/lib/till-turn.ts`); with none, nothing is refused by it.
+ * #1287: the yes the hub keeps in the rollout's record, which every process reads: what refuses the device now, or
+ * null. Installed by the API (`api/lib/till-turn.ts`); with none, nothing is refused by it.
  */
-export type TurnRefusal = (deviceId: string, maxTimeMS: number) => Promise<string | null>
+export type TurnRefusal = (deviceId: string, maxTimeMS: number) => Promise<Refused | null>
 let refusal: TurnRefusal | null = null
 /** Answers the one that stood, for whoever puts it back. */
 export function setTurnRefusal(fn: TurnRefusal | null): TurnRefusal | null {
@@ -259,6 +261,34 @@ export function endPageYes(deviceId: string, now = performance.now()): void {
   if (name) takePageYesBack(deviceId, name, now)
 }
 
+/**
+ * #1845: how long a document its door let through waits for a question to its till to end. The mark of such a document makes
+ * the answer a no, and the hub takes the question off its record within the confirm's 8 seconds; one whose asker died
+ * ends by itself at a part's life (`YES_PART_MS`). A little past that, for the clock of another machine.
+ */
+export const ASKING_WAIT_MS = YES_PART_MS + 5_000
+const ASK_AGAIN_MS = 50
+
+/**
+ * Whether an update refuses what is about to print, read in the device's turn.
+ *
+ * #1845: the hub writes that it ASKS for a yes before it asks the process that holds the device, so a sale its door had just
+ * let through met that note here: paid, and refused its receipt, while the question itself was answered no because of it.
+ * Such a document (`anyOnItsWay`) now waits until the question is over, and then the record says which it was.
+ * ⚠ It never prints over a question: only once nothing refuses. A question may still become a yes where this process's
+ * mark was not seen (its bridge was away), and the record is the one place that knows. ⚠ The part given here is looked at
+ * AFTER the record: none is given while this turn is held, so what both have let go stays free.
+ */
+async function updateRefuses(deviceId: string): Promise<boolean> {
+  const began = performance.now()
+  for (;;) {
+    const word = refusal ? await refusedNow(refusal, deviceId) : null
+    if (!word && !yesPartHolds(deviceId)) return false
+    if (typeof word === 'string' || !anyOnItsWay(deviceId) || performance.now() - began >= ASKING_WAIT_MS) return true
+    await new Promise(resolve => setTimeout(resolve, ASK_AGAIN_MS))
+  }
+}
+
 /** The driver methods that print a document, each a turn of its own when not already in one. */
 export const PRINTING_COMMANDS: ReadonlySet<string> = new Set([
   'moveServiceCash',
@@ -371,8 +401,9 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
   const work = held ? (opened?: unknown) => whileHeld(held, () => run(opened)) : run
   if (inDeviceTurn(deviceId)) return work()
   // #1287: a part of a yes given here refuses before the turn is even queued, so a yes and a turn never cross.
-  // FR-20.129: so does the yes to a page that reloads.
-  if (!opts.printsNothing && (yesPartHolds(deviceId) || pageYesHolds(deviceId))) throw new DeviceUpdatingError(deviceId)
+  // FR-20.129: so does the yes to a page that reloads. #1845: a part left of a question that is over refuses no document
+  // its door let through; that one waits for its end in the turn (`updateRefuses`).
+  if (!opts.printsNothing && ((yesPartHolds(deviceId) && !anyOnItsWay(deviceId)) || pageYesHolds(deviceId))) throw new DeviceUpdatingError(deviceId)
 
   const ahead = tails.get(deviceId) ?? Promise.resolve()
   let finish!: () => void
@@ -391,7 +422,7 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
       // #1287: the yes the rollout's record keeps, read in the turn and before its opener: nothing reaches the device.
       // ⚠ In the turn: a yes asked meanwhile sees the turn taken and is not given, so the record cannot change under it.
       // #1434 (N6): within its own deadline; a read that fails or runs past it prints nothing, said in our own words.
-      if (!opts.printsNothing && refusal && await refusedNow(refusal, deviceId)) throw new DeviceUpdatingError(deviceId)
+      if (!opts.printsNothing && await updateRefuses(deviceId)) throw new DeviceUpdatingError(deviceId)
       // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
       const opened = opener && !opts.noOpener && !opts.printsNothing ? await opener(deviceId) : undefined
       return work(opened)

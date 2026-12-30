@@ -777,6 +777,14 @@ the device as having a document on its way (`fiscal/device-turn.ts#documentOnIts
 second question is answered `receipt_open` meanwhile. `till-turn-gap.flow.test.ts` asks it in that gap on each of the
 eight paths that owe a receipt. A browser's till sends its printer the same commands and gets the same answers.
 
+**The question's own note refused it too** (2026-12-30, #1845). The hub writes on its record that it asks before it asks the process that
+holds the device, so that nothing new begins there. A sale past its door that reached its print in that tenth of a second met the note: paid,
+its receipt refused as "the till is updating", and the question answered `receipt_open` because of that very sale. 17 of 150 rounds aimed at
+the moment did it with the question of a till with no turn, 20 of 150 with a turn's; 0 of 300 each since. The document now waits in the device's
+turn until the question is over (20 seconds at most, `ASKING_WAIT_MS`) and prints when nothing refuses. It does not print over the question,
+because with more than one API process that question may still become a yes (a bridge away for a moment): then it is refused, as before.
+A part of a question that is over, left in the process that holds the device, holds it back the same way and refuses it no more.
+
 ## The till's printer and the hub's sale never disagree (#1540), a turn that installed nothing asks for no proof (#1541)
 
 Found by the two-till field run `b56j` (2026-12-22, server 0.1.17). A till had its yes, installed nothing, and its

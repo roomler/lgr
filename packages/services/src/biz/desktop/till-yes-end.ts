@@ -17,6 +17,8 @@ const QUIET_MS = 2 * 60_000
 const ms = (d: Date | string | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
 /** A yes past its `installing`: only the till's word ends it, or an administrator's. */
 export const yesInstalls = (y: Pick<IRolloutYes, 'until'>): boolean => ms(y.until) >= NO_END.getTime()
+/** Whether the hub has said this yes: it stands for its 2 minutes from then. Before, it is only asked for, and stands for a part's life (#1845). */
+export const yesSaid = (y: Pick<IRolloutYes, 'at' | 'until'>): boolean => ms(y.until) - ms(y.at) >= QUIET_MS
 const silent = (y: IRolloutYes, now: number): boolean => now - ms(y.at) >= ALONE_SILENT_MS
 
 /** The record keeps a till that installs with no turn: the page shows it whatever its version. */

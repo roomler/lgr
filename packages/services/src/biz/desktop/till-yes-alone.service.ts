@@ -7,7 +7,7 @@ import { CONFIRM_ANSWER_MS, RECORD_PART_MS, SEAL_MS, boundedStepFailed, type Con
 import { whySells } from './till-turn-left'
 import { olderThanYes } from './till-turn-shut'
 import { TAKE_BACK_MS, YES_BUDGET_MS, busyNo, no, recordOf, same, type Till, type TurnAnswer, type TurnWord, type WordTaken } from './till-turn.service'
-import { ALONE_SILENT_MS, NO_END, yesInstalls } from './till-yes-end'
+import { ALONE_SILENT_MS, NO_END, yesInstalls, yesSaid } from './till-yes-end'
 
 /**
  * FR-20 B59: the second question of a till that somebody else installs (the per-machine build), which takes no turn.
@@ -73,7 +73,7 @@ export async function confirmAlone(orgId: string, till: Till, input: { question:
     if (kept) {
       // ⚠ Not after its `installing`: the shell had its answer then, and a second installer never runs under one yes.
       if (!same(kept.desktopId, till._id) || yesInstalls(kept)) return no('stale', about)
-      if (ms(kept.until) - ms(kept.at) >= TAKE_BACK_MS && ms(kept.until) > now()) return { answer: 'yes', turn: name, version: input.version }
+      if (yesSaid(kept) && ms(kept.until) > now()) return { answer: 'yes', turn: name, version: input.version }
       return no('taken_back', about)
     }
     const sells = await bounded(ctx.sells(AbortSignal.timeout(cut(answerLeft))))
