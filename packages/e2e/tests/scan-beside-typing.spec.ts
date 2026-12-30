@@ -1,6 +1,7 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { loginForApp } from './helpers/login'
 import { activeContact, apiGet, apiLogin, apiPost } from './helpers/api'
+import { draftBill } from './helpers/bills'
 import { FORMS, articles, keys, lines, makeArticles, open, search } from './helpers/scanner'
 
 /**
@@ -33,16 +34,85 @@ test('a price with a sign that is no figure is the person\'s, at 60 ms a key and
   await scannedOnce(page, 'bill')
   const price = rows(page).first().getByTestId('price-plain').locator('input')
   for (const pace of [60, 0]) {
-    for (const [typed, value] of [['1 234,50', 1234.5], ['3,,50', 3.5], ['12.50лв', 12.5], ['1234567лв', 1234567]] as const) {
+    for (const [typed, value] of [['1 234,50', '1234.5000'], ['3,,50', '3,,50'], ['12.50лв', '12.5000'], ['1234567лв', '1234567.0000']] as const) {
       await price.click()
       await price.press('Control+a')
       await keys(page, typed, pace, false)
       await page.waitForTimeout(400)
       await price.press('Tab')
-      expect.soft(Number(await price.inputValue()), `„${typed}" at ${pace} ms a key`).toBe(value)
+      expect.soft(await price.inputValue(), `„${typed}" at ${pace} ms a key`).toBe(value)
       await expect.soft(missed(page)).toHaveCount(0)
     }
   }
+})
+
+/**
+ * #1882: a code read while a text a number field cannot hold („1 234,5") still stands in the field. The code's keys were
+ * taken back and the field, a number field again by then, was handed that text: it read it as empty, and 0 was stored.
+ */
+const PRICE = '[data-testid="price-plain"] input, [data-testid="price-combobox"] input, [data-testid="order-line-price"] input, td[data-col="unitCost"] input, td[data-col="price"] input'
+/** The figure the cell shows, in a field or as the list's text. */
+const shows = (cell: Locator) => cell.evaluate((td) => Number(td.querySelector('[data-testid="price-value"]')?.textContent ?? td.querySelector('input')!.value))
+for (const { name } of FORMS) {
+  test(`${name}: a figure with its thousands apart stays when the next article is scanned over it`, async ({ page }) => {
+    const { barcodes } = await articles()
+    await scannedOnce(page, name)
+    const line = rows(page).first()
+    const fields = [line.locator('.decimal-field input, input[type="number"]').first(), line.locator(PRICE).first()]
+    let scanned = 1
+    for (const [i, field] of fields.entries()) {
+      if (i && name === 'stock count') continue
+      for (const text of ['1 234,5', '1.234,5']) {
+        await field.focus()
+        await page.keyboard.press('ControlOrMeta+a')
+        await page.keyboard.type(text, { delay: 60 })
+        await page.waitForTimeout(300)
+        await keys(page, barcodes[scanned % 4])
+        // The count puts an article it has already on that article's line.
+        if (name === 'stock count') await page.waitForTimeout(900)
+        else await expect.poll(async () => (await lines(page)).length, { timeout: 10000 }).toBe(scanned + 1)
+        scanned++
+        await page.waitForTimeout(400)
+        const cell = field.locator('xpath=ancestor::td[1]')
+        expect.soft(await shows(cell), `${i ? 'price' : 'quantity'} „${text}"`).toBe(1234.5)
+      }
+    }
+    await expect(missed(page)).toHaveCount(0)
+  })
+}
+
+test('what stood in a bill\'s fields when a code was read is what is stored, and the article\'s new buying price', async ({ page }) => {
+  const { barcodes } = await articles()
+  const bill = await draftBill()
+  await loginForApp(page)
+  await page.goto(`/invoicing/bills/${bill.id}/edit`)
+  const field = rows(page).first().getByTestId('price-plain').locator('input')
+  await expect(field).toHaveValue('2.7500', { timeout: 15000 })
+  await expect(page.locator('.line-table thead th').filter({ hasText: /^Buying Price$/ })).toHaveCount(1)
+  const over = async (text: string[], barcode: string) => {
+    await field.focus()
+    await page.keyboard.press('ControlOrMeta+a')
+    for (const key of text) await page.keyboard.press(key, { delay: 40 })
+    await page.waitForTimeout(300)
+    const at = await rows(page).count()
+    await keys(page, barcode)
+    await expect.poll(() => rows(page).count(), { timeout: 10000 }).toBeGreaterThan(at)
+    await page.waitForTimeout(400)
+  }
+  // A text that is no figure is there again, marked: the price is not 0, and nothing is saved over it.
+  for (const [i, text] of ['-', '3,,5'].entries()) {
+    await over([...text], barcodes[i + 1])
+    expect.soft(await field.evaluate((el: HTMLInputElement) => { if (el.type === 'number') el.select(); return el.type === 'number' ? document.getSelection()!.toString() : el.value }), `„${text}"`).toBe(text)
+    await page.keyboard.press('Tab')
+    await expect.soft(rows(page).first().getByTestId('price-plain')).toHaveClass(/v-input--error/)
+  }
+  await over(['3', ',', '5', ',', 'Backspace'], barcodes[3])
+  await expect(field).toHaveValue(/^3\.50*$/)
+  const saved = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes(bill.id))
+  await page.keyboard.press('ControlOrMeta+s')
+  const body = (await saved).postDataJSON()
+  expect(body.lines[0]).toMatchObject({ unitPrice: 3.5 })
+  expect(body.productUpdates).toContainEqual(expect.objectContaining({ productId: bill.refs.product._id, purchasePrice: 3.5 }))
 })
 
 test('a word typed fast into a quantity adds no article', async ({ page }) => {

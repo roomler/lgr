@@ -337,9 +337,11 @@ const visibleActions = computed(() => {
 const { held, afterScans } = useAfterScans()
 function whenScanned(action: FormAction): FormAction {
   const id = action.key || action.label
+  // A delete or a cancel saves nothing of the form.
+  const anyway = action.color === 'error'
   return {
     ...action,
-    handler: () => afterScans(action.handler, id),
+    handler: () => afterScans(action.handler, id, anyway),
     loading: action.loading || held.value === id,
     ...(action.more ? { more: { ...action.more, handler: () => afterScans(action.more!.handler, id) } } : {}),
   }

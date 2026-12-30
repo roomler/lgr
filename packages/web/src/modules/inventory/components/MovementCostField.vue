@@ -24,6 +24,7 @@
       class="flex-grow-1"
       :disabled="disabled"
       @update:model-value="emit('update:modelValue', $event)"
+      @unread="emit('unread')"
     />
   </div>
 </template>
@@ -61,7 +62,11 @@ const props = defineProps<{
   currency?: string
 }>()
 
-const emit = defineEmits<{ 'update:modelValue': [value: number] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: number]
+  /** A text that is no figure stands in the field (`DecimalField`). */
+  unread: []
+}>()
 
 const { t } = useI18n()
 

@@ -5,6 +5,11 @@
     "moveDown": "Move down",
     "reset": "Reset"
   },
+  "typedFigure": {
+    "notNumber": "“{text}” is not a number.",
+    "notRun": "{where}: “{text}” is not a number, so nothing was done. Correct it, then press again.",
+    "onLine": "Line {line}, {field}"
+  },
   "lineScan": {
     "unknown": "Scanned code {code} is not on the lines: it names no article, or more than one. Search for the article by its name.",
     "failed": "Scanned code {code} is not on the lines: the server did not answer. Scan it again.",
@@ -3328,6 +3333,8 @@
     "session": "Session",
     "searchProducts": "Search products...",
     "cart": "Cart",
+    "quantityInvalid": "The quantity on line {lines} must be above 0, with at most three decimals. Nothing was sold.",
+    "quantityKept": "The quantity must be above 0. It stays {quantity}.",
     "emptyCart": "Cart is empty",
     "subtotal": "Subtotal",
     "tax": "Tax",

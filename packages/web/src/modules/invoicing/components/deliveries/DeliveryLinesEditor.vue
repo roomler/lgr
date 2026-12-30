@@ -30,6 +30,7 @@
           <td class="text-end qty-col">
             <DecimalField
               v-if="line.remaining > 0"
+              :key="filled"
               :model-value="modelValue[line.lineId] ?? 0"
               :decimals="QTY_DECIMALS"
               :min-decimals="0"
@@ -51,6 +52,7 @@
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import { QTY_DECIMALS } from 'config/price-precision'
 import { formatQuantity } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
@@ -66,7 +68,10 @@ function set(lineId: string, quantity: number) {
   emit('update:modelValue', { ...props.modelValue, [lineId]: Number(quantity) || 0 })
 }
 
+/** Bumped to mount the fields anew: „All" or „None" goes over a text that is no figure too (#1882). */
+const filled = ref(0)
 function setAll(all: boolean) {
+  filled.value++
   emit('update:modelValue', Object.fromEntries(props.lines.filter(l => l.remaining > 0).map(l => [l.lineId, all ? l.remaining : 0])))
 }
 </script>

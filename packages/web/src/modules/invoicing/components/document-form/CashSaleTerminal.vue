@@ -110,7 +110,7 @@
       @confirm="onExportSingle"
     />
 
-    <v-form ref="formRef" @submit.prevent="onSave">
+    <v-form ref="formRef" @submit.prevent="afterScans(onSave)">
       <v-defaults-provider :defaults="{
         VTextField: { density: 'compact', variant: 'outlined' },
         VSelect: { density: 'compact', variant: 'outlined' },
@@ -193,12 +193,13 @@
               :resolved-price="line.resolvedPrice"
               :price-explanation="line.priceExplanation"
               :auto-apply-resolved="!line.loaded && !line.pricePinned"
+              :given="linePriceGivenTimes(line)"
               :typed="typesPrice"
               all
               style="max-width: 160px"
               @update:model-value="onLinePriceChange(cartLines[i].idx, $event)"
               @update:price-explanation="line.priceExplanation = $event"
-              @chosen="line.pricePinned = true"
+              @chosen="onLinePriceGiven(line)"
             />
             <PriceSelectButton
               :product-id="line.productId"
@@ -292,7 +293,7 @@
               class="mt-3"
               :loading="loading"
               :disabled="!cartLines.length"
-              @click="onSave"
+              @click="afterScans(onSave)"
             >
               {{ $t('common.save') }}
             </v-btn>
@@ -352,6 +353,7 @@ import { getCashSaleInvoicing, type InvoiceDocument } from '../../api/documents'
 import { listPosSessions } from '../../api/pos'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
+import { useAfterScans } from 'ui-shared/composables/useAfterScans'
 import { computePosTotals } from 'config/pos-totals'
 import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
@@ -402,7 +404,7 @@ const {
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
   roundsLines, computeLineTotal, removeLine, addLine, resolvePriceForLine,
-  onLinePriceChange, onLinePriceSelected, lineRefusalOf,
+  onLinePriceGiven, linePriceGivenTimes, onLinePriceChange, onLinePriceSelected, lineRefusalOf,
   loadError, refusal, dismissRefusal, loadDocument,
   columnPickerOpen, lineColumnEntries, isColActive, toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults,
 } = doc
@@ -437,6 +439,8 @@ async function loadInvoicing() {
     invoicing.value = null
   }
 }
+// The cart's own Save, as the one of the bar: after a scan that waits, and over no text that is no figure (#1882).
+const { afterScans } = useAfterScans()
 function onInvoiceIssued(invoice: InvoiceDocument) {
   router.push({ name: 'invoicing.sales.edit', params: { id: invoice._id } })
 }
@@ -486,8 +490,8 @@ function onCartQuantity(i: number, quantity: number) {
   const line = form.lines[idx]
   line.quantity = quantity
   // Quantity can move the resolved tier (minQuantity prices) — re-resolve unless the price was
-  // manually overridden.
-  if (line.resolvedPrice !== undefined && line.unitPrice === line.resolvedPrice) resolvePriceForLine(idx)
+  // manually overridden, by the same figure too (#1892).
+  if (!line.pricePinned && line.resolvedPrice !== undefined && line.unitPrice === line.resolvedPrice) resolvePriceForLine(line)
 }
 
 /** A card or a scan: increment an existing cart line or fill/append a new one. */
@@ -514,7 +518,7 @@ async function addToCart(p: RegisterCatalogProduct) {
   line.taxRate = p.taxRate ?? line.taxRate
   line.warehouseId = docWarehouseId.value || line.warehouseId
   // Contact-aware resolution (tag/tier prices) + audit-trail explanation.
-  await resolvePriceForLine(idx)
+  await resolvePriceForLine(line)
 }
 
 // ── FR-21.31 (D-13): the author's open session, which this sale joins ──

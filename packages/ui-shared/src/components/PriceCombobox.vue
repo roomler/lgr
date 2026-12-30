@@ -5,7 +5,7 @@
     :is="typed ? VCombobox : VSelect"
     ref="field"
     v-model:menu="menu"
-    :model-value="currentDisplay"
+    :model-value="wrong.text.value || currentDisplay"
     :items="comboItems"
     item-title="title"
     item-value="value"
@@ -17,11 +17,14 @@
     style="min-width: 130px"
     class="one-line-value price-combobox"
     :class="{ 'one-line-value--typing': typing }"
+    :error="wrong.marked.value"
+    :title="wrong.marked.value ? $t('typedFigure.notNumber', { text: wrong.text.value }) : undefined"
     :placeholder="$t('invoicing.unitPrice')"
     data-testid="price-combobox"
     :data-typed="typed ? 'true' : 'false'"
+    @input="onInput"
     @update:model-value="onValueChange"
-    @update:search="typing = !!$event"
+    @update:search="search = $event ?? ''"
     @update:focused="onFocused"
   >
     <template v-if="!typed" #prepend-inner>
@@ -42,7 +45,7 @@
         @mousedown.stop="onValueMousedown"
         @click.stop="onValueClick"
         @dblclick.stop="menu = false"
-      >{{ displayNumber }}</span>
+      >{{ wrong.text.value || displayNumber }}</span>
     </template>
     <template #item="{ item, props: itemProps }">
       <v-list-item v-bind="itemProps">
@@ -62,7 +65,8 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VCombobox, VSelect } from 'vuetify/components'
 import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption } from '../composables/usePriceOptions'
-import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, parseTypedPrice, roundPrice } from '../composables/price-precision'
+import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, readPrice, roundPrice } from '../composables/price-precision'
+import { useTypedText } from '../composables/typed-figures'
 import { latestOnly } from '../composables/latest-only'
 import { PRICE_LOOKUP_DELAY_MS, waitingPriceLookup } from '../composables/price-lookups'
 
@@ -86,6 +90,8 @@ const props = withDefaults(defineProps<{
    * Select-price icon beside it) can be chosen; a price already on the line still shows as it is.
    */
   typed?: boolean
+  /** How many times a person gave the line its price or its article: another count takes away a text that is no price. */
+  given?: number
 }>(), {
   currency: 'EUR',
   quantity: 1,
@@ -109,8 +115,18 @@ const { t, locale } = useI18n()
 const options = ref<PriceOption[]>([])
 const resolvedKey = ref('')
 const loading = ref(false)
+const field = ref<{ focus?: () => void; $el?: HTMLElement } | null>(null)
 /** Something is typed into the field: it is shown in the price's place, on the same line. */
-const typing = ref(false)
+const search = ref('')
+const typing = computed(() => !!search.value)
+/**
+ * The text typed for a price that is none (#1882): it stands in the price's place until the person types or picks a
+ * price, empties it, or puts another article on the line. ⚠ A late answer (#1892) is none of these: it gives the line
+ * its price under the text, and neither the text nor its mark goes. `VCombobox` is handed the text as its value while
+ * it stands: it tells of a change only, and the price typed as it was before is none to a value that never changed.
+ */
+const wrong = useTypedText(() => field.value?.$el, () => { if (search.value.trim()) onValueChange(search.value) })
+watch(() => [props.productId, props.given], () => wrong.clear())
 
 const comboItems = computed(() =>
   options.value.map(opt => ({
@@ -257,6 +273,11 @@ function autoSelectResolved() {
   emit('price-selected', resolved)
 }
 
+/** The person emptied the field: the text that was no price goes, and the line's own price shows. */
+function onInput(e: Event) {
+  if (!(e.target as HTMLInputElement).value) wrong.clear()
+}
+
 function onValueChange(val: any) {
   // With return-object, dropdown selection emits the full item object
   // Free-text entry emits a raw string
@@ -272,12 +293,19 @@ function onValueChange(val: any) {
     if (!props.typed) return
     // Free-text entry — might be "10.00 — Selling price" or just "42.50". A comma is a decimal point: "12,5" is 12.5.
     // Kept to the decimals a price keeps, as a `DecimalField` keeps what is typed into it.
-    const typed = parseTypedPrice(val)
+    const typed = readPrice(val)
+    if (Number.isNaN(typed)) {
+      wrong.hold(String(val).trim(), true)
+      return
+    }
     price = typed === null ? null : roundPrice(typed)
   }
 
+  // Emptied (a Backspace over the price): the line keeps its own.
+  if (price === null) wrong.clear()
   if (price === null || Number.isNaN(price) || price < 0) return
 
+  wrong.clear()
   emit('chosen')
   emit('update:modelValue', price)
 
@@ -304,7 +332,6 @@ function onValueChange(val: any) {
  * mouse selected something (a drag, a double-click), which stays selected for Ctrl+C; a double-click closes what its
  * first click opened. A click while the menu is open closes it: the mouse-down took the focus off the field.
  */
-const field = ref<{ focus?: () => void } | null>(null)
 const menu = ref(false)
 let menuWasOpen = false
 function onValueMousedown() {
@@ -329,9 +356,18 @@ function onValueClick() {
 const opened = ref(false)
 const deferred = () => !props.autoApplyResolved && !opened.value
 function onFocused(focused: boolean) {
+  if (!focused) keepTyped()
   if (!focused || opened.value) return
   opened.value = true
   if (!options.value.length || !resolvedKey.value) void loadOptions()
+}
+/**
+ * #1892: the price typed is the one the line already shows. The combobox takes no notice of it, so nothing said the
+ * person gave it, and the answer still on its way came over it.
+ */
+function keepTyped() {
+  const typed = readPrice(field.value?.$el?.querySelector('input')?.value)
+  if (props.typed && typed !== null && !Number.isNaN(typed) && roundPrice(typed) === props.modelValue) emit('chosen')
 }
 function maybeLoad() {
   if (deferred()) return

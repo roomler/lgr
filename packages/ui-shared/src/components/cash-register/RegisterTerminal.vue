@@ -152,6 +152,7 @@
                     data-testid="cart-discount"
                     @change="(e: Event) => onDiscountTyped(idx, (e.target as HTMLInputElement).value)"
                     @focus="($event.target as HTMLInputElement)?.select()"
+                    @keydown="onFigureKey"
                     @keydown.enter.prevent="focusSearch(true)"
                   />
                 </template>
@@ -177,6 +178,7 @@
                     data-testid="cart-qty"
                     @change="(e: Event) => onQuantityTyped(idx, (e.target as HTMLInputElement).value)"
                     @focus="($event.target as HTMLInputElement)?.select()"
+                    @keydown="onFigureKey"
                     @keydown.enter.prevent="focusSearch(true)"
                   />
                   <v-btn icon="mdi-plus" size="x-small" variant="text" :aria-label="$t('pos.increaseQty')" @click="setQuantity(idx, Number(line.quantity || 0) + 1)" />
@@ -247,11 +249,14 @@ export interface RegisterLine {
 import { rowKey } from '../../composables/row-key'
 import { formatMoney, intlLocale } from '../../format/format'
 import DecimalField from '../DecimalField.vue'
-import { FISCAL_QTY_DECIMALS, roundTo } from '../../composables/price-precision'
+import { FISCAL_QTY_DECIMALS, formatQtyText, readFigure, roundTo } from '../../composables/price-precision'
+import { SCAN_KEY_GAP_MS, SCAN_PACE_MS, paceOf, type KeyRun } from '../../composables/scan-burst'
+import { textOf } from '../../composables/typed-insert'
 import { computed, nextTick, onMounted, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDisplay } from 'vuetify'
 import { httpClient } from '../../composables/useHttpClient'
+import { useSnackbar } from '../../composables/useSnackbar'
 import TagInput from '../TagInput.vue'
 import PriceSelectButton from '../PriceSelectButton.vue'
 import { tierLabel } from 'config/price-tiers'
@@ -313,6 +318,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const { showSnackbar } = useSnackbar()
 
 /** The app's language as a BCP 47 tag, for the figures the dialog prints. */
 const localeTag = computed(() => intlLocale(String(locale.value)))
@@ -386,12 +392,36 @@ function resetQuantityField(idx: number) {
  */
 const SCANNED_CODE = /^\d{8,}$/
 
+/**
+ * The keys typed last into a quantity or a discount without a pause, and what stood in the field before them: a code
+ * read behind „2,5" still being typed made it 2.538 and gave no article (#1882). By its pace it is a code, and what
+ * stood there is the figure.
+ */
+let keyRun: (KeyRun & { held: string }) | null = null
+function onFigureKey(e: KeyboardEvent) {
+  if (['Enter', 'Tab', 'Shift'].includes(e.key)) return
+  if (e.key.length !== 1 || e.ctrlKey || e.metaKey) { keyRun = null; return }
+  if (!keyRun || e.timeStamp - keyRun.last > SCAN_KEY_GAP_MS.number) keyRun = { typed: '', first: e.timeStamp, last: 0, held: textOf(e.target as HTMLInputElement) }
+  keyRun.typed += e.key
+  keyRun.last = e.timeStamp
+}
+/** What was entered, a code read behind a figure apart from it: the figure as text, and the code. */
+function entered(typed: string): { figure: string | null; code: string } {
+  const run = keyRun
+  keyRun = null
+  const code = typed.trim()
+  if (!run || run.typed === code || !SCANNED_CODE.test(run.typed) || paceOf(run) > SCAN_PACE_MS) return { figure: null, code }
+  const held = readFigure(run.held)
+  return { figure: held === null || Number.isNaN(held) ? null : String(held), code: run.typed }
+}
+
 function onQuantityTyped(idx: number, typed: string) {
   const line = props.lines[idx]
   if (!line) return
   const before = line.quantity
-  const code = typed.trim()
+  const { figure, code } = entered(typed)
   if (SCANNED_CODE.test(code)) {
+    if (figure !== null) setQuantity(idx, figure)
     resetQuantityField(idx)
     search.value = code
     onSearchEnter()
@@ -414,19 +444,24 @@ function onDiscountTyped(idx: number, typed: string) {
   const line = props.lines[idx]
   if (!line) return
   const before = Number(line.discount) || 0
-  const code = typed.trim()
+  const { figure, code } = entered(typed)
   if (SCANNED_CODE.test(code)) {
+    if (figure !== null) emit('discount', idx, discountOf(figure))
     discountResets.value[idx] = (discountResets.value[idx] || 0) + 1
     search.value = code
     onSearchEnter()
     return
   }
-  const d = Number(code)
-  emit('discount', idx, Number.isFinite(d) ? Math.min(100, Math.max(0, Math.round(d * 100) / 100)) : 0)
+  emit('discount', idx, discountOf(code))
   // The door kept the discount it had (a sale on its way): show it, not the typing.
   if (props.lines[idx] === line && (Number(line.discount) || 0) === before && String(before) !== code) {
     discountResets.value[idx] = (discountResets.value[idx] || 0) + 1
   }
+}
+
+function discountOf(text: string): number {
+  const d = Number(text)
+  return Number.isFinite(d) ? Math.min(100, Math.max(0, Math.round(d * 100) / 100)) : 0
 }
 
 function fmt(n: number, decimals = 2) {
@@ -435,8 +470,9 @@ function fmt(n: number, decimals = 2) {
 
 /**
  * #145: a typed quantity. Decimals are allowed (metres, kilograms); zero removes the line, which is
- * what the minus button does at 1; an empty, negative or non-numeric entry goes back to 1 rather
- * than leaving a line the server would refuse.
+ * what the minus button does at 1; an empty or non-numeric entry goes back to 1 rather than leaving
+ * a line the server would refuse. One below 0, or that is 0 at the device's three decimals, is
+ * refused in words and the line keeps what it had (#1892).
  */
 function setQuantity(idx: number, value: unknown) {
   // A number field reports a cleared entry, and one it cannot read, as '': `Number('')` is 0, which
@@ -444,6 +480,10 @@ function setQuantity(idx: number, value: unknown) {
   if (typeof value === 'string' && !value.trim()) value = 1
   const q = Number(value)
   if (q === 0 || (typeof value === 'number' && value <= 0)) { emit('remove', idx); return }
+  if (q < 0 || (q > 0 && roundTo(q, FISCAL_QTY_DECIMALS) === 0)) {
+    showSnackbar(t('pos.quantityKept', { quantity: formatQtyText(Number(props.lines[idx]?.quantity) || 0) }), 'warning')
+    return
+  }
   // A fiscal device takes a quantity to three places (`FISCAL_QTY_DECIMALS`), and every line of the cart goes to one.
   emit('quantity', idx, Number.isFinite(q) && q > 0 ? roundTo(q, FISCAL_QTY_DECIMALS) : 1)
 }

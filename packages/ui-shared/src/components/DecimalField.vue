@@ -2,20 +2,25 @@
   <v-text-field
     ref="field"
     :model-value="text"
-    type="number"
+    :type="asText ? 'text' : 'number'"
     step="any"
     inputmode="decimal"
     class="decimal-field"
+    :error="wrong.marked.value"
+    :title="wrong.marked.value ? $t('typedFigure.notNumber', { text: wrong.text.value }) : undefined"
     @update:model-value="onType"
     @update:focused="onFocused"
-    @keydown="onKeydown"
-    @paste="onPaste"
+    @beforeinput="onBeforeinput"
+    @input="onInput"
+    @change="onChange"
   />
 </template>
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { parseTyped, roundTo } from '../composables/price-precision'
+import { formatUpTo, isGrouped, plainFigure, readFigure, roundTo } from '../composables/price-precision'
+import { insertedText, shownIn } from '../composables/typed-insert'
+import { useTypedText } from '../composables/typed-figures'
 import { decimalFieldText } from './decimal-field-text'
 
 /**
@@ -34,6 +39,11 @@ import { decimalFieldText } from './decimal-field-text'
  *     loaded with 0.0472312345 keeps it until somebody changes that price.
  *   - A decimal comma is a decimal point (FR-31.16), on every system: a number field drops a typed comma („1,5" became
  *     15), so the comma is typed as a point. A pasted figure with a comma is pasted with a point.
+ *   - Both signs, or a space or an apostrophe between thousands, are read too: „1 234,50" and „1.234,50" are 1234.5. A
+ *     text that is no figure („3,,50") stays, is marked once the field is left, and stops the form's actions (#1882,
+ *     `typed-figures.ts`): the model keeps what it held, and nothing is emitted for it. A letter typed goes in nowhere.
+ *   - ⚠ A figure typed reaches who reads it at `change` too (the till's cart), and no later than the field is left: a
+ *     browser sends none when the last key brings back the text a script put in („3,5," and a Backspace; the till sold 1).
  *   - No spin buttons, so the mouse wheel over a focused field changes nothing (the style below).
  *   - An emptied field is 0, and says so with `cleared` too: a parent for which an empty field means "no figure" (a
  *     goods receipt's product column, where a blank changes nothing on the article) takes that instead. Left, the
@@ -53,9 +63,11 @@ const emit = defineEmits<{
   'update:modelValue': [value: number]
   /** The person emptied the field (after `update:modelValue` with 0). */
   cleared: []
+  /** A text that is no figure stands in the field: a parent whose late answer would come over it drops that answer (#1892). */
+  unread: []
 }>()
 
-const field = ref<{ focus?: () => void } | null>(null)
+const field = ref<{ focus?: () => void; $el?: HTMLElement } | null>(null)
 /** The caret into the field, for a parent that puts it there (the product form's first price, `ProductFormTabs`). */
 defineExpose({ focus: () => field.value?.focus?.() })
 
@@ -69,8 +81,12 @@ function atRest(value: unknown, decimals: number): string {
 const text = ref(atRest(props.modelValue, props.decimals))
 /** The figure the text stands for: what was typed last, or what the parent last handed in. */
 let held = roundTo(props.modelValue, props.decimals)
+/** The figure a listener to `change` knows: the one handed in, or the one last entered. */
+let told = held
 /** The person has typed since the field took focus. */
 let typing = false
+/** The figures typed since then: one handed back (a code read over it is taken back, `line-scan.ts`) is still to be told. */
+const typedFigures = new Set<number>()
 /** The field has the focus: a figure handed in is shown plain, and padded once the field is left (#1260). */
 let focused = false
 
@@ -79,39 +95,145 @@ watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => 
   // The parent handing back the figure just typed is no reason to rewrite the text under the cursor.
   if (typing && next === held) return
   held = next
+  if (!(focused && typedFigures.has(next))) told = next
+  wrong.clear()
+  asText.value = false
   text.value = decimalFieldText(value, decimals, { minDecimals: props.minDecimals, focused })
 })
 
+const input = () => field.value?.$el?.querySelector('input') ?? null
+/** What stands in the field is no figure (#1882): it stays, the model keeps what it held, and nothing is saved with it. */
+const wrong = useTypedText(() => field.value?.$el, tell)
+/** The field shows a text a number field cannot: „1 234,50", „3,,50". It takes text until it holds a figure and is left. */
+const asText = ref(false)
+/** The sign in the field was typed as a comma, and stands there as a point. */
+let comma = false
+let inserting = false
+let heard = false
+
+/** A number field that cannot read its text gives '' for it, and the `v-text-field` says nothing of '' after '': „2-" and „2-1". */
+function onInput(e: Event) {
+  if (!heard && !(e.target as HTMLInputElement).value) onType('')
+  heard = false
+}
+
 function onType(value: unknown) {
-  typing = true
+  heard = typing = true
   text.value = value === null || value === undefined ? '' : String(value)
-  held = roundTo(parseTyped(value) ?? 0, props.decimals)
+  const el = input()
+  // „-", „1e", and where decimals are written with a comma „12.": the browser gives no text for what it cannot read.
+  const typed = !text.value && el?.type === 'number' && el.validity.badInput ? Object.values(shownIn(el)).join('') : text.value
+  const figure = readFigure(typed)
+  if (Number.isNaN(figure)) {
+    wrong.hold(typed)
+    emit('unread')
+    return
+  }
+  wrong.clear()
+  held = roundTo(figure ?? 0, props.decimals)
+  typedFigures.add(held)
   emit('update:modelValue', held)
-  if (!text.value.trim()) emit('cleared')
+  if (!typed.trim()) emit('cleared')
+}
+
+/** The field takes text from here on, `shown` in it. */
+function takeText(el: HTMLInputElement, shown: string) {
+  asText.value = true
+  el.type = 'text'
+  el.value = shown
+}
+
+/** It holds a figure again: a number field, as at rest. */
+function takeNumber(el: HTMLInputElement | null) {
+  if (!asText.value) return
+  asText.value = false
+  // Emptied is said as empty, as a number field says it: a 0 would take the line off the till's cart.
+  text.value = text.value.trim() && formatUpTo(held, props.decimals)
+  if (!el) return
+  el.type = 'number'
+  el.value = text.value
+}
+
+/**
+ * What the number field would drop or misread as it is typed or pasted. One sign is a decimal point, and a comma goes in
+ * as one. A second sign, a space or an apostrophe is part of „1.234,50" or „1 234,50": the text is shown as it is typed.
+ * A pasted text goes in as the figure it stands for, or as it is when it is none.
+ */
+function onBeforeinput(e: InputEvent) {
+  const el = e.target as HTMLInputElement
+  if (inserting) return
+  const typed = insertedText(e)
+  if (!typed) return
+  if (el.type !== 'number') {
+    // Typed over the whole text: a number field again, and what is typed goes in as into any other.
+    if (!el.value || el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return
+    asText.value = false
+    comma = false
+    el.type = 'number'
+    el.value = text.value = ''
+    // What the field cannot take alone is read below; the rest the browser puts in, over nothing.
+  }
+  const key = typed.length === 1
+  if (key ? !/[.,\s'’]/.test(typed) : /^\d+$/.test(typed)) return
+  const shown = shownIn(el)
+  const { before, after } = shown
+  const signed = /[.,]/.test(before + after)
+  const figure = plainFigure(typed)
+  e.preventDefault()
+  if (key && !/[.,]/.test(typed)) {
+    if (before) showText(el, shown, typed)
+  } else if (key ? !signed : figure !== null && (isGrouped(typed) ? !before && !after : !signed || !/[.,]/.test(typed))) {
+    if (/[.,]/.test(typed)) comma = typed.includes(',') && !isGrouped(typed)
+    insert(key ? '.' : figure!)
+  } else showText(el, shown, typed.trim() || typed)
+}
+
+function insert(what: string) {
+  inserting = true
+  document.execCommand('insertText', false, what)
+  inserting = false
+}
+
+/** What the number field shows with `typed` in it, as a text: the cursor stays where it was. */
+function showText(el: HTMLInputElement, { before, picked, after }: ReturnType<typeof shownIn>, typed: string) {
+  const all = before + picked + after
+  takeText(el, comma ? all.replace('.', ',') : all)
+  el.setSelectionRange(before.length, before.length + picked.length)
+  insert(typed)
+}
+
+/** Entered. A parent that takes the figure from this event (the till's cart) reads it off the field: never a text. */
+function onChange(e: Event) {
+  if (wrong.text.value) return e.stopImmediatePropagation()
+  told = held
+  const el = input()
+  takeNumber(el)
+  // „12." where decimals are written with a comma: the field shows it, and gives nothing for it.
+  if (el?.validity.badInput) el.value = text.value = formatUpTo(held, props.decimals)
+}
+
+/** The figure typed is entered, if the browser did not say so. */
+function tell() {
+  if (!wrong.text.value && held !== told) input()?.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 function onFocused(isFocused: boolean) {
   focused = isFocused
-  if (isFocused) return
+  if (isFocused) return typedFigures.clear()
+  comma = false
+  typing = false
+  if (wrong.text.value) {
+    const el = input()
+    text.value = wrong.text.value
+    if (el) takeText(el, text.value)
+    wrong.mark()
+    return
+  }
+  takeNumber(input())
+  tell()
   // Left: padded at rest, what was typed and a figure handed in while it had the focus alike. A parent that took the
   // emptied field as no figure holds none: the field shows that, not a 0 nobody will store.
   text.value = isBlank(props.modelValue) ? '' : atRest(held, props.decimals)
-  typing = false
-}
-
-/** A comma typed is a point typed: the number field would drop it. */
-function onKeydown(e: KeyboardEvent) {
-  if (e.key !== ',' || e.ctrlKey || e.metaKey || e.altKey) return
-  e.preventDefault()
-  document.execCommand('insertText', false, '.')
-}
-
-/** A figure pasted with a decimal comma („12,5"): pasted with a point. */
-function onPaste(e: ClipboardEvent) {
-  const pasted = e.clipboardData?.getData('text') ?? ''
-  if (!pasted.includes(',')) return
-  e.preventDefault()
-  document.execCommand('insertText', false, pasted.trim().replace(/\s/g, '').replace(',', '.'))
 }
 </script>
 

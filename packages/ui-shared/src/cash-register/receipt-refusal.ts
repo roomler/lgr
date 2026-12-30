@@ -243,6 +243,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'report_not_printed': return data.reason === 'unreadable' ? 'pos.sessionReport.unreadable' : null
     // #724: a line price the role may not type (FR-27 `sales-docs.manual-price`), on a document or at the till.
     case 'price_not_offered': return 'invoicing.priceNotOffered'
+    case 'sale_quantity_invalid': return 'pos.quantityInvalid' // #1892
     default: return null
   }
 }
