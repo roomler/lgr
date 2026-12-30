@@ -55,18 +55,46 @@ fn read(file: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-/// A link is opened itself, and then is neither a file nor a folder. ⚠ A pipe is not let act as whoever opens it.
+/// A link is opened itself, and then is neither a file nor a folder. ⚠ A pipe is not let act as whoever opens it. ⚠ One that
+/// another program holds, to be asked before anybody opens it (an oplock), is an error at once: `CreateFile` waits for that
+/// answer without an end, and here the till is shut meanwhile. That is why it is `NtOpenFile`.
 #[cfg(windows)]
 pub(crate) fn open(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem as w;
-    let file = fs::File::options()
-        .read(true)
-        .share_mode(w::FILE_SHARE_READ | w::FILE_SHARE_WRITE)
-        .custom_flags(w::FILE_FLAG_OPEN_REPARSE_POINT | w::FILE_FLAG_BACKUP_SEMANTICS)
-        .security_qos_flags(w::SECURITY_ANONYMOUS)
-        .open(path)?;
-    match unsafe { w::GetFileType(file.as_raw_handle().cast()) } {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows_sys::Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as nt};
+    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING};
+    use windows_sys::Win32::Security::{SecurityAnonymous, SECURITY_QUALITY_OF_SERVICE};
+    use windows_sys::Win32::{Storage::FileSystem as w, System::IO::IO_STATUS_BLOCK};
+    // What Windows itself makes of an absolute path.
+    let mut name: Vec<u16> = r"\??\".encode_utf16().collect();
+    name.extend(path.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }));
+    let bytes = u16::try_from(name.len() * 2).map_err(|_| io::Error::other("its name is too long"))?;
+    let object = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_mut_ptr() };
+    let who = SECURITY_QUALITY_OF_SERVICE { Length: std::mem::size_of::<SECURITY_QUALITY_OF_SERVICE>() as u32, ImpersonationLevel: SecurityAnonymous, ContextTrackingMode: 0, EffectiveOnly: 1 };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: std::ptr::null_mut(),
+        ObjectName: &object,
+        // OBJ_CASE_INSENSITIVE
+        Attributes: 0x40,
+        SecurityDescriptor: std::ptr::null(),
+        SecurityQualityOfService: std::ptr::from_ref(&who).cast(),
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: all of it outlives the call, and a handle that is given is this function's alone.
+    let (said, file) = unsafe {
+        let mut status: IO_STATUS_BLOCK = std::mem::zeroed();
+        let options = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_OPEN_FOR_BACKUP_INTENT | nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_COMPLETE_IF_OPLOCKED;
+        let said = nt::NtOpenFile(&mut handle, w::FILE_GENERIC_READ, &attributes, &mut status, w::FILE_SHARE_READ | w::FILE_SHARE_WRITE, options);
+        if said < 0 {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(said) as i32));
+        }
+        (said, fs::File::from_raw_handle(handle.cast()))
+    };
+    if said == STATUS_OPLOCK_BREAK_IN_PROGRESS {
+        return Err(io::Error::other("another program holds it"));
+    }
+    match unsafe { w::GetFileType(handle) } {
         w::FILE_TYPE_DISK => Ok(file),
         _ => Err(io::Error::other("it is not on a disk")),
     }

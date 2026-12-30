@@ -17,13 +17,18 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   that ships (actions, order, the DLL's C runtime and signature): the release ends without it. A new action goes into its list too.
 - ⚠ **As SYSTEM the installer writes, moves and removes files only in a folder of its own under Program Files** (`folder.rs#under`, asked by each
   such action itself), and one line in HKLM. It reads one file elsewhere, the shell's `runs-previous` in `%ProgramData%`, and follows no link there
-  (`in_use.rs#read`). A new action that touches a file asks `ours()` first; one that needs another folder is a design question, not a line.
+  (`in_use.rs#read`), nor waits for a program that holds that file: `CreateFile` would, without an end. A new action that touches a file asks `ours()` first; one that needs another folder is a design question, not a line.
 - ⚠ **The actions are an install's and an uninstall's, never a repair's**: every condition ends in `NOT Installed`, and `check-msi.ps1` reads each.
+  ⚠ A test of a repair is `msiexec /i … REINSTALL=ALL`: `/f` hands no property over, so it is green whatever the conditions say.
 - ⚠ **INSTALLDIR comes from the registry of the ACCOUNT that installs** (Tauri's template), so `SameFolder` sets it to where X is, before the folders
   are settled. An X outside Program Files, or a first install there, is refused in words with nothing changed.
+  ⚠ The per-user build's uninstaller leaves its folder in that registry, and it beats an `INSTALLDIR=` on the command line. So that folder counts
+  only while a program is in it (`folder.rs#choose`): then the words say to uninstall that build first, and after that Y goes to Program Files.
 - ⚠ **An immediate action has the rights of whoever started the installer**, and Windows asks for more only later. So a double click cannot ask a shell,
   an administrator's neither, and is refused with the way to do it (`ask.rs#could_not_ask`; read, not seen: a runner has no double click). A first install asks nobody and takes a double click.
-- ⚠ **What a cut of the power needs is flushed before X is removed** (`keep.rs#on_disk`, `RegFlushKey`): the runner ends `msiexec`, which loses
+- ⚠ **What a cut of the power needs is flushed before X is removed** (`keep.rs#on_disk`, `RegFlushKey`), and Y's file right after it is there
+  (`KeepWhole`). A file may still have its name and hold zeros: what counts as a program is asked of `keep.rs#is_program`, and in the line for
+  the next sign-in of `findstr`, never of the name alone. The runner ends `msiexec`, which loses
   nothing that was written, so no test there goes red without it. The unit tests see the calls.
 - ⚠ **Every MSI build needs the DLL first** (`cargo build --release` in `packages/desktop/installer`, static CRT), and the release signs it BEFORE the
   bundler takes it in. `desktop-msi.yml` builds that MSI unsigned around the real shell: read it after a change of the shell's end.
@@ -49,7 +54,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   changes with 40 MB under four times the work the runner has cores for; 1 s and up to 9 s when idle, 8 of them the registry's flush).
   The first may be too short, never too long; after the second a person is only told, and the till stays shut.
 - ⚠ **Windows goes on with an install that was cut off, with the properties it had**: `WIX_UPGRADE_DETECTED` stands again, so the shell is asked again.
-  Y's own file may be there by then: with a kept program beside an `.old` or a `.first`, X is kept already and nothing is copied.
+  Y's own file may be there by then: with a kept program beside an `.old` or a `.first`, X is kept already and nothing is copied. ⚠ Only when
+  `.by` holds this installer's own ProductCode: a cut before the commit leaves those files for the next version's installer to find.
 - ⚠ **`undo` changes nothing while no program is installed**: the kept one is all that till has, and its line for the next sign-in stays too.
 - ⚠ **Never start `previous\` from a shell that runs**: an X from before B59 waits for nobody, hands over to that shell and ends. The shell starts
   itself again, and its start guard does it (`beside.rs`).

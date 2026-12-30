@@ -1,9 +1,9 @@
 //! What starts a till after an install that was cut off (FR-20 B59, #1290).
 //!
 //! From the moment Y's installer removes X until Y's file is there, the disk holds no program, and the login item and the
-//! shortcut name a file that is gone. An installer that is ended there, or the PC's power, leaves a till that nothing
+//! shortcut name a file that is gone, or after a cut of the power one that holds zeros. An installer that is ended there, or the PC's power, leaves a till that nothing
 //! starts. X is whole in `previous\` by then. So the installer writes one line before its first change: at a sign-in,
-//! start that one if no program is installed. It goes with the install's end, good or bad, and with an uninstall.
+//! start that one if no program is installed, which is a file that begins as one. It goes with the install's end, good or bad, and with an uninstall.
 //!
 //! ⚠ In `cmd`, not in the shell: the X of the first update knows nothing of this block.
 //! ⚠ It asks nobody for rights: whoever signs in starts it as themselves.
@@ -15,6 +15,10 @@ use std::path::Path;
 pub const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 pub const NAME: &str = "LGR Desktop after an install that was cut off";
 
+fn written(installed: &str, kept: &str) -> String {
+    format!(r#"cmd.exe /d /c findstr /bm MZ "{installed}">nul 2>&1||if exist "{kept}" start "" "{kept}""#)
+}
+
 /// ⚠ An error for a folder that `cmd` would read otherwise, or that is longer than Windows takes for such a line.
 pub fn line(install_dir: &Path) -> Result<String, String> {
     let installed = install_dir.join(PROGRAM).display().to_string();
@@ -22,7 +26,7 @@ pub fn line(install_dir: &Path) -> Result<String, String> {
     if installed.contains(['%', '"', '^']) {
         return Err(format!("{installed} cannot be written down"));
     }
-    let line = format!(r#"cmd.exe /d /c if not exist "{installed}" if exist "{kept}" start "" "{kept}""#);
+    let line = written(&installed, &kept);
     // Windows' own limit for a line of this key.
     if line.chars().count() > 260 {
         return Err(format!("{installed} is too long"));
@@ -85,10 +89,38 @@ mod tests {
         let (installed, kept) = (folder.join(PROGRAM), folder.join(FOLDER).join(PROGRAM));
         assert_eq!(
             line(folder).unwrap(),
-            format!(r#"cmd.exe /d /c if not exist "{}" if exist "{}" start "" "{}""#, installed.display(), kept.display(), kept.display())
+            format!(r#"cmd.exe /d /c findstr /bm MZ "{}">nul 2>&1||if exist "{}" start "" "{}""#, installed.display(), kept.display(), kept.display())
         );
         assert!(line(Path::new(r"C:\100% till")).is_err());
         assert!(line(Path::new(&format!(r"C:\{}", "a".repeat(120)))).is_err());
+    }
+
+    /// What `cmd` makes of that very line, with the start said instead of done.
+    #[cfg(windows)]
+    #[test]
+    fn the_line_as_cmd_reads_it() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("lgr net & {}", std::process::id()));
+        let (installed, kept) = (dir.join(PROGRAM), dir.join(FOLDER).join(PROGRAM));
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let starts = || {
+            let line = written(&installed.display().to_string(), &kept.display().to_string()).replace("start \"\"", "echo starts");
+            let done = std::process::Command::new("cmd.exe").raw_arg(line.strip_prefix("cmd.exe ").unwrap()).output().unwrap();
+            assert!(done.stderr.is_empty(), "{done:?}");
+            String::from_utf8(done.stdout).unwrap().starts_with("starts")
+        };
+        let program = std::env::current_exe().unwrap();
+        let mut seen = vec![starts()];
+        std::fs::write(&kept, "MZ").unwrap();
+        seen.push(starts());
+        for zeros in [0, 1, 5_000_000] {
+            std::fs::write(&installed, vec![0; zeros]).unwrap();
+            seen.push(starts());
+        }
+        std::fs::copy(program, &installed).unwrap();
+        seen.push(starts());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(seen, [false, true, true, true, true, false], "none at all, none installed, three of zeros, a program");
     }
 
     /// In a key of this test's own, never in the machine's.

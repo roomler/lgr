@@ -237,6 +237,18 @@ said nothing for 15 minutes, as silent, and an administrator releases its device
 moved onto it, and a late copy of an earlier question ends nothing (the shell's own numbers, 15 minutes past `installing`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
+## The per-machine installer after its last review (2026-12-30, FR-20.142, FR-20.144, B59, #1290)
+
+- **What an install left behind is that install's alone** (`keep.rs`): the marks in `previous\` carry the ProductCode of whoever made them (`.by`). A
+  cut of the power between Y's registration and its commit left them for Z's installer, which then took X for "kept already": Z had no way back.
+- **A file of zeros is no program** (`keep.rs#is_program`): it is never kept in X's place, an undo does not take it for the installed one, and at the
+  next sign-in the kept version starts although such a file is there (`net.rs`). Y's own file is flushed right after it is written (`KeepWhole`).
+- **From today's per-user build to the per-machine one:** the refusal said "uninstall that one first", and after that it refused again, as that
+  uninstaller leaves its folder in the registry. The folder counts only while a program is in it now, and the words say what to press.
+- The installer does not wait for a program that holds the shell's word in `%ProgramData%` (`in_use.rs#open`): that word is then read as none.
+- The runner's test of a repair handed its property to nobody (`msiexec /f` takes none). It is an `/i … REINSTALL=ALL` now, by SYSTEM and by the
+  till's user, and a package with other conditions shows that the test can be red.
+
 ## A per-machine till goes back by itself, and an installer that stands still shuts none for good (2026-12-30, FR-20.144, FR-20.145, B59, #1290)
 
 **The requirement (FR-20.144):** an installer that was let on and changes nothing in 2 minutes loses its word, and the till sells; no till sells

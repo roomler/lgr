@@ -39,6 +39,13 @@ new endpoints either.
 blocked, so the **per-user installer is refused by policy** on those machines. That is expected —
 IT deploys the MSI instead.
 
+**From the per-user build to the MSI**, on a PC whose account has the per-user build:
+1. Uninstall it as the person who uses it (Windows' Settings, Apps, LGR Desktop) and leave "Delete the application data" unticked: ticked, it
+   deletes this desktop's registration too.
+2. Install the MSI with your management tool, or from a command prompt opened with "Run as administrator".
+
+Started by the account that still has the per-user build, the MSI refuses with these words and changes nothing.
+
 Every artifact is signed, and each release explains how to verify it yourself. On Windows,
 SmartScreen shows the publisher **G ROX LTD**. How the signing works, and how to rotate it, is in
 [desktop-signing.md](desktop-signing.md).
