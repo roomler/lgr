@@ -9,7 +9,7 @@
       <template v-else-if="says.can">
         <p class="text-body-2 mb-1" data-test="way-back-intro">{{ says.intro }}</p>
         <p v-if="says.confirmed" class="text-caption text-medium-emphasis mb-2">{{ says.confirmed }}</p>
-        <v-btn v-cap="'servers.manage'" size="small" color="warning" variant="tonal" prepend-icon="mdi-backup-restore" data-test="way-back-ask" @click="open">{{ $t('serverStatus.wayBack.action', { to: wayBack.to }) }}</v-btn>
+        <v-btn v-cap="'servers.manage'" size="small" color="warning" variant="tonal" prepend-icon="mdi-undo" data-test="way-back-ask" @click="open">{{ $t('serverStatus.wayBack.action', { to: wayBack.to }) }}</v-btn>
       </template>
       <p v-else class="text-body-2 mb-1" data-test="way-back-why">{{ says.why }}</p>
       <v-alert v-if="says.came" :type="says.cameBad ? 'warning' : 'info'" variant="tonal" density="compact" class="mt-3" data-test="way-back-last">
