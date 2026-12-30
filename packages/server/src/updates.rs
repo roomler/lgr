@@ -2629,7 +2629,7 @@ mod tests {
         let root = Root(dir.path().to_path_buf());
         let preparing = |p: install::Preparing| UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), preparing: Some(p), ..Default::default() }.save(&root).unwrap();
         let chosen = |handover| install::Preparing { version: "2.0.0".into(), handover, ..Default::default() };
-        let held = |name: &str| install::Preparing { held: vec![install::Held { what: "run".into(), name: name.into(), since: None }], held_at: Some(install::now_secs()), why: "x".into(), ..chosen(true) };
+        let held = |name: &str| install::Preparing { held: vec![install::Held { what: "run".into(), name: name.into(), since: None }], held_at: Some(install::now_secs()), held_in: "2026-12-06".into(), why: "x".into(), ..chosen(true) };
         let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::through("127.0.0.1", 9, None))).unwrap();
         let registrar = Arc::new(Registrar { data: dir.path().join("data"), client, wake: tokio::sync::Notify::new() });
         let wake = |_: &std::path::Path| {
@@ -2637,6 +2637,8 @@ mod tests {
             Ok(())
         };
         let u = Updates { wake, ..Updates::new(registrar, Settings::default(), (0, String::new()), Supervisor::new(Default::default()).serving(), Some(root.clone())) };
+        let backups = |api: serde_json::Value| u.facts(&api, None, None).backups;
+        assert_eq!((backups(serde_json::json!({ "backupsInWork": 2 })), backups(serde_json::json!({}))), (2, 0), "by the API's status; an older API says none");
         let c = candidate("2.0.0");
         let (mut deferrals, mut last) = (Deferrals::default(), None::<(String, Instant, i64)>);
         // `ago`: how much longer ago, by the wall clock, the last wake is.
@@ -2655,11 +2657,11 @@ mod tests {
         assert_eq!([look(0, 0), look(0, 0)], [(1, 1), (0, 1)], "it ended: woken at once, and then no sooner than in an hour");
         assert_eq!([look(1, 0), look(0, 0), look(0, 0)], [(0, 1), (1, 1), (0, 1)], "another one was met since: once more");
         preparing(held("backup"));
-        assert_eq!([look(0, 60), look(0, 0)], [(1, 1), (0, 1)], "one that began in the drain held the try");
+        assert_eq!([look(0, 60), look(0, 0)], [(1, 2), (0, 2)], "one that began in the drain held the try, whose window counts");
         preparing(held("outbox"));
-        assert_eq!(look(0, 60), (0, 1), "something else held it: in an hour");
+        assert_eq!(look(0, 60), (0, 2), "something else held it: in an hour");
         preparing(chosen(false));
-        assert_eq!([look(1, 60), look(0, 60)], [(0, 1), (0, 1)], "by a restart: its hour, whatever the backup does");
+        assert_eq!([look(1, 60), look(0, 60)], [(0, 2), (0, 2)], "by a restart: its hour, whatever the backup does");
     }
 
     /// B52: each look goes by the version whose API serves at that look, and an offer read before a handover to that very
