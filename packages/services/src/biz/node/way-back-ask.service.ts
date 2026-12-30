@@ -11,17 +11,18 @@
  *  - by itself, 60 minutes after it was asked ([`endOf`]).
  * The helper asks for it by its name right before it marks it ([`takeUpWayBack`]): what it read a minute before may have ended.
  *
- * ⚠ One server may hold several organizations, and goes back for all of them: whoever asked, and why, is shown to that
- * person's organization alone.
+ * ⚠ One server may hold several organizations, and goes back for all of them: the page shows whoever asked, and why, to that
+ * person's organization alone. Once the server went back, the audit log of each of them says it ([`keepWhatCame`]).
  */
 import { randomUUID } from 'node:crypto'
 import { uptime } from 'node:os'
 import { nodeRole } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, OrgHome } from 'db/models'
-import { thisNode } from 'db/home/home'
-import { insertAuditEntries } from '../audit-log.service.js'
+import { NodeState, Org, OrgHome } from 'db/models'
+import { homeScope, thisNode } from 'db/home/home'
+import { insertAuditEntries, systemActor } from '../audit-log.service.js'
 import { tillTurnForGate } from '../desktop/till-turn-gate.service.js'
+import { logger } from '../../logger/logger.js'
 import { readSupervisor, supervisorFresh } from './supervisor-status.js'
 
 export const WAY_BACK_KEY = 'wayBackAsk'
@@ -43,7 +44,12 @@ export interface WayBackAsk {
   takenUpAt?: Date
   /** It ended with nothing made of it. */
   ended?: { why: 'expired' | 'clock_changed' | 'taken_back'; at: Date; name?: string }
+  /** What the helper made of it, kept once it is over ([`keepWhatCame`]). */
+  came?: Came
 }
+
+/** What came of an ask, by its code. */
+interface Came { at: Date | string | null; code: string }
 
 /** How long an ask stands. */
 export const WAY_BACK_STANDS_MS = 60 * 60_000
@@ -86,6 +92,55 @@ async function standing(sup: any): Promise<{ open: WayBackAsk | null; last: WayB
 }
 
 /**
+ * What the supervisor's status says the helper made of an ask, or null. ⚠ One that was taken up, whose name is kept while no
+ * ask has a word any more, was made: the helper writes both at once, and only a version from before that word writes the
+ * record without it. So the version gone back to ran.
+ */
+function heard(ask: WayBackAsk, sup: any): Came | null {
+  const g = sup?.goBack
+  if (g?.last?.ask === ask.ask) return { at: g.last.at ?? null, code: String(g.last.code ?? '') }
+  return ask.takenUpAt && !g?.last && Array.isArray(g?.asksTaken) && g.asksTaken.includes(ask.ask) ? { at: ask.takenUpAt, code: 'marked' } : null
+}
+
+/**
+ * What came of the last ask, kept with it once it is over: the record of the updates may lose it later. When the server went
+ * back, each organization homed here gets an entry in its audit log in the same transaction: who asked, from which organization
+ * and why, since the server went back for all of them. ⚠ The system's entry: the person is another organization's.
+ */
+async function keepWhatCame(last: WayBackAsk | null, sup: any): Promise<void> {
+  // Marked, it is not made until its watch has ended.
+  if (!last || last.came || sup?.goBack?.goingBack) return
+  const came = heard(last, sup)
+  if (!came) return
+  const went = came.code === 'marked' || came.code === 'returned'
+  const orgs = went ? await OrgHome.find(await homeScope(), { orgId: 1 }).lean() : []
+  const from = went ? await Org.findOne({ _id: last.orgId }, { name: 1 }).lean() : null
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      const { modifiedCount } = await NodeState.updateOne(
+        { '_id': WAY_BACK_KEY, 'value.last.ask': last.ask, 'value.last.came': { $exists: false } },
+        { $set: { 'value.last.came': came } },
+        { session },
+      )
+      if (!modifiedCount) return
+      await insertAuditEntries(orgs.map(o => ({
+        orgId: String(o.orgId), actor: systemActor('way-back'), action: 'update', module: 'admin', entityType: 'server', entityId: thisNode(),
+        entityName: `the server went back to the version before${came.code === 'returned' ? ', and returned by itself' : ''}`,
+        changes: [
+          { field: 'version', oldValue: last.from, newValue: last.to },
+          { field: 'askedBy', oldValue: null, newValue: last.name },
+          { field: 'askedFromOrg', oldValue: null, newValue: from?.name ?? last.orgId },
+          { field: 'reason', oldValue: null, newValue: last.reason },
+        ],
+      })), session)
+    })
+  } finally {
+    await session.endSession()
+  }
+}
+
+/**
  * The helper takes the ask up, right before it marks it: false when it does not stand any more. From here on no person takes it
  * back. Asked again, its answer lost on the way, it is the same answer while the ask stands.
  */
@@ -99,7 +154,10 @@ export async function takeUpWayBack(ask: string): Promise<boolean> {
 /** What the API's status says of it, to the supervisor. */
 export async function wayBackWord(): Promise<{ ask: string; from: string; by: string; reason: string } | null> {
   if (nodeRole() !== 'master') return null
-  const { open } = await standing(await readSupervisor())
+  const sup = await readSupervisor()
+  const { open, last } = await standing(sup)
+  // The supervisor asks every few seconds: what could not be written now is written then.
+  await keepWhatCame(last, sup).catch((e: unknown) => logger.error({ err: e instanceof Error ? e.message : String(e) }, 'What came of the way back asked on the page could not be written: it is tried again'))
   return open && { ask: open.ask, from: open.from, by: open.name, reason: open.reason }
 }
 
@@ -122,8 +180,10 @@ async function whyNot(sup: any, now: number): Promise<string | null> {
 export async function wayBackView(orgId: string, sup: any, now = Date.now()) {
   const { open, last } = await standing(sup)
   const g = sup?.goBack ?? {}
-  // What came of the last one: by the helper's word on that very ask, or by its end with nothing made of it.
-  const came = last && g.last?.ask === last.ask ? { at: g.last.at ?? null, code: String(g.last.code ?? '') } : last?.ended ? { at: last.ended.at, code: last.ended.why } : null
+  // What came of the last one: by the helper's word on that very ask, or by its end. ⚠ One that was taken up may have been made,
+  // so its end alone never says that nothing changed.
+  const ended = last?.ended && { at: last.ended.at, code: last.takenUpAt ? 'outcome_unknown' : last.ended.why }
+  const came: Came | null = last && (last.came ?? heard(last, sup) ?? ended ?? null)
   const said = (a: WayBackAsk | null) => a && { from: a.from, to: a.to, askedAt: a.askedAt, ...(a.orgId === orgId ? { by: a.name, reason: a.reason } : {}) }
   return {
     from: g.from ?? null,

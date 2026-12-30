@@ -29,6 +29,12 @@ and after it ended. An ask that ended or was taken back is never acted on, whene
 - What came of the last ask stays on the page: made, not made and why, or made and returned from by itself.
 - Inside the watch of a handover it is the handover in reverse. One that is not made is said; a restart instead is offered at the command alone.
 - A server whose supervisor is from before this names the command in the button's place.
+- **After its review** (2026-12-30): once the server went back, the audit log of every organization on it says who asked, from which organization
+  and why; taking the ask back stays with the organization that asked. Before the yes the page says so, and that a restart may cut a backup, of which the
+  night's is made again by itself. One that was begun and not heard of again is said to be that: the page had said "nothing was changed" of a way back
+  that was made. What came of it is kept with the ask, so a clock set back does not turn a return into "went back". A till that takes its turn while
+  the helper waits for a receipt holds the ask. A standby's status writes nothing. That an ask that ended is told as ended is held by a test at
+  each link: the helper's pipe, and the real API's control socket.
 
 ## An update waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
 

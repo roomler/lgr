@@ -50,7 +50,9 @@ export function wayBackSays(w: WayBack, t: Translate) {
       ? t('serverStatus.wayBack.lastMade', versions(last))
       : last.code === 'returned'
         ? t('serverStatus.wayBack.lastReturned', versions(last))
-        : t('serverStatus.wayBack.lastNot', { when: formatDateTime(last.askedAt), why: wayBackWhy(last.code, t) })
+        : last.code === 'outcome_unknown'
+          ? t('serverStatus.wayBack.lastUnknown', versions(last))
+          : t('serverStatus.wayBack.lastNot', { when: formatDateTime(last.askedAt), why: wayBackWhy(last.code, t) })
   }
   return {
     can,
@@ -75,6 +77,8 @@ export function wayBackBefore(w: WayBack, t: Translate): string[] {
   return [
     t('serverStatus.wayBack.nothingLost'),
     t(w.by === 'handover' ? 'serverStatus.wayBack.gapHandover' : 'serverStatus.wayBack.gapRestart'),
+    // A handover waits for a backup, or is called off by it; a restart cuts it.
+    ...(w.by === 'handover' ? [] : [t('serverStatus.wayBack.backup')]),
     t('serverStatus.wayBack.tills', v),
     t('serverStatus.wayBack.after', v),
     t('serverStatus.wayBack.whole'),

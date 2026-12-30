@@ -47,7 +47,6 @@ pub fn said(root: &Root, running: &str, home: &str) -> serde_json::Value {
     let handed = state.watched_after_a_handover().filter(|a| home == a.from && running == a.version).map(|a| a.from.clone());
     let by = if handed.is_some() { "handover" } else { "restart" };
     let to = handed.map_or_else(|| state.back_to(), Ok).and_then(|to| readable(root, running, &to).map(|()| to));
-    let last = state.last_ask.as_ref();
     serde_json::json!({
         "from": running,
         "to": to.as_ref().ok(),
@@ -55,13 +54,8 @@ pub fn said(root: &Root, running: &str, home: &str) -> serde_json::Value {
         "confirmedAt": state.confirmation.as_ref().filter(|c| c.version == running).and_then(|c| rfc3339(c.at)),
         "refused": to.as_ref().err().map(|why| why.code),
         "goingBack": state.going_back.as_ref().map(|m| serde_json::json!({ "left": m.left, "to": m.to, "at": rfc3339(m.at), "ask": m.ask })),
-        // What came of the last ask that was taken: marked, and then perhaps not made by its handover, or why nothing was marked.
-        "last": last.map(|l| {
-            let not = state.back_not_made.as_ref().filter(|n| l.code == install::ASK_MARKED && n.asked_at == l.at);
-            let returned = state.returned.as_ref().filter(|r| r.at >= l.at && l.code == install::ASK_MARKED);
-            let code = if not.is_some() { "not_made" } else if returned.is_some() { "returned" } else { l.code.as_str() };
-            serde_json::json!({ "ask": l.ask, "at": rfc3339(l.at), "code": code })
-        }),
+        // What came of the last ask that was taken, as the state keeps it with the ask.
+        "last": state.last_ask.as_ref().map(|l| serde_json::json!({ "ask": l.ask, "at": rfc3339(l.at), "code": l.code })),
         // Every name the state keeps: by them the API ends an ask it still says.
         "asksTaken": state.asks_taken,
     })
@@ -144,6 +138,31 @@ mod tests {
         assert_eq!(said(&root, "1.1.0", "1.1.0")["refused"], "not_whole");
         std::fs::remove_file(root.state_file()).unwrap();
         assert_eq!(said(&root, "1.1.0", "1.1.0")["refused"], "state_missing");
+    }
+
+    /// By its name, and for good: not by the time of a return, which a clock set back puts before the ask, nor by what stands in
+    /// the state of a way back that came later.
+    #[test]
+    fn what_came_of_an_ask_is_its_own_whatever_the_clock_says_and_whatever_comes_later() {
+        let (_dir, root) = on_disk(&open());
+        let code = |s: &UpdateState| {
+            s.save(&root).unwrap();
+            said(&root, "1.1.0", "1.1.0")["last"]["code"].as_str().unwrap().to_string()
+        };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 6000, ask: Some("ask-one-1".into()), ..Default::default() };
+        let marked = open().going_back_marked(mark.clone());
+        let at_the_command = |s: &UpdateState| {
+            let later = GoingBack { ask: None, at: 7000, ..mark.clone() };
+            s.going_back_marked(later.clone()).returned_to_left(&later, "it does not run", 7100)
+        };
+        // The clock was set back an hour between the mark and the return.
+        let returned = marked.returned_to_left(&mark, "it does not run", 2500);
+        assert_eq!(code(&returned), "returned");
+        assert_eq!(code(&at_the_command(&marked.back_made(&mark, 6700))), "marked", "it was made, and the return is another's");
+        // Not made, and what the state keeps of that goes with the next version that is confirmed.
+        let not = marked.back_by_handover_not_made(&mark, Default::default(), false);
+        assert_eq!(code(&not), "not_made");
+        assert_eq!(code(&UpdateState { back_not_made: None, ..not }), "not_made");
     }
 
     #[tokio::test]

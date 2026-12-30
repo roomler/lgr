@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
 import { startNode, type Node } from '../two-node/harness'
 
@@ -267,6 +267,31 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
       }
     } finally {
       writeFileSync(clockFile, '0')
+    }
+  })
+
+  test('the way back asked on its page: its status says the ask, and it answers whether one stands as the record has it (FR-20.152)', async () => {
+    const { MongoClient } = (await import('db/connection')).mongoose.mongo
+    const c = await MongoClient.connect(node.mongoUri)
+    try {
+      const records = c.db().collection<{ _id: string; value: any }>('node_state')
+      const takeUp = async (ask: string) => {
+        const r = await control(`/way-back/take-up?ask=${ask}`, { method: 'POST' })
+        return [r.status, await r.json()]
+      }
+      expect(await takeUp('an-ask-1')).toEqual([200, { stands: false }])
+      const open = { ask: 'an-ask-1', orgId: '000000000000000000000001', from: '0.1.20', to: '0.1.19', userId: '000000000000000000000002', name: 'Ivan', reason: 'A wrong total', askedAt: new Date(), up: uptime() * 1000 }
+      await records.insertOne({ _id: 'wayBackAsk', value: { open, last: null } })
+      expect((await (await control('/status')).json()).wayBackAsk).toEqual({ ask: 'an-ask-1', from: '0.1.20', by: 'Ivan', reason: 'A wrong total' })
+      expect(await takeUp('another-ask')).toEqual([200, { stands: false }])
+      expect(await takeUp('an-ask-1')).toEqual([200, { stands: true }])
+      expect((await records.findOne({ _id: 'wayBackAsk' }))!.value.open.takenUpAt).toBeInstanceOf(Date)
+      // Taken back by a person since the helper read it.
+      await records.updateOne({ _id: 'wayBackAsk' }, { $set: { value: { open: null, last: { ...open, ended: { why: 'taken_back', at: new Date() } } } } })
+      expect(await takeUp('an-ask-1')).toEqual([200, { stands: false }])
+      await records.deleteOne({ _id: 'wayBackAsk' })
+    } finally {
+      await c.close()
     }
   })
 

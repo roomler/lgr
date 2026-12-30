@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { formatDateTime } from 'ui-shared/format'
 import { wayBackBefore, wayBackSays, wayBackWhy, type WayBack } from '../../../web/src/modules/portal/views/settings/way-back-card'
 
 const REPO = join(import.meta.dir, '../../../..')
@@ -84,9 +85,19 @@ describe('the way back on the server\'s status page (FR-20.152)', () => {
     }
   })
 
-  it('says how the shop stands still by the way it is made', () => {
+  it('says of one that was begun and not heard of again that what came of it is not known', () => {
     for (const locale of LANGUAGES) {
       const t = wordsOf(locale)
+      const last = { ...ASKED, at: '2026-12-30T11:00:00Z', code: 'outcome_unknown' }
+      expect(wayBackSays({ ...OPEN, last }, t)).toMatchObject({ can: true, cameBad: true, came: t('serverStatus.wayBack.lastUnknown', { from: '0.1.20', to: '0.1.19', when: formatDateTime(ASKED.askedAt) }) })
+    }
+  })
+
+  it('says how the shop stands still by the way it is made, and what a restart does to a backup', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      // A handover is called off by a backup at work, and cuts none.
+      expect([wayBackBefore(OPEN, t).includes(t('serverStatus.wayBack.backup')), wayBackBefore({ ...OPEN, by: 'handover' }, t).includes(t('serverStatus.wayBack.backup'))]).toEqual([true, false])
       expect(wayBackBefore(OPEN, t)).toContain(t('serverStatus.wayBack.gapRestart'))
       const handover = wayBackBefore({ ...OPEN, by: 'handover' }, t)
       expect([handover.includes(t('serverStatus.wayBack.gapHandover')), handover.includes(t('serverStatus.wayBack.gapRestart'))]).toEqual([true, false])

@@ -1956,6 +1956,8 @@
         "journal_entry_other": "Other journal entry"
       },
       "field": {
+        "askedBy": "Asked by",
+        "askedFromOrg": "Asked from organization",
         "accountId": "Account",
         "accountNumber": "Account number",
         "accountPayableId": "Payables account",
@@ -7302,9 +7304,10 @@
       "nothingLost": "Nothing is restored and nothing is lost: every sale, receipt and document stays as it is, those entered since the update too.",
       "gapRestart": "The server restarts. LGR does not answer for about ten seconds, up to a minute on a slow computer, and no till can sell meanwhile. The restart comes within two minutes of your yes, after a receipt that is printing.",
       "gapHandover": "Nothing stops: the version before takes over, and a till may wait a few seconds.",
+      "backup": "If a backup is running, the restart may cut it off. The nightly backup is then made again by itself; start one that a person began again.",
       "tills": "Finish or empty the open carts first: a till's page that is open now is of version {from} until it is loaded again.",
       "after": "Version {from} is not installed again by itself. The next newer version is installed as usual. If version {to} does not run, the server returns to {from} by itself.",
-      "whole": "The server goes back for every organization on it.",
+      "whole": "The server goes back for every organization on it, and the audit log of each will say who asked, from which organization and why.",
       "standsFor": "The ask stands for 60 minutes. You can take it back here until the server has begun. If the server has not begun by then, the ask ends and nothing changes. It also ends when the server's computer is restarted or its clock is set.",
       "reason": "Why (kept in the audit log)",
       "confirm": "Go back",
@@ -7318,6 +7321,7 @@
       "going": "The server is going back from {from} to {to}. It watches version {to} for at least ten minutes, and returns by itself if that version does not run.",
       "lastMade": "The server went back from {from} to {to}, asked on {when}.",
       "lastReturned": "The way back from {from} to {to}, asked on {when}, failed: version {to} did not run, and the server returned to {from} by itself.",
+      "lastUnknown": "The server began the way back from {from} to {to}, asked on {when}, but what came of it was not recorded. This page says which version runs now.",
       "lastNot": "The way back asked on {when} was not made. {why}",
       "why": {
         "supervisor_silent": "LGR Server is not reporting, so the way back cannot be asked here. Ask an administrator of the computer to run “lgr-server update back” on it.",

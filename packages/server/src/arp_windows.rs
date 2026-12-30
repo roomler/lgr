@@ -1407,7 +1407,9 @@ mod tests {
         }));
         let next = || said.recv_timeout(Duration::from_secs(10)).expect("the status is said");
         word.send(()).unwrap();
-        assert_eq!(next()["on"], true, "a look that answers");
+        // This look and the word to it are held to the same 300 ms as the one that hangs: on a loaded machine it may be said overdue first.
+        let answered = (0..2).map(|_| next()).find(|said| said["on"] == true);
+        assert!(answered.is_some(), "a look that answers");
         let overdue = next();
         assert_eq!((&overdue["on"], &overdue["by"]), (&false.into(), &"windows".into()), "{overdue}");
         assert_eq!(overdue["notUsed"], "192.0.2.10", "what the look before it read of the address");

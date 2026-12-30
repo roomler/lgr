@@ -138,6 +138,22 @@ async fn two_processes_an_update_and_its_way_back_over_the_pipe_stop_nothing() {
     s.shop.sup.shutdown().await;
 }
 
+/// FR-20.152: the API's word on the ask that is about to be marked, as the helper has it over the pipe and the control socket: one
+/// that was taken back or has ended is told as that, and what the API cannot read, or an API that is away, is no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_the_apis_word_on_an_ask_comes_whole_to_the_helper() {
+    let s = served().await;
+    let words = || async {
+        let at = s.at.clone();
+        s.helper(move |_, _| ["ask-stands-1", "ask-ended-1", "no name"].map(|ask| page_ask::take_up_at(&at, ask))).await.0
+    };
+    assert_eq!(words().await, [None, None, None], "it cannot read them");
+    s.tells(BEFORE, serde_json::json!({ "standing": ["ask-stands-1"] }));
+    assert_eq!(words().await, [Some(true), Some(false), None]);
+    s.shop.sup.shutdown().await;
+    assert_eq!(words().await, [None, None, None], "no API");
+}
+
 /// Row 11: the new API exits again and again, so at the way back it runs, or waits for its next start, or answers nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_processes_an_api_that_exits_again_and_again_is_handed_back_from() {
