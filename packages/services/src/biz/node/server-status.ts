@@ -43,6 +43,17 @@ function statusFile(): string | null {
   return token ? join(dirname(token), 'status.json') : null
 }
 
+/** #1850: why a socket's last try failed, where the page has words for it (`egress.rs#ProxyRefused`). */
+const PROXY_CAUSES = ['proxy_login', 'proxy_login_network', 'proxy_refused']
+
+/**
+ * The proxy that refuses this server, by either socket's last try. ⚠ Only a cause the page knows: the error itself names
+ * the proxy's address, and stays in `lgr-server status` and the log.
+ */
+function proxyCauseOf(sup: any): string | null {
+  return [sup?.uplink?.interactive?.cause, sup?.uplink?.bulk?.cause].find(c => PROXY_CAUSES.includes(c)) ?? null
+}
+
 /** host:port of the database, as the API reaches it: what Прил. 32 calls the DB address. */
 function databaseAddress(): string | null {
   try {
@@ -199,6 +210,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
             interactive: sup.uplink?.interactive?.state ?? null,
             bulk: sup.uplink?.bulk?.state ?? null,
             pacing: sup.uplink?.bulk?.pacing ?? null,
+            proxyCause: proxyCauseOf(sup),
           },
           update,
           addressCheck,

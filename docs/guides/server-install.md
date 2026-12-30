@@ -500,7 +500,8 @@ A new server has to be set up once, on the server itself. As an administrator (r
     lgr-server setup-token
 
 and open the link it prints in a browser on that machine. It works only there (`127.0.0.1`), and
-only until setup is complete. The page asks, in order:
+only until setup is complete. If this network reaches the internet through a proxy that asks for a login, set it first: see
+[Behind a company's proxy](#behind-a-companys-proxy). The page asks, in order:
 
 1. **How the server links to lgrai.app.** Air-gapped (never connects), or registered at Control or
    Full with a code an admin of the organization mints on lgrai.app's Servers page. At Control no
@@ -685,6 +686,10 @@ always wins, and setup never edits this file. Set something here only to change 
 | `LAN_PORT` | The LAN ingress's port, 4443 by default. |
 | `LGR_LAN_NAMES` | Names the server answers to on the LAN besides the machine's own and `<machine>.local`, comma-separated. A request for any other name is refused; an IP address always works. |
 | `SETUP_PORT` | The setup console's port on loopback, 4480 by default. |
+| `EGRESS_PROXY` | The company's proxy, as `host:port`: every call of the server to the internet goes through it. See [Behind a company's proxy](#behind-a-companys-proxy). |
+| `EGRESS_PROXY_AUTH` | The proxy's login, `user:password`. |
+| `EGRESS_PAC` | Windows: the `http://` or `https://` address of the company's PAC file ("setup script"). |
+| `EGRESS_BYPASS` | Hosts that are reached without the proxy, comma-separated: `intranet.corp`, `*.corp.lan`, `10.*`, `<local>` (every name with no dot). |
 | `BACKUP_LOCAL_PATH` | A second disk, a USB drive or a share, for a copy of every night's backup (`<path>/LGR/Backups/<org>/<kind>/`), and of the legal numbering's mark (`<path>/LGR/State/`, see [Restored from a disk image or a snapshot](#restored-from-a-disk-image-or-a-snapshot)). It must be **another disk** than the server's data. A folder on the same disk is refused, because a copy beside the database is no copy, and so is a drive that is not there (unplugged, or a share that is down). Mount the drive where the service can write. |
 | `BACKUP_LOCAL_KEEP` | How many generations the local copy keeps. |
 | `BACKUP_HOUR` | The hour of the nightly backup, 0 to 23, in each organisation's own time zone (default 3). The server backs up every organisation it holds each night, from 0.1.11 (roomler/lgr#581: before it, none was ever due). |
@@ -693,6 +698,61 @@ always wins, and setup never edits this file. Set something here only to change 
 | `UPDATE_WINDOW`, `UPDATE_AUTO` | The nightly update window: see [Versions and updates](#versions-and-updates). |
 | `NIGHT_RESTART` | Linux: `off` stops the server restarting itself at night for a library a security update replaced. See [Security updates](#security-updates-on-ubuntu-and-debian). Windows: `off` leaves Windows' active hours alone. See [A restart of the machine](#a-restart-of-the-machine-windows). |
 | `PDF_CHROME_NO_SANDBOX` | `1` runs the PDF browser without its sandbox, for a machine that refuses it one: an Ubuntu 24.04 without the package's AppArmor profile (see [Ubuntu and Debian](#ubuntu-and-debian)). Set it only where the start check in `logs/lgr-server.log` says the browser does not print for its sandbox. Only `1` turns the sandbox off. **In the container image it is `1` unless set**, and `0` keeps the sandbox where the host grants the container a user namespace (see [PDFs in a container](#pdfs-in-a-container-the-browsers-sandbox)). |
+
+## Behind a company's proxy
+
+The server needs the internet only to reach lgrai.app: the shop sells without it. Where the internet is reached through a
+proxy, the server finds it in this order, and takes the first that is there:
+
+| Where the proxy is named | On | Gets the login |
+|---|---|---|
+| `EGRESS_PROXY` in `config/api.env` | every system | yes |
+| `netsh winhttp set proxy <host:port>` | Windows | yes |
+| `EGRESS_PAC` in `config/api.env` | Windows | yes |
+| WPAD: what the network itself answers | Windows | **never** |
+
+Where none is there, it goes out directly.
+
+On Linux and in a container only `EGRESS_PROXY` counts: `HTTPS_PROXY` of the shell or of the service is not read.
+
+**A proxy that asks for a login.** Set `EGRESS_PROXY_AUTH`, restart the service, then register the server. The setup page
+does not ask for a proxy, so do this first:
+
+```
+EGRESS_PROXY=proxy.corp.lan:3128
+EGRESS_PROXY_AUTH=lgr-server:the password
+```
+
+- `EGRESS_PROXY_AUTH` is enough by itself where one of the other ways names the proxy (not in 0.1.18 or earlier, which used it only
+  with `EGRESS_PROXY`). A proxy that WPAD alone found is given no login, since anybody on the network can answer WPAD: name it in
+  `EGRESS_PROXY`.
+- Use an account made for this server, with a password that does not expire. The server speaks **Basic** only: a proxy that takes only
+  Kerberos or NTLM refuses it (roomler/lgr#1104).
+- The way to the proxy is plain TCP, `https://` before its address changes nothing, and Basic does not hide the password there. What the server
+  says to lgrai.app is encrypted from end to end, unless the proxy inspects TLS (below).
+- Do not write the login into `EGRESS_PROXY` (`user:password@host`): it is not read there.
+
+**The machine's PAC (Windows, not in 0.1.18 or earlier).** The administrators may have set a PAC address for the whole machine: the policy
+"Make proxy settings per-machine (rather than per-user)", and "Use setup script" with it. The server uses it for one thing: to reach
+lgrai.app where it does not get there by the table above.
+
+- Its proxy, which gets the login too, is used once lgrai.app itself has answered through it. A proxy that answers with a page of its own
+  is not used. If that proxy later stops carrying the server, or lgrai.app can be reached without it again, the server goes back.
+- A script that changed counts at the next start of the server. Without a restart, it is read again once the server no longer reaches lgrai.app, at
+  most every five minutes.
+- For every other address the server's calls go to, the script does not count: the server cannot tell there whether a site or a
+  proxy answers. Where the internet is reached only through the script's proxy, name the script in `EGRESS_PAC`, or the proxy in
+  `EGRESS_PROXY`: then every call goes by it.
+- `EGRESS_PAC` is final: what that script says is done, and where it cannot be read the server goes out directly. Windows may go on using a script that changed at the same address for some
+  minutes, also after a restart of the server.
+
+**What the server says.**
+
+| Where | What |
+|---|---|
+| `lgr-server status`, as an administrator | the line of each connection: its proxy, and in brackets who named it (`setting`, `machine`, `setting_pac`, `machine_pac`, `network`); and the error, such as `407 Proxy Authentication Required`, with the setting to change |
+| The server's status page, in the shop's language | that the proxy refuses the server and that the shop goes on, without the error |
+| `logs/lgr-server.log` | both, never the login |
 
 ## Behind a TLS-inspecting proxy
 

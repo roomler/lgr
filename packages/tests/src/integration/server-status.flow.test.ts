@@ -257,6 +257,29 @@ describe('a master\'s status page (P3-8b)', () => {
     }
   }, 60_000)
 
+  it('the proxy that refuses the server is said by its cause, and never by the error (#1850)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const error = 'the proxy 10.1.2.3:3128 refused the tunnel: HTTP/1.1 407 Proxy Authentication Required'
+    const way = { proxy: '10.1.2.3:3128', by: 'machine_pac' }
+    const uplink = async (interactive: object, bulk: object) => {
+      writeStatus(now, licences, { uplink: { interactive, bulk } })
+      const status = await serverStatus(aId, now)
+      expect(JSON.stringify(status)).not.toContain('10.1.2.3')
+      return (status as any).supervisor.uplink
+    }
+    const refused = (cause: unknown) => ({ state: 'backoff', error, cause, way, retryInSecs: 60 })
+    for (const cause of ['proxy_login', 'proxy_login_network', 'proxy_refused']) {
+      expect(await uplink(refused(cause), refused(cause))).toEqual({ interactive: 'backoff', bulk: 'backoff', pacing: null, proxyCause: cause })
+    }
+    // One socket is enough, and it may be the one that tries again just now.
+    expect((await uplink({ state: 'connected', way }, { state: 'connecting', cause: 'proxy_login', way })).proxyCause).toBe('proxy_login')
+    // Connected; a line that is down; a supervisor from before it; a cause this version does not know.
+    for (const said of [{ state: 'connected', way }, refused(null), { state: 'backoff', error }, refused('something_newer'), refused({ $ne: 1 })]) {
+      expect((await uplink(said, said)).proxyCause).toBeNull()
+    }
+  }, 60_000)
+
   it('a version a package installed and the service has not started yet (#1062)', async () => {
     const { aId, licences } = await twoOrgs()
     const now = new Date()

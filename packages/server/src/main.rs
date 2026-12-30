@@ -940,9 +940,11 @@ fn real_main(cli: Cli) -> Result<i32> {
                 if let Some(up) = status["uplink"].as_object() {
                     for (ch, s) in up {
                         println!(
-                            "  uplink {:<12} {}{}{}",
+                            "  uplink {:<12} {}{}{}{}",
                             ch,
                             s["state"].as_str().unwrap_or("?"),
+                            // #1848: the proxy it goes through, and who named it.
+                            s["way"]["proxy"].as_str().map(|p| format!("  through {p} [{}]", s["way"]["by"].as_str().unwrap_or("?"))).unwrap_or_default(),
                             if s["suspended"].as_bool() == Some(true) { "  CLONE ALARM" } else { "" },
                             s["error"].as_str().map(|e| format!("  ({e})")).unwrap_or_default()
                         );

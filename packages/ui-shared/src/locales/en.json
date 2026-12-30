@@ -7122,6 +7122,11 @@
     "sockets": "Connections",
     "socketControl": "Control",
     "socketMirror": "Mirror",
+    "proxyCause": {
+      "proxy_login": "The company's proxy does not let this server through to lgrai.app: it asks for a login. The shop goes on working. An administrator of the server sets the proxy's login, or sets it again if it has changed or expired: EGRESS_PROXY_AUTH in config/api.env, as the installation guide shows.",
+      "proxy_login_network": "The server found a proxy on the network, and that proxy asks for a login. A login is never sent to a proxy that no administrator named. The shop goes on working. An administrator of the server names the proxy and its login: EGRESS_PROXY and EGRESS_PROXY_AUTH in config/api.env, as the installation guide shows.",
+      "proxy_refused": "The company's proxy refuses this server the way to lgrai.app. The shop goes on working. Whoever runs the proxy has to allow lgrai.app for this server."
+    },
     "pacing": "Mirror upload",
     "pacingText": "{rate} KB/s, {delay} ms queueing delay",
     "journal": "Changes recorded",

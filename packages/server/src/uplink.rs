@@ -124,12 +124,27 @@ pub enum Ended {
 /// Per channel: what `lgr-server status` shows.
 pub type Status = Arc<Mutex<serde_json::Value>>;
 
-fn set(status: &Status, ch: &str, value: serde_json::Value) {
+fn set(status: &Status, ch: &str, mut value: serde_json::Value) {
     let mut s = status.lock().unwrap();
     if !s.is_object() {
         *s = serde_json::json!({});
     }
+    // The way out it took last stands through every state of a registered server (`say_way`).
+    if value["state"] != "not_registered" && !s[ch]["way"].is_null() {
+        value["way"] = s[ch]["way"].take();
+    }
     s[ch] = value;
+}
+
+/// #1848: the way the channel goes to global, and who named it, in the status; in the log when it is another one.
+fn say_way(status: &Status, ch: &str, way: Option<&crate::egress::Way>) {
+    let Some(way) = way else { return };
+    let said = serde_json::json!({ "proxy": way.proxy(), "by": way.by.code() });
+    let changed = status.lock().unwrap()[ch]["way"] != said;
+    if changed {
+        tracing::info!(ch, "the uplink goes {}", way.says());
+        patch(status, ch, "way", said);
+    }
 }
 
 pub(crate) fn patch(status: &Status, ch: &str, key: &str, value: serde_json::Value) {
@@ -567,6 +582,7 @@ async fn once(registrar: &Registrar, reg: &register::Registration, ch: &str, boo
     let token = register::fetch_token(&reg.server, &reg.node_id, &key, &registrar.client).await?;
     let (host, port, _) = crate::https::split_url(&reg.server)?;
     let stream = registrar.client.connect(&host, port).await?;
+    say_way(status, ch, registrar.client.last_way(&host).as_ref());
     let authority = if port == 443 { host.clone() } else { format!("{host}:{port}") };
     let url = format!("wss://{authority}/api/node/v1/uplink?ch={ch}");
     let hello = serde_json::json!({
@@ -587,7 +603,16 @@ async fn once(registrar: &Registrar, reg: &register::Registration, ch: &str, boo
         tunnel: wants.tunnel,
         setup_marker: Some(registrar.data.join("state").join("setup-complete")),
     };
-    Ok(session(&url, stream, hello, ch, timing, status, hooks).await)
+    let ended = session(&url, stream, hello, ch, timing, status, hooks).await;
+    if never_welcomed(&ended, status, ch) {
+        registrar.client.heard(&reg.server, false);
+    }
+    Ok(ended)
+}
+
+/// #1848: a proxy may carry requests, and no WebSocket. Once welcomed, the state is "connected" until [`run`] sets the next.
+fn never_welcomed(ended: &Ended, status: &Status, ch: &str) -> bool {
+    matches!(ended, Ended::Closed(_)) && status.lock().unwrap()[ch]["state"] != "connected"
 }
 
 /// A licence from global: verified and kept, and said in the log either way. A bad one changes
@@ -609,6 +634,8 @@ pub async fn run(registrar: Arc<Registrar>, ch: &'static str, boot_nonce: String
     let mut attempt: u32 = 0;
     // The registration a 4403 ended: the uplink waits for a newer one.
     let mut revoked: Option<i64> = None;
+    // #1850: why the last try failed, where the status page has words for it. It stands until a try says otherwise.
+    let mut cause: Option<&'static str> = None;
     loop {
         let Some(reg) = register::current(&registrar.data) else {
             set(&status, ch, serde_json::json!({ "state": "not_registered" }));
@@ -619,7 +646,7 @@ pub async fn run(registrar: Arc<Registrar>, ch: &'static str, boot_nonce: String
             wait(&registrar, timing.idle_check).await;
             continue;
         }
-        set(&status, ch, serde_json::json!({ "state": "connecting", "since": now_iso() }));
+        set(&status, ch, serde_json::json!({ "state": "connecting", "since": now_iso(), "cause": cause }));
         let started = Instant::now();
         match once(&registrar, &reg, ch, &boot_nonce, timing, &status, wants.clone()).await {
             Ok(Ended::Revoked(why)) => {
@@ -627,8 +654,13 @@ pub async fn run(registrar: Arc<Registrar>, ch: &'static str, boot_nonce: String
                 set(&status, ch, serde_json::json!({ "state": "revoked", "since": now_iso(), "error": why }));
                 revoked = Some(reg.registered_at);
                 attempt = 0;
+                cause = None;
             }
             ended => {
+                cause = ended.as_ref().err().and_then(crate::egress::ProxyRefused::cause_of);
+                if let Ok((host, _, _)) = crate::https::split_url(&reg.server) {
+                    say_way(&status, ch, registrar.client.last_way(&host).as_ref());
+                }
                 let why = match ended {
                     Ok(Ended::Reauth(w)) | Ok(Ended::Closed(w)) => w,
                     Ok(Ended::Revoked(_)) => unreachable!(),
@@ -641,7 +673,7 @@ pub async fn run(registrar: Arc<Registrar>, ch: &'static str, boot_nonce: String
                 let delay = backoff(attempt, timing.max_backoff);
                 attempt = attempt.saturating_add(1);
                 tracing::warn!(ch, retry_in_ms = delay.as_millis() as u64, "the uplink is down: {why}");
-                set(&status, ch, serde_json::json!({ "state": "backoff", "since": now_iso(), "error": why, "retryInSecs": delay.as_secs() }));
+                set(&status, ch, serde_json::json!({ "state": "backoff", "since": now_iso(), "error": why, "cause": cause, "retryInSecs": delay.as_secs() }));
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
                     _ = registrar.wake.notified() => attempt = 0,
@@ -1127,5 +1159,96 @@ mod tests {
         }
         assert!(backoff(0, Duration::from_secs(300)) <= Duration::from_secs(1));
         assert_ne!(boot_nonce().unwrap(), boot_nonce().unwrap());
+    }
+
+    /// #1850, #1848: a registered server behind a proxy that refuses it says the cause and the way beside the error.
+    #[tokio::test]
+    async fn a_channel_behind_a_proxy_that_refuses_it_says_why_and_by_which_way() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let answer = Arc::new(Mutex::new("407 Proxy Authentication Required"));
+        let says = answer.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let _ = s.read(&mut [0u8; 1024]).await;
+                let status = *says.lock().unwrap();
+                let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let registration = serde_json::json!({ "server": "https://global.test", "nodeId": "master-a", "linkLevel": "full", "orgs": [], "registeredAt": 1 });
+        crate::config::write_private(&register::registration_file(dir.path()), &registration.to_string()).unwrap();
+        assert!(register::current(dir.path()).is_some());
+        let settings = std::collections::BTreeMap::from([("EGRESS_PROXY".to_string(), format!("127.0.0.1:{port}")), ("EGRESS_PROXY_AUTH".to_string(), "shop:secret".to_string())]);
+        let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::from_operator(&settings).unwrap())).unwrap();
+        let registrar = Arc::new(Registrar { data: dir.path().to_path_buf(), client, wake: tokio::sync::Notify::new() });
+        let status: Status = Arc::default();
+        let uplink = tokio::spawn(run(registrar, "bulk", "boot".into(), status.clone(), quick(), None, None, None, None));
+        let until = |cause: serde_json::Value, words: &'static str| {
+            let status = status.clone();
+            async move {
+                for _ in 0..500 {
+                    let now = status.lock().unwrap()["bulk"].clone();
+                    if now["state"] == "backoff" && now["cause"] == cause && now["error"].as_str().is_some_and(|e| e.contains(words)) {
+                        return now;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("never {cause} {words}: {}", status.lock().unwrap());
+            }
+        };
+        let now = until("proxy_login".into(), "407").await;
+        assert_eq!(now["way"], serde_json::json!({ "proxy": format!("127.0.0.1:{port}"), "by": "setting" }));
+        assert!(!status.lock().unwrap().to_string().contains("secret"));
+        // While it tries again the cause stands; and it goes with the next failure that is no refusal.
+        for _ in 0..200 {
+            let now = status.lock().unwrap()["bulk"].clone();
+            assert_eq!((&now["cause"], &now["way"]["by"]), (&"proxy_login".into(), &"setting".into()), "{now}");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        *answer.lock().unwrap() = "403 Forbidden";
+        until("proxy_refused".into(), "403").await;
+        *answer.lock().unwrap() = "504 Gateway Timeout";
+        until(serde_json::Value::Null, "504").await;
+        uplink.abort();
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_carries_the_token_and_no_websocket_is_left() {
+        let c = crate::https::tests::company_with_a_pac().await;
+        *c.says.lock().unwrap() = (200, r#"{"accessToken":"t"}"#);
+        let dir = tempfile::tempdir().unwrap();
+        let server = c.url.trim_end_matches("/x").to_string();
+        let reg = register::Registration { server, node_id: "master-a".into(), link_level: "full".into(), orgs: vec![], registered_at: 1 };
+        let registrar = Registrar { data: dir.path().to_path_buf(), client: c.client, wake: tokio::sync::Notify::new() };
+        let by = || registrar.client.last_way("global.test").unwrap().by.code();
+        assert!(register::fetch_token(&reg.server, &reg.node_id, &NodeKey::load_or_create(dir.path()).unwrap(), &registrar.client).await.is_ok());
+        assert_eq!(by(), "machine_pac");
+        let status: Status = Arc::default();
+        set(&status, "bulk", serde_json::json!({ "state": "connecting" }));
+        let ended = once(&registrar, &reg, "bulk", "boot", quick(), &status, Wants::default()).await.unwrap();
+        assert!(matches!(&ended, Ended::Closed(why) if why.contains("WebSocket")));
+        assert_eq!((by(), &status.lock().unwrap()["bulk"]["way"]["by"]), ("network", &"machine_pac".into()));
+        // A socket that was welcomed and closed later says nothing against the way, nor does an end that global gave.
+        assert!(never_welcomed(&ended, &status, "bulk") && !never_welcomed(&Ended::Revoked("x".into()), &status, "bulk"));
+        set(&status, "bulk", serde_json::json!({ "state": "connected" }));
+        assert!(!never_welcomed(&ended, &status, "bulk"));
+    }
+
+    #[test]
+    fn the_way_stands_through_the_states_of_a_registered_channel_and_ends_with_the_registration() {
+        let status: Status = Arc::default();
+        set(&status, "bulk", serde_json::json!({ "state": "connecting" }));
+        say_way(&status, "bulk", None);
+        assert!(status.lock().unwrap()["bulk"].get("way").is_none());
+        let rules = crate::egress::Rules::from_operator(&std::collections::BTreeMap::from([("EGRESS_PROXY".to_string(), "proxy.corp:3128".to_string())])).unwrap();
+        say_way(&status, "bulk", rules.last_way("lgrai.app").as_ref());
+        for state in ["connected", "backoff", "revoked", "connecting"] {
+            set(&status, "bulk", serde_json::json!({ "state": state }));
+            assert_eq!(status.lock().unwrap()["bulk"], serde_json::json!({ "state": state, "way": { "proxy": "proxy.corp:3128", "by": "setting" } }));
+        }
+        set(&status, "bulk", serde_json::json!({ "state": "not_registered" }));
+        assert_eq!(status.lock().unwrap()["bulk"], serde_json::json!({ "state": "not_registered" }));
     }
 }
