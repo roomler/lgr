@@ -26,6 +26,7 @@
 
 use crate::pointer::Observed;
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,9 @@ const GONE_WAIT: Duration = Duration::from_secs(75);
 /// The mark `KeepAlive`'s `PathState` watches, under `<root>/update/` (root's alone): while it is there
 /// launchd starts the helper again after its run ends. See [`Jobs::keep_helper_restart`].
 pub const HELPER_RESTART_MARK: &str = "helper-restart";
+
+/// Names the data folder in both definitions (`config.rs`).
+const DATA_ENV: &str = "LGR_SERVER_DATA";
 
 pub fn plist_of(label: &str) -> PathBuf {
     Path::new(DAEMONS).join(format!("{label}.plist"))
@@ -80,6 +84,59 @@ pub fn helper_plist(exe: &Path, root: &Path, data: &Path) -> String {
         root = xml(&root.display().to_string()),
         data = xml(&data.display().to_string()),
     )
+}
+
+/// FR-20.149: a definition on disk brought up to `text`, which this version writes for the data folder it is given; `true`
+/// when it was written. An update by the server itself runs no package's script and no `service install`, so what a
+/// release changes in a LaunchDaemon came to no Mac that updates itself. ⚠ launchd goes on with the definition it
+/// loaded: what is written counts from the Mac's next start, or after `service install`.
+///
+/// Kept of what is there: its environment (`environment`), which an administrator may add to (`service_env.rs`), the data
+/// folder among it. A definition that is not there is not made (a removal), and one that does not read is left alone.
+pub fn keep_definition(file: &Path, environment: &dyn Fn(&Path) -> Result<BTreeMap<String, String>>, text: &dyn Fn(&Path) -> String) -> Result<bool> {
+    use std::io::Write;
+    let said = match std::fs::read(file) {
+        Ok(said) => said,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    };
+    let mut vars = environment(file)?;
+    let data = vars.remove(DATA_ENV).with_context(|| format!("{} names no data folder", file.display()))?;
+    let own = format!("<key>{DATA_ENV}</key><string>{}</string>", xml(&data));
+    let all = vars.iter().fold(own.clone(), |all, (k, v)| format!("{all}<key>{}</key><string>{}</string>", xml(k), xml(v)));
+    let wanted = text(Path::new(&data)).replacen(&own, &all, 1);
+    if said == wanted.as_bytes() {
+        return Ok(false);
+    }
+    // Not named `.plist` until it is whole and on the disk: launchd loads every one it finds here at the next start.
+    let incoming = file.with_extension("plist.incoming");
+    let written = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&incoming)?;
+        f.write_all(wanted.as_bytes())?;
+        // launchd refuses a definition others than root may write.
+        #[cfg(unix)]
+        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+        f.sync_all()?;
+        std::fs::rename(&incoming, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&incoming);
+    }
+    written.with_context(|| format!("writing {}", file.display())).map(|()| true)
+}
+
+/// [`keep_definition`] for the two LaunchDaemons of the server installed under `root`, in `daemons`: the labels of those written.
+pub fn keep_definitions(root: &crate::install::Root, daemons: &Path, environment: &dyn Fn(&Path) -> Result<BTreeMap<String, String>>) -> Result<Vec<&'static str>> {
+    let exe = |link: &str| root.0.join(link).join(crate::install::exe_name());
+    let server = |data: &Path| crate::service::launchd_plist(&exe("current"), USER, data);
+    let helper = |data: &Path| helper_plist(&exe("lkg"), &root.0, data);
+    let mut written = vec![];
+    for (label, text) in [(LABEL, &server as &dyn Fn(&Path) -> String), (HELPER_LABEL, &helper)] {
+        if keep_definition(&daemons.join(format!("{label}.plist")), environment, text)? {
+            written.push(label);
+        }
+    }
+    Ok(written)
 }
 
 /// What `launchctl print system/<label>` says of a job, of the lines read here. The manual calls the
@@ -291,6 +348,15 @@ pub mod live {
         Root::here().map(|r| r.update().join(HELPER_RESTART_MARK))
     }
 
+    /// A definition's `EnvironmentVariables`, as macOS reads them, whoever wrote the file and in whatever form.
+    pub fn environment(plist: &Path) -> Result<BTreeMap<String, String>> {
+        let out = std::process::Command::new("/usr/bin/plutil").args(["-extract", "EnvironmentVariables", "json", "-o", "-"]).arg(plist).output().context("running plutil")?;
+        if !out.status.success() {
+            anyhow::bail!("{} does not read: {}", plist.display(), String::from_utf8_lossy(&out.stderr).trim());
+        }
+        serde_json::from_slice(&out.stdout).with_context(|| format!("the environment {} names", plist.display()))
+    }
+
     pub fn observe() -> Result<Observed> {
         Ok(jobs(|j| j.observe(&mut launchctl)))
     }
@@ -472,6 +538,48 @@ mod tests {
         assert!(plist.contains("<key>/opt/lgr-server/update/helper-restart</key><true/>"), "{plist}");
         assert!(plist.contains("<string>/Library/Application Support/LGR/run/update-wake</string>"));
         assert!(!plist.contains("UserName"), "root, which moves the links");
+    }
+
+    /// FR-20.149: an older version's definitions become this one's, which are the package's own; what an administrator
+    /// added to the environment stays; one that is not there is not made.
+    #[cfg(unix)]
+    #[test]
+    fn a_definition_an_older_version_wrote_is_brought_up_to_date() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::install::Root("/opt/lgr-server".into());
+        let data = (DATA_ENV.to_string(), "/Library/Application Support/LGR".to_string());
+        let vars = std::cell::RefCell::new(BTreeMap::from([data]));
+        let environment = |_: &Path| Ok(vars.borrow().clone());
+        let keep = || keep_definitions(&root, dir.path(), &environment);
+        assert!(keep().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a removed server's definitions stay away");
+
+        let (server, helper) = (include_str!("../packaging/macos/ai.lgrai.server.plist"), include_str!("../packaging/macos/ai.lgrai.server.update.plist"));
+        let (server_file, helper_file) = (dir.path().join("ai.lgrai.server.plist"), dir.path().join("ai.lgrai.server.update.plist"));
+        let read = |f: &Path| std::fs::read_to_string(f).unwrap();
+        // As a version before FR-20.149 wrote it.
+        std::fs::write(&server_file, server.replace("  <key>SessionCreate</key><true/>\n", "")).unwrap();
+        std::fs::set_permissions(&server_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        std::fs::write(&helper_file, helper).unwrap();
+        assert_eq!(keep().unwrap(), [LABEL]);
+        assert_eq!((read(&server_file).as_str(), read(&helper_file).as_str()), (server, helper));
+        assert_eq!(std::fs::metadata(&server_file).unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(keep().unwrap().is_empty(), "written once");
+
+        vars.borrow_mut().insert("LGR_SERVER_EXTRA_CA".into(), "/etc/a & b.pem".into());
+        std::fs::write(&server_file, "an administrator's, in a form of its own").unwrap();
+        assert_eq!(keep().unwrap(), [LABEL, HELPER_LABEL]);
+        let own = "<key>LGR_SERVER_DATA</key><string>/Library/Application Support/LGR</string>";
+        assert_eq!(read(&server_file), server.replace(own, &format!("{own}<key>LGR_SERVER_EXTRA_CA</key><string>/etc/a &amp; b.pem</string>")));
+        assert!(keep().unwrap().is_empty());
+
+        // One whose environment does not read, or that names no data folder: left as it is.
+        std::fs::write(&server_file, "broken").unwrap();
+        assert!(keep_definitions(&root, dir.path(), &|_| anyhow::bail!("no")).is_err());
+        assert!(keep_definitions(&root, dir.path(), &|_| Ok(BTreeMap::new())).is_err());
+        assert_eq!(read(&server_file), "broken");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "nothing else is left in launchd's folder");
     }
 
     #[test]

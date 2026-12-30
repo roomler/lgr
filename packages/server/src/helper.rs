@@ -1725,7 +1725,6 @@ struct Offer {
     name: String,
     size: u64,
     signature: String,
-    #[cfg_attr(windows, allow(dead_code))]
     platform: String,
     sha256: String,
 }
@@ -1741,6 +1740,15 @@ fn offer_from(v: &serde_json::Value) -> Option<Offer> {
     let sha256 = t["sha256"].as_str().filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))?.to_ascii_lowercase();
     let version = v["version"].as_str().filter(|x| crate::version::parse(x).is_some())?.to_string();
     ok_name.then(|| Offer { version, name, size, signature: t["signature"].as_str().unwrap_or_default().to_string(), platform: t["platform"].as_str().unwrap_or_default().to_string(), sha256 })
+}
+
+/// The offer in lgrai.app's answer; `None` when its release has no build for this machine (FR-20.149): nothing to try, so no
+/// attempt that failed. The supervisor's status says it (`updates.rs#without_ours`).
+fn offered(body: &serde_json::Value) -> Result<Option<Offer>> {
+    if crate::updates::no_build(body, install::this_target()) {
+        return Ok(None);
+    }
+    offer_from(body).context("global's offer for this machine is not one this helper takes").map(Some)
 }
 
 fn sha256_of(file: &Path) -> Result<String> {
@@ -1807,7 +1815,10 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     if status != 200 {
         anyhow::bail!("global answered {status} for the server release");
     }
-    let offer = offer_from(&body).context("global's offer for this machine is not one this helper takes")?;
+    let Some(offer) = offered(&body)? else {
+        tracing::info!(version = %body["version"].as_str().unwrap_or_default(), "no update now: that release has no build for this machine");
+        return Ok(false);
+    };
     let state = UpdateState::load(root)?;
     if !crate::version::is_upgrade(&state.current, &offer.version) || state.failed.iter().any(|f| f.version == offer.version) {
         return Ok(false);
@@ -1848,16 +1859,9 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
             }
             // This binary's keys, and in a TEST build the ones its lane named under `update/`.
             let keys = crate::signatures::UpdateKeys::for_root(root);
-            crate::signatures::verify_update_signature(&dest, &offer.signature, &keys)?;
-            #[cfg(unix)]
-            crate::signatures::verify_platform_signature(&dest, &offer.platform, &keys)?;
+            let verified = crate::signatures::verified(&dest, &offer.signature, &offer.platform, &keys)?;
             let _lock = Lock::take(root, Duration::from_secs(300))?;
-            let installed = install::install_bundle_checked(root, &dest, &|home: &Path| {
-                #[cfg(windows)]
-                crate::signatures::verify_publisher(&home.join(install::exe_name()))?;
-                let _ = home;
-                Ok(())
-            })?;
+            let installed = verified.install(root)?;
             // The version is the one inside the signed bytes, and it must be the one offered.
             if installed.version() != offer.version {
                 anyhow::bail!("the bundle says it is {}, and the offer {}", installed.version(), offer.version);
@@ -2230,6 +2234,34 @@ fn keep_unit_stop_limit() {
     }
 }
 
+/// FR-20.149: whether this run may bring the LaunchDaemons up to date: `mine`, its program, is the version that runs and is known
+/// good, with no switch marked. ⚠ Never while another version is tried: its package wrote its own definitions already
+/// (`service install --no-start`), and this helper, the version before's, would take them back.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn definitions_are_mine(state: &UpdateState, root: &Root, mine: &Path) -> bool {
+    state.attempting.is_none() && state.going_back.is_none() && state.current == state.last_known_good && root.exe_of(&state.current) == mine
+}
+
+/// FR-20.149: both LaunchDaemons as this version writes them ([`crate::launchd::keep_definitions`]), at the start of each run:
+/// an update runs no package's script. As `keep_unit_stop_limit` does on Linux.
+#[cfg(target_os = "macos")]
+fn keep_definitions(root: &Root) {
+    use crate::launchd;
+    let kept = (|| -> Result<Vec<&str>> {
+        // Under the lock a package marks its version by: what it then writes comes after this.
+        let Some(_lock) = Lock::take_within(root, RUN_MARK_PATIENCE)? else { return Ok(vec![]) };
+        if !definitions_are_mine(&UpdateState::load(root)?, root, &install::this_exe()?) {
+            return Ok(vec![]);
+        }
+        launchd::keep_definitions(root, Path::new(launchd::DAEMONS), &launchd::live::environment)
+    })();
+    match kept {
+        Ok(written) if written.is_empty() => {}
+        Ok(written) => tracing::info!(?written, "the server's LaunchDaemons were brought up to this version: they count from this Mac's next start, or after `sudo lgr-server service install`"),
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "the server's LaunchDaemons could not be brought up to this version: `sudo lgr-server service install` writes them"),
+    }
+}
+
 /// How long a run waits for its mark ([`hold_run`]): a settle's check holds it for an instant, a run
 /// started by hand beside the OS's for its whole length.
 const RUN_MARK_PATIENCE: Duration = Duration::from_secs(3);
@@ -2440,6 +2472,8 @@ pub fn run(root: &Root) -> Result<()> {
     }
     // B46-W3: held to the run's end, its watch included: `update settle` refuses while it is.
     let _run = hold_run(root);
+    #[cfg(target_os = "macos")]
+    keep_definitions(root);
     let ran = turns(root);
     let ran = again_for_a_package(root, &Live, ran, &mut || turns(root));
     // #1414 (F1): kept on while the state still marks what a run must take up (an error ends this one,
@@ -4159,7 +4193,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     #[cfg(unix)]
     let asc = std::fs::read_to_string(asc.as_ref().context("an update of a Linux or a Mac needs its .asc (--asc)")?).context("reading the .asc")?;
     #[cfg(windows)]
-    let _ = asc;
+    let (_, asc) = (asc, String::new());
     // #1414 (W2): let go by `switch_by_hand` once the attempt is saved, before the helper is started.
     let mut lock = Some(Lock::take(&root, Duration::from_secs(600))?);
     let staging = root.staging();
@@ -4176,15 +4210,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     let mut version = None;
     let result = (|| -> Result<i32> {
         let keys = crate::signatures::UpdateKeys::for_root(&root);
-        crate::signatures::verify_update_signature(&copy, &signature, &keys)?;
-        #[cfg(unix)]
-        crate::signatures::verify_platform_signature(&copy, &asc, &keys)?;
-        let installed = install::install_bundle_checked(&root, &copy, &|home: &Path| {
-            #[cfg(windows)]
-            crate::signatures::verify_publisher(&home.join(install::exe_name()))?;
-            let _ = home;
-            Ok(())
-        })?;
+        let installed = crate::signatures::verified(&copy, &signature, &asc, &keys)?.install(&root)?;
         version = Some(installed.version().to_string());
         // Installed: the copy is needed no more, and is removed while the lock is held.
         let _ = install::remove_tree(&staging);
@@ -5651,6 +5677,26 @@ mod tests {
         assert!(offer_from(&o).is_none());
     }
 
+    /// FR-20.149: a release with no build for this machine is a look that found nothing to try, and no failed attempt; an
+    /// answer that is none stays one.
+    #[test]
+    fn a_release_with_no_build_for_this_machine_is_no_failed_attempt() {
+        for targets in [serde_json::json!({}), serde_json::json!({ "some-other-target": target() })] {
+            assert!(offered(&serde_json::json!({ "version": "0.2.0", "targets": targets })).unwrap().is_none());
+        }
+        assert_eq!(offered(&offer(target())).unwrap().unwrap().version, "0.2.0");
+        let mut broken = target();
+        broken["sha256"] = "not-a-hash".into();
+        for answer in [offer(broken), serde_json::json!({}), serde_json::json!({ "version": "0.2.0" }), serde_json::json!({ "targets": {} })] {
+            assert!(offered(&answer).is_err(), "{answer}");
+        }
+        // The look returns `Ok(false)` for it before it names a version tried: nothing is recorded.
+        let code = include_str!("helper.rs").replace("\r\n", "\n");
+        let look = &code[code.find("\nfn try_update(").unwrap()..];
+        let (nothing, tried) = (look.find("let Some(offer) = offered(&body)? else {").expect("asked"), look.find("*tried = Some(").unwrap());
+        assert!(nothing < tried && look[nothing..tried].contains("return Ok(false);"));
+    }
+
     #[test]
     fn tuning_cannot_make_a_watch_that_sees_nothing() {
         let t = tempfile::tempdir().unwrap();
@@ -6323,6 +6369,21 @@ mod tests {
     /// Each of 1.0.0, 1.1.0 and 1.2.0 carries the next release of the database, and 1.0.1 the one
     /// 1.0.0 does. What 1.2.0 carries does not open what 1.0.0 leaves.
     const HOMES: [Home; 4] = [("1.0.0", "7.0.30", &["6.0", "7.0"]), ("1.0.1", "7.0.30", &["6.0", "7.0"]), ("1.1.0", "8.0.4", &["7.0", "8.0"]), ("1.2.0", "9.0.1", &["8.0", "9.0"])];
+
+    /// FR-20.149: only the known good version's own helper writes the LaunchDaemons, and with nothing on trial.
+    #[test]
+    fn the_definitions_are_the_known_good_versions_and_no_helper_takes_back_a_newer_packages() {
+        let root = Root(PathBuf::from("/opt/lgr-server"));
+        let mine = |s: &UpdateState, v: &str| definitions_are_mine(s, &root, &root.exe_of(v));
+        assert!(mine(&runs("1.0.1"), "1.0.1"));
+        assert!(!mine(&runs("1.0.1"), "1.0.0"), "confirmed a moment ago: this run is still the version before's");
+        for by in ["package", "helper", "operator"] {
+            let trial = UpdateState { current: "1.0.1".into(), attempting: Some(Attempt { version: "1.0.1".into(), from: "1.0.0".into(), at: 1, by: by.into() }), ..runs("1.0.0") };
+            assert!(!mine(&trial, "1.0.0") && !mine(&trial, "1.0.1"), "{by}");
+        }
+        let run = include_str!("helper.rs").replace("\r\n", "\n");
+        assert!(run.contains("\n    #[cfg(target_os = \"macos\")]\n    keep_definitions(root);\n    let ran = turns(root);"), "at the start of each run");
+    }
 
     /// An installed server under a temporary root: complete homes, and its update state.
     fn installed(homes: &[Home], state: &UpdateState) -> (tempfile::TempDir, Root) {

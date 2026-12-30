@@ -200,6 +200,33 @@ pub fn verify_platform_signature(file: &Path, asc: &str, keys: &UpdateKeys) -> R
     Ok(by)
 }
 
+/// An update whose signatures over its file this binary took ([`verified`]): the one way to install what a server downloads
+/// or an operator hands it.
+#[derive(Debug)]
+pub struct Verified<'a>(&'a Path);
+
+/// Both signatures an update carries, asked before a byte of it is unpacked. `platform` is the `.asc`'s text, of a Linux and
+/// of a Mac alike; Windows reads its own off the program ([`Verified::install`]).
+pub fn verified<'a>(bundle: &'a Path, signature: &str, platform: &str, keys: &UpdateKeys) -> Result<Verified<'a>> {
+    verify_update_signature(bundle, signature, keys)?;
+    #[cfg(unix)]
+    verify_platform_signature(bundle, platform, keys)?;
+    #[cfg(windows)]
+    let _ = platform;
+    Ok(Verified(bundle))
+}
+
+impl Verified<'_> {
+    pub fn install(self, root: &Root) -> Result<crate::install::Installed> {
+        crate::install::install_bundle_checked(root, self.0, &|home: &Path| {
+            #[cfg(windows)]
+            verify_publisher(&home.join(crate::install::exe_name()))?;
+            let _ = home;
+            Ok(())
+        })
+    }
+}
+
 /// Windows: `exe` carries a trusted Authenticode signature by exactly [`EXPECTED_PUBLISHER`].
 /// Returns the signer's name.
 #[cfg(windows)]
@@ -428,6 +455,38 @@ mod tests {
         assert!(verify_platform_signature(signed.path(), FIXTURE_ASC, &UpdateKeys::built_in()).unwrap_err().to_string().contains("pinned release key"));
         let (_t, root) = root_naming(&serde_json::json!({ "gpg": [hex(&FIXTURE_KEY).to_uppercase()] }).to_string());
         assert_eq!(verify_platform_signature(signed.path(), FIXTURE_ASC, &UpdateKeys::for_root_as(&root, true)).unwrap(), Signer::Test);
+    }
+
+    /// FR-20.149: what a Linux and a Mac ask of an update before it is installed, the same code on both (`server-macos.yml`
+    /// runs it on a Mac): each signature by itself refuses.
+    #[test]
+    fn an_update_with_one_wrong_signature_is_not_verified() {
+        let (_t, root) = root_naming(&serde_json::json!({ "minisign": [b64(PUB)] }).to_string());
+        let keys = UpdateKeys::for_root_as(&root, true);
+        let refused = |body: &[u8], sig: &str, asc: &str| format!("{:#}", verified(file(body).path(), sig, asc, &keys).unwrap_err());
+        assert!(refused(b"Test", &b64(SIG), "").contains("does not verify against the updater key"));
+        assert!(refused(b"test", "", "").contains("the update signature does not decode"));
+        #[cfg(unix)]
+        {
+            use crate::pgp::fixture::{FIXTURE_ASC, FIXTURE_KEY};
+            assert!(refused(b"test", &b64(SIG), "").contains("PGP"), "{}", refused(b"test", &b64(SIG), ""));
+            // The lane's key, over other bytes.
+            let keys = UpdateKeys { gpg: vec![FIXTURE_KEY], ..keys.clone() };
+            assert!(verified(file(b"test").path(), &b64(SIG), FIXTURE_ASC, &keys).is_err());
+        }
+        #[cfg(windows)]
+        verified(file(b"test").path(), &b64(SIG), "", &keys).unwrap();
+    }
+
+    /// The helper and `update apply` have no way around [`verified`].
+    #[test]
+    fn nothing_installs_an_update_but_what_was_verified() {
+        let helper = include_str!("helper.rs").replace("\r\n", "\n");
+        let code = &helper[..helper.find("\nmod tests {").unwrap()];
+        assert_eq!(code.matches("crate::signatures::verified(").count(), 2);
+        assert!(!code.contains("install::install_bundle_checked("), "installed unasked");
+        // The package's own bundle: the package's signature was asked by the system's installer.
+        assert_eq!(code.matches("install::install_bundle(").count(), 1);
     }
 
     #[test]
