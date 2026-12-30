@@ -6,8 +6,8 @@ import { TurnDeadlineError, within } from './till-turn-deadline.js'
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, SEAL_MS, boundedStepFailed, type ConfirmCtx } from './till-turn-confirm.service'
 import { whySells } from './till-turn-left'
 import { olderThanYes } from './till-turn-shut'
-import { TAKE_BACK_MS, YES_BUDGET_MS, busyNo, no, recordOf, same, yesSaid, type Till, type TurnAnswer, type TurnWord, type WordTaken } from './till-turn.service'
-import { ALONE_SILENT_MS, NO_END, yesInstalls } from './till-yes-end'
+import { TAKE_BACK_MS, YES_BUDGET_MS, busyNo, no, recordOf, same, type Till, type TurnAnswer, type TurnWord, type WordTaken } from './till-turn.service'
+import { ALONE_SILENT_MS, NO_END, yesInstalls, yesSaid } from './till-yes-end'
 
 /**
  * FR-20 B59: the second question of a till that somebody else installs (the per-machine build), which takes no turn.

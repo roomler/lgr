@@ -296,10 +296,10 @@ describe('#1845: a document past its door meets a question that nobody has answe
     const w = await tillWorld(app)
     await desktopOf(w)
     expect(giveYesPart(w.deviceId, 'left', false)).toBe(true)
-    const off = setTimeout(() => takeYesPartBack(w.deviceId, 'left'), 1_000)
+    let printedUnderIt = -1
+    setTimeout(() => { printedUnderIt = prints(w); takeYesPartBack(w.deviceId, 'left') }, 1_500)
     const out = await w.sell(2)
-    clearTimeout(off)
-    expect([out.status, out.json.receiptError, receipts(w)]).toEqual([200, undefined, 1])
+    expect([out.status, out.json.receiptError, printedUnderIt, receipts(w)]).toEqual([200, undefined, 0, 1])
   })
 
   it('what no door let through is refused by a question at once, and so is anything by a yes that was said', async () => {

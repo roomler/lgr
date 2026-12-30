@@ -1057,7 +1057,8 @@ again (#1434 mend 3).
 - **A document let through at its door is on its way to the device until its request ends** (#1545): the process that holds
   the device gives no part of a yes meanwhile (`no` + `receipt_open`), 2 minutes at most for a request that never ends.
   Every document that owes a receipt goes through that door: a sale, a storno, a back-office sale in a session, an invoice
-  in cash or on delivery, its payment, a refund. What stays, with more than one API process: a till's line that DROPS
+  in cash or on delivery, its payment, a refund. A document that reaches its print while the question is still being asked
+  waits for the answer, 20 seconds at most, and then prints (#1845); the question's note on the record alone refused it before. What stays, with more than one API process: a till's line that DROPS
   between the two. That is enough, it need not come back anywhere: the device is then held by no process, so the one that
   the second question reaches, which knows no document on its way, gives the part itself. The print is refused at the
   device's turn, and the page says that no receipt printed (a storno, a payment or a refund does not happen).
