@@ -194,8 +194,10 @@ pub enum By {
     Backup,
     /// FR-20.150: a backup was at work, or a restore, which every update waits for.
     BackupRuns,
-    /// FR-20.150: and it has run for longer than any does ([`BACKUP_HANGS`]).
+    /// FR-20.150: and it has run for longer than any does ([`BACKUP_HANGS`]), or one held the night before too (#1883).
     BackupHangs,
+    /// #1883: the backup before the update was not made: its folder does not answer.
+    BackupFolder,
     /// `UPDATE_AUTO=off`.
     Off,
     /// The API gave no answer: said as any other, and weighs less than what is known.
@@ -212,6 +214,7 @@ impl By {
             By::Backup => "backup",
             By::BackupRuns => "backupRuns",
             By::BackupHangs => "backupHangs",
+            By::BackupFolder => "backupFolder",
             By::Off => "off",
             By::Silent | By::Other => "other",
         }
@@ -226,7 +229,8 @@ pub fn what_to_do(by: &str, last_step: bool) -> &'static str {
         "desktop" => "Update the desktop app on that till, or revoke a till that is gone",
         "backup" => "Put right what the backup says: the rest follows by itself",
         "backupRuns" => "Move the backup to an hour outside the maintenance window, or make the window longer",
-        "backupHangs" => "Restart the server at a quiet moment: that ends the backup, and the next one is made at its hour",
+        "backupHangs" => "See that what the backup writes to answers, and restart the server at a quiet moment: that ends the backup, and the next one is made at its hour",
+        "backupFolder" => "Turn on the device the backup folder is on, or connect it again: the update is tried again the next night",
         "off" => "Turn automatic updates on, or restart the server at a quiet moment",
         _ if last_step => "Restart the server at a quiet moment",
         _ => "Restart the server at a quiet moment: the update then installs by itself at night, once nothing is in its way",
@@ -296,7 +300,7 @@ impl Gates {
         let Some(memory) = second_api else { return Self { restart: gate(f), handover: None } };
         // FR-20.150: a drain waits for a backup no longer than its five seconds, and a restart's stop cuts it: each waits for it
         // before it begins.
-        let backup = f.backups.map(backup_at_work);
+        let backup = f.backups.map(|secs| backup_at_work(secs, f.backups_again));
         let handover = match (asked(f, false), &backup) {
             (Gate::Open, Some(shut)) => Ok(shut.clone()),
             (Gate::Open, None) => memory.map(|()| Gate::Open),
@@ -342,13 +346,20 @@ pub fn wake_gate(gates: &Gates, prepared: Option<&install::Preparing>) -> Gate {
 /// whole window (`night_restart.rs#held_a_window`), which is later.
 const BACKUP_HANGS: u64 = 24 * 3600;
 
-/// The gate a backup that has run for `secs` shuts.
-fn backup_at_work(secs: u64) -> Gate {
-    if secs < BACKUP_HANGS {
-        return Gate::busy(By::BackupRuns, "a backup is running");
+/// The gate a backup that has run for `secs` shuts. `again`: #1883, one held the night before to its end, so this is not one that
+/// only came at a bad hour.
+fn backup_at_work(secs: u64, again: bool) -> Gate {
+    match (secs < BACKUP_HANGS, again) {
+        (true, false) => Gate::busy(By::BackupRuns, "a backup is running"),
+        (true, true) => Gate::busy(By::BackupHangs, "a backup is running, as in the night before, and does not end: it hangs"),
+        (false, _) => Gate::busy(By::BackupHangs, format!("a backup has been running for {} hours: it hangs", secs / 3600)),
     }
-    Gate::busy(By::BackupHangs, format!("a backup has been running for {} hours: it hangs", secs / 3600))
 }
+
+/// #1883: a server that is off at night ends a backup that hangs, and the next one hangs anew: none is ever old enough to have held a
+/// window. So after this many nights that a backup held, one is waited for no longer than a person's `update apply` waits.
+const NIGHTS_A_BACKUP_HOLDS: usize = 2;
+const A_BACKUP_MAY_TAKE: u64 = 30 * 60;
 
 pub struct GateFacts {
     pub auto: bool,
@@ -367,6 +378,8 @@ pub struct GateFacts {
     /// FR-20.150: for how many seconds the oldest backup at work has run, a restore and an upload too, but for the one taken before an
     /// update (`backups-in-work.ts`) and one that held a whole window. Asked only where there are two gates.
     pub backups: Option<u64>,
+    /// #1883: a backup held a night before this one.
+    pub backups_again: bool,
 }
 
 /// B56 (#1287, row 84): a till that holds its turn, and how long ago its install began (None: not
@@ -392,10 +405,10 @@ fn tasks_running(api: &serde_json::Value, local: Option<(time::Date, u32)>, wind
 }
 
 /// FR-20.150: the oldest of the API's backups that an update waits for, by the same rule.
-fn backups_running(api: &serde_json::Value, local: Option<(time::Date, u32)>, window: (u32, u32)) -> Option<u64> {
+fn backups_running(api: &serde_json::Value, local: Option<(time::Date, u32)>, window: (u32, u32), past: Option<u64>) -> Option<u64> {
     let open = window_open(local, window);
     // An API from before it says none: its drain calls the handover off, as it did.
-    secs_of(&api["backupsInWorkSecs"]).into_iter().filter(|secs| !crate::night_restart::held_a_window(*secs, open)).max()
+    secs_of(&api["backupsInWorkSecs"]).into_iter().filter(|secs| !crate::night_restart::held_a_window(*secs, open) && past.is_none_or(|past| *secs < past)).max()
 }
 
 /// How long each has run, as the API's status lists it.
@@ -723,6 +736,9 @@ pub struct Deferrals {
     /// FR-20.146: what was in the way in the last of them, said when nobody could see it (by day the gate is shut by the clock).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_the_way: Option<InTheWay>,
+    /// #1883: the nights that a backup held, with no look between them that found the gate open.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_backup: Vec<String>,
 }
 
 /// A [`Cause`], as it is kept.
@@ -751,6 +767,35 @@ pub struct Night {
 }
 
 impl Deferrals {
+    fn file(data: &std::path::Path) -> PathBuf {
+        data.join("state").join("update-deferrals.json")
+    }
+
+    pub fn load(data: &std::path::Path) -> Self {
+        std::fs::read_to_string(Self::file(data)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// How many nights before `tonight` a backup held.
+    fn nights_by_backup(&self, tonight: Option<time::Date>) -> usize {
+        let tonight = tonight.map(|d| d.to_string());
+        self.by_backup.iter().filter(|d| Some(*d) != tonight.as_ref()).count()
+    }
+
+    /// #1883: from what age on (in seconds) a backup is not waited for `tonight`, whatever the window; None: the window's measure alone.
+    pub fn past_a_backup(&self, tonight: Option<time::Date>) -> Option<u64> {
+        (tonight.is_some() && self.nights_by_backup(tonight) >= NIGHTS_A_BACKUP_HOLDS).then_some(A_BACKUP_MAY_TAKE)
+    }
+
+    /// Whether `cause` kept `day`'s window by a backup; with none, the gate was open: the nights in a row are over, but for those that
+    /// opened it themselves ([`Self::past_a_backup`]), which the helper's own looks at the gate still need.
+    fn seen_a_backup(&mut self, day: time::Date, cause: Option<&Cause>) {
+        match cause {
+            None if self.past_a_backup(Some(day)).is_none() => self.by_backup.clear(),
+            Some(Cause { by: By::BackupRuns | By::BackupHangs, .. }) if !self.by_backup.contains(&day.to_string()) => self.by_backup.push(day.to_string()),
+            _ => {}
+        }
+    }
+
     /// Count `day`'s window against `version`. A new version starts from none: seven deferrals of
     /// last month's release never count against an unrelated one.
     pub fn record(&mut self, version: &str, day: time::Date) -> usize {
@@ -816,6 +861,13 @@ fn called_off(version: &str, prepared: Option<&install::Preparing>, last: Option
         Some(_) => By::BackupRuns,
     };
     Some((day, Cause::failed(by, format!("the switch was called off: {}", p.why))))
+}
+
+/// #1883: the last try at `version`, where it was made since `since` (Unix seconds) and the backup folder did not answer. The night is over
+/// for it: each further try would download the version again to ask the same folder.
+fn over_the_folder<'a>(version: &str, last: Option<&'a LastAttempt>, since: i64) -> Option<&'a str> {
+    let a = last.filter(|a| a.version == version && a.at >= since)?;
+    a.error.as_deref().filter(|why| why.contains(install::FOLDER_SILENT))
 }
 
 /// FR-20.150: whether the last wake went to a backup: a gate was found shut by one since (`seen`), or one held
@@ -887,10 +939,15 @@ pub fn next_try(gate: &Gate, settings: Settings, local_minutes: Option<u32>, now
             if in_window(minutes, settings.window) {
                 return None;
             }
-            let until = (settings.window.0 + 24 * 60 - minutes) % (24 * 60);
-            Some(now - now.rem_euclid(60) + i64::from(until) * 60)
+            Some(next_night(settings, minutes, now))
         }
     }
+}
+
+/// When the window next opens (Unix seconds).
+fn next_night(settings: Settings, local_minutes: u32, now: i64) -> i64 {
+    let until = (settings.window.0 + 24 * 60 - local_minutes) % (24 * 60);
+    now - now.rem_euclid(60) + i64::from(until) * 60
 }
 
 /// #370, #952: whether the update status holds the night's restart for libraries. Only an update
@@ -1292,7 +1349,7 @@ struct Watched {
 
 impl Updates {
     pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), serving: Arc<Serving>, root: Option<Root>) -> Self {
-        let deferrals_file = registrar.data.join("state").join("update-deferrals.json");
+        let deferrals_file = Deferrals::file(&registrar.data);
         let desktop_file = registrar.data.join("state").join("update-desktop-need.json");
         Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)), wake: crate::pointer::wake_helper, backup_seen: Default::default() }
     }
@@ -1357,6 +1414,8 @@ impl Updates {
 
     /// What the gates ask, by the API's status `api` and the machine's clock.
     fn facts(&self, api: &serde_json::Value, local: Option<(time::Date, u32)>, candidate: Option<&str>) -> GateFacts {
+        // #1883: from the file, since the helper asks beside the loop.
+        let (deferrals, tonight) = (Deferrals::load(&self.registrar.data), local.and_then(|(d, m)| window_day(d, m, self.settings.window)));
         GateFacts {
             auto: self.settings.auto,
             in_window: local.is_some_and(|(_, m)| in_window(m, self.settings.window)),
@@ -1367,7 +1426,8 @@ impl Updates {
             desktop: if self.owed().is_some() { None } else { self.desktop_need(api, candidate) },
             till_turn: till_turn_from(api),
             background_tasks: tasks_running(api, local, self.settings.window),
-            backups: backups_running(api, local, self.settings.window),
+            backups: backups_running(api, local, self.settings.window, deferrals.past_a_backup(tonight)),
+            backups_again: deferrals.nights_by_backup(tonight) > 0,
         }
     }
 
@@ -1385,6 +1445,9 @@ impl Updates {
         }
         if let Some(cause) = cause {
             deferrals.note(name, day, cause);
+        }
+        if count || cause.is_none() {
+            deferrals.seen_a_backup(day, cause);
         }
         if *deferrals != before {
             if let Some(dir) = self.deferrals_file.parent() {
@@ -1411,12 +1474,18 @@ impl Updates {
         deferrals.forget_what_is_to_come(today);
         let seen = self.backup_seen.load(Ordering::SeqCst);
         let spaced = last_wake.as_ref().filter(|(.., at)| !spent_on_a_backup(prepared, seen, *at)).map(|(w, at, _)| (w.as_str(), at.elapsed()));
+        let last = self.root.as_ref().and_then(LastAttempt::load);
+        let folder = candidate.zip(night).and_then(|(c, night)| Some((c, night, over_the_folder(&c.version, last.as_ref(), night.began)?)));
+        let spaced = folder.map(|(c, ..)| (c.version.as_str(), Duration::ZERO)).or(spaced);
         let held = held_look(self.root.as_ref().map(UpdateState::load), running, today, candidate, gate, spaced);
         match held.step {
             OfferStep::Nothing => {}
             OfferStep::Wake(v) => {
                 tracing::info!(version = %v, "an update is available and nothing is in its way: waking the update helper");
                 self.backup_seen.store(false, Ordering::SeqCst);
+                if let Some(night) = night {
+                    self.count_window(deferrals, v, night.day, false, None);
+                }
                 match (self.wake)(&self.registrar.data) {
                     Ok(()) => *last_wake = Some((v.to_string(), Instant::now(), install::now_secs())),
                     Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
@@ -1428,7 +1497,9 @@ impl Updates {
                 }
             }
         }
-        let last = self.root.as_ref().and_then(LastAttempt::load);
+        if let Some((c, night, why)) = folder {
+            self.count_an_offers_window(deferrals, &c.version, night.day, Some(&Cause::failed(By::BackupFolder, why)), false);
+        }
         let ago = |day: time::Date| today.is_none_or(|today| day <= today);
         if let Some((c, (day, cause))) = candidate.and_then(|c| Some((c, called_off(&c.version, prepared, last.as_ref(), night).filter(|(day, _)| ago(*day))?))) {
             self.count_an_offers_window(deferrals, &c.version, day, Some(&cause), false);
@@ -1446,6 +1517,9 @@ impl Updates {
         // FR-20.150: a wake that a backup met is not waited out, as in `look_at_the_offer`.
         let seen = self.backup_seen.load(Ordering::SeqCst);
         let since = last.as_ref().filter(|(v, _)| *v == owed.serves && !seen).map(|(_, at)| at.elapsed());
+        let attempt = self.root.as_ref().and_then(LastAttempt::load);
+        // #1883: the night is over for it, as in `look_at_the_offer`.
+        let since = night.and_then(|n| over_the_folder(&owed.serves, attempt.as_ref(), n.began)).map(|_| Duration::ZERO).or(since);
         let mut step = if watched.clean { follows::step(gate, night.is_some(), since) } else { Default::default() };
         if step.wake {
             tracing::info!(version = %owed.serves, home = %owed.home, "the version handed over to serves under the supervisor of another, and nothing is in the way of its restart: waking the update helper");
@@ -1459,7 +1533,6 @@ impl Updates {
                 }
             }
         }
-        let attempt = self.root.as_ref().and_then(LastAttempt::load);
         if let Some(night) = night.filter(|_| watched.clean) {
             // A try that failed in this window: it did not bring it, whatever shuts the gate now.
             if let Some(failed) = follows::failed_try(owed, attempt.as_ref(), Some(night.began)) {
@@ -1558,7 +1631,7 @@ impl Updates {
         }
         // B47 (row 21): the helper is woken whenever the update state marks a watch and none runs:
         // by the supervisor's own start (`spawn_wake`, B47 mend F6), not here.
-        let mut deferrals: Deferrals = std::fs::read_to_string(&self.deferrals_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut deferrals = Deferrals::load(&self.registrar.data);
         let mut last_offer: Option<Instant> = None;
         let mut not_ours: Option<String> = None;
         // The version, when (to space the wakes), and when by the wall clock (to compare with the
@@ -1631,6 +1704,8 @@ impl Updates {
                 }
             }
             let next = match (&candidate, failure) {
+                // #1883: not tonight again.
+                (Some(c), Some(f)) if night.is_some_and(|n| over_the_folder(&c.version, Some(f), n.began).is_some()) => local_now().map(|(_, m)| next_night(self.settings, m, install::now_secs())),
                 (Some(c), Some(_)) => next_try(&gate, self.settings, local_now().map(|(_, m)| m), install::now_secs(), woken_at(&c.version)),
                 _ => None,
             };
@@ -1687,7 +1762,7 @@ mod tests {
     }
 
     fn facts() -> GateFacts {
-        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None, till_turn: Some(TillTurn { held: false, install_secs_ago: None }), background_tasks: 0, backups: None }
+        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None, till_turn: Some(TillTurn { held: false, install_secs_ago: None }), background_tasks: 0, backups: None, backups_again: false }
     }
 
     #[test]
@@ -2285,7 +2360,7 @@ mod tests {
         assert!(!holds_night_restart(&s), "a failing update never holds the night restart");
         // Outside the window it still says it is failing, and why it waits; the tills' count stays.
         let closed = Gate::Closed { reason: "outside the maintenance window".into(), busy: false, by: By::Other };
-        let seven = Deferrals { version: "0.1.913".into(), windows: (1..=7).map(|d| format!("2026-11-{d:02}")).collect(), in_the_way: None };
+        let seven = Deferrals { version: "0.1.913".into(), windows: (1..=7).map(|d| format!("2026-11-{d:02}")).collect(), ..Default::default() };
         let s = status_of(&look(Some(&c), &closed, &seven, Some(&failed), None));
         assert_eq!((s["state"].as_str(), s["reason"].as_str()), (Some("failing"), Some("outside the maintenance window")));
         assert_eq!((s["blockedWindows"].as_u64(), s["alarm"].as_bool()), (Some(7), Some(true)));
@@ -2508,7 +2583,7 @@ mod tests {
         assert_eq!(gate(&GateFacts { desktop: None, ..facts() }), Gate::Open);
         // Each such closure counts toward the alarm, the till named in the status's reason.
         let c = candidate("0.1.17");
-        let d = Deferrals { version: "0.1.17".into(), windows: (1..=7).map(|n| format!("2026-12-{n:02}")).collect(), in_the_way: None };
+        let d = Deferrals { version: "0.1.17".into(), windows: (1..=7).map(|n| format!("2026-12-{n:02}")).collect(), ..Default::default() };
         assert!(matches!(offer_step(Some(&c), &closed, false, None), OfferStep::Count(v) if v == "0.1.17"));
         let st = status_of(&look(Some(&c), &closed, &d, None, None));
         assert_eq!((st["state"].as_str(), st["alarm"].as_bool(), st["blockedWindows"].as_u64()), (Some("deferred"), Some(true), Some(7)));
@@ -2800,6 +2875,93 @@ mod tests {
             }
             assert_eq!((woken, d.windows.len(), d.in_the_way.unwrap().by.as_str()), (vec![3], 2, "backupHangs"), "{prepared:?}");
         }
+    }
+
+    /// #1883: a server that is on from 08:00 to 23:00, and a backup that hangs anew each morning, so that none is a day old in the window. It
+    /// holds two nights and is said to hang in the second; in the third the update begins, and the drain goes past it too.
+    #[tokio::test]
+    async fn a_backup_that_hangs_anew_each_day_holds_no_update_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let (u, _) = owing(dir.path(), |_| Ok(()));
+        let root = Root(dir.path().join("offer"));
+        let u = Updates { root: Some(root.clone()), ..u };
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let c = candidate("2.0.0");
+        // Hung since 08:05, and begun anew at 22:20, when this one was turned on.
+        for since in [8 * 60 + 5, 22 * 60 + 20] {
+            for prepared in [true, false].map(|handover| install::Preparing { version: "2.0.0".into(), handover, ..Default::default() }) {
+                let (mut d, mut woken, mut said) = (Deferrals::default(), vec![], vec![]);
+                let _ = std::fs::remove_file(&u.deferrals_file);
+                for n in 0..5_i64 {
+                    let (day, mut last) = (date(2026, 12, 1) + time::Duration::days(n), None);
+                    for minutes in (since.max(22 * 60)..23 * 60).step_by(5) {
+                        let api = serde_json::json!({ "posOpen": 0, "fiscalInFlight": 0, "tillTurn": { "held": false }, "backupsInWorkSecs": [(minutes - since) * 60] });
+                        let gates = u.met(Gates::of(&u.facts(&api, Some((day, minutes)), None), Some(Ok(()))));
+                        let held = u.look_at_the_offer("1.0.0", Some(day), Some(&c), Some(&prepared), &wake_gate(&gates, Some(&prepared)), Some(Night { day, began: 0 }), &mut d, &mut last);
+                        if matches!(held.step, OfferStep::Wake(_)) {
+                            woken.push(n + 1);
+                            // The helper asks again after its own backup.
+                            assert_eq!(Gates::of(&u.facts(&api, Some((day, minutes)), None), Some(Ok(()))).restart, Gate::Open);
+                            assert_eq!(Deferrals::load(&dir.path().join("data")).past_a_backup(Some(day)), Some(1800));
+                        }
+                    }
+                    said.push(d.in_the_way.clone().unwrap().by);
+                }
+                assert_eq!((woken, &said[..2]), (vec![3, 4, 5], &["backupRuns".to_string(), "backupHangs".to_string()][..]), "{since} {prepared:?}");
+            }
+        }
+        // A night that found the gate open between two that a backup held: none is said to hang, and each is waited for.
+        let mut d = Deferrals::default();
+        let runs = Gate::busy(By::BackupRuns, "x").cause();
+        for (n, cause) in [(1, &runs), (2, &None), (3, &runs)] {
+            u.count_window(&mut d, "2.0.0", date(2026, 12, n), cause.is_some(), cause.as_ref());
+        }
+        assert_eq!((d.nights_by_backup(Some(date(2026, 12, 4))), d.past_a_backup(Some(date(2026, 12, 4)))), (1, None));
+        assert_eq!(d.past_a_backup(None), None, "nothing is gone past by day");
+    }
+
+    /// #1883: a try that ended since the backup folder does not answer: that night is over for the version, its window counts and names the
+    /// folder, and the next night tries again. So for the restart that follows a handover.
+    #[tokio::test]
+    async fn a_folder_that_does_not_answer_ends_the_night_and_is_named() {
+        static WOKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let (u, owed) = owing(dir.path(), |_| {
+            WOKEN.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let root = Root(dir.path().join("offer"));
+        let u = Updates { root: Some(root.clone()), ..u };
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let why = r"not switched to: no backup was taken first: the backup did not complete: shop: the backup folder does not answer: \\nas\lgr. Turn on";
+        let now = install::now_secs();
+        let tried = |why: &str| LastAttempt { at: now - 7200, ..LastAttempt::failed("2.0.0", why) }.save(&root).unwrap();
+        let tonight = Some(Night { day: date(2026, 12, 7), began: now - 10_000 });
+        let the_next = Some(Night { day: date(2026, 12, 8), began: now - 60 });
+        let c = candidate("2.0.0");
+        let mut d = Deferrals::default();
+        let mut offer = |night| {
+            let before = WOKEN.load(Ordering::SeqCst);
+            // Woken two hours ago: any other failure is tried again by now.
+            let mut last = Some(("2.0.0".to_string(), Instant::now().checked_sub(Duration::from_secs(7300)).unwrap(), now - 7300));
+            u.look_at_the_offer("1.0.0", Some(date(2026, 12, 8)), Some(&c), None, &Gate::Open, night, &mut d, &mut last);
+            (WOKEN.load(Ordering::SeqCst) - before, d.windows.len(), d.in_the_way.clone().map(|w| w.by))
+        };
+        tried("no backup: the disk is full");
+        assert_eq!(offer(tonight), (1, 0, None));
+        tried(why);
+        assert_eq!(offer(tonight), (0, 1, Some("backupFolder".into())));
+        assert_eq!(offer(the_next).0, 1, "the next night");
+
+        let mut d = Deferrals::default();
+        let mut follows = |night| {
+            let (before, mut last) = (WOKEN.load(Ordering::SeqCst), None);
+            u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night), &mut d, &mut last, "now");
+            (WOKEN.load(Ordering::SeqCst) - before, d.windows.len(), d.in_the_way.clone().map(|w| w.by))
+        };
+        assert_eq!(follows(tonight), (0, 1, Some("backupFolder".into())));
+        assert_eq!(follows(the_next).0, 1);
+        assert_eq!(next_night(Settings::default(), 23 * 60, 1_000_000_020), 1_000_000_020 - 0 + 23 * 3600);
     }
 
     /// FR-20.150: the restart that follows a handover: a wake that a backup met is made again at the first look after it.

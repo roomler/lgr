@@ -31,8 +31,15 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), 
 - ⚠ **Nothing holds an update for good**: what began before the window before did is left out, by one measure
   (`night_restart.rs#held_a_window`), in both gates and in the drain (`handover.rs#Past`). A gate that waits for a new kind of work takes
   that work's age from the API, never a count alone, and the drain leaves out what the gate does, or each try is called off.
-- ⚠ **What puts a version back waits for no backup** (`go_back`, `back_with`). `update apply` waits for one, half an hour at most
-  (`helper.rs#wait_for_the_backups`), or not at all with `--no-wait`.
+- ⚠ **What puts a version back asks no gate** (`go_back`, `back_with`), and is made at once where the version that failed answers nothing.
+  While that one still answers, a backup at work delays it: each try of the handover in reverse is called off by it, an old one too
+  (`handover.rs#Past::of`), about a minute and a half in all, and the restart after them waits up to 5 minutes (`World::quiet`) for one a person started.
+- **`update apply` waits for a backup**, half an hour at most (`helper.rs#wait_for_the_backups`), or not at all with `--no-wait`. ⚠ A look
+  with no answer is None, never "no backup": it is asked again, then said.
+- ⚠ **A backup that hangs anew each day is never a window old** (#1883): after two nights that one held (`Deferrals::by_backup`), one is
+  waited for half an hour at most, in the gates and in the drain (`past_a_backup`, one rule for both).
+- ⚠ **No update without the backup before it, and that one always answers** (`backupBeforeUpdate`, 110 minutes, under the helper's two hours).
+  A failure by the words `FOLDER_SILENT` ends the night for that version (`updates.rs#over_the_folder`): each try is a download.
 - ⚠ **A try called off counts its window** (`updates.rs#called_off`): the gate was open at every look, so nothing else would tell anyone.
   It knows such an attempt by `install::NOT_HANDED_OVER`: say it with that word.
 - ⚠ **A restart, once written, stays the version's kind.** The supervisor wakes for that gate alone, so a kind that changed at each

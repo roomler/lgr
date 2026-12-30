@@ -621,7 +621,7 @@ export function returnFailedOf(update: any): { version: string; from: string } |
 }
 
 /** FR-20.146: by what an owner does about it, as the server says it (`updates.rs#By`). */
-const IN_THE_WAY = ['tills', 'desktop', 'backup', 'backupRuns', 'backupHangs', 'off', 'other'] as const
+const IN_THE_WAY = ['tills', 'desktop', 'backup', 'backupRuns', 'backupHangs', 'backupFolder', 'off', 'other'] as const
 
 /** FR-20.146: what kept the last maintenance window from an update that waits; a word this does not know is `other`. */
 export function inTheWayOf(update: any): { by: (typeof IN_THE_WAY)[number]; why: string } | undefined {

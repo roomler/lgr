@@ -443,7 +443,10 @@ The packages install a version beside the others and point the service at it (FR
 - **Two versions stay on disk:** the one that runs and the one before it.
 - `lgr-server update status`: what runs, what is known good, what failed and what is on disk.
 - **Before every switch a backup is taken** of every org on the server, where its backups go. No
-  backup, no switch. `lgr-server backup now` takes the same one by hand.
+  backup, no switch. `lgr-server backup now` takes the same one by hand. Where the backup folder
+  does not answer (a share that is down), the update is not made that night: the status page names
+  the folder, and the next night tries again. Turn on the device it is on, or connect it again. To
+  update without that backup: `lgr-server update apply … --no-backup`.
 - **The database inside a version.** MongoDB keeps, in the data, the release that data is
   compatible with. A newer MongoDB opens the data of the release before it, and the server raises
   that version only once the new version is confirmed (the 5 clean minutes above): until then the

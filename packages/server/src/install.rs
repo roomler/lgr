@@ -723,6 +723,10 @@ pub const BACKUPS: [(&str, &str); 7] = [
     ("control", "/backup"),
 ];
 
+/// #1883: how the API says that a backup failed because its folder did not answer (`backup-folder.ts`), the folder behind it. The unit
+/// test above holds the two together.
+pub const FOLDER_SILENT: &str = "the backup folder does not answer: ";
+
 /// Whether work of this name is one of [`BACKUPS`].
 pub fn is_a_backup(what: &str, name: &str) -> bool {
     BACKUPS.contains(&(what, name))

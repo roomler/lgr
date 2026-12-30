@@ -34,6 +34,12 @@ impl Beside {
         crate::night_restart::night_of(date, minutes, self.window).map(|(_, open)| Duration::from_secs(open + 24 * 3600))
     }
 
+    /// #1883: how old a backup is that the gate goes past though it held no whole window (`updates.rs#Deferrals::past_a_backup`).
+    pub fn past_a_backup(&self) -> Option<Duration> {
+        let (date, minutes) = crate::updates::local_now()?;
+        crate::updates::Deferrals::load(&self.data).past_a_backup(crate::updates::window_day(date, minutes, self.window)).map(Duration::from_secs)
+    }
+
     pub fn window_now(&self) -> Option<String> {
         let (date, minutes) = crate::updates::local_now()?;
         crate::updates::window_day(date, minutes, self.window).map(|day| day.to_string())

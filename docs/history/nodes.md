@@ -7,13 +7,38 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A backup folder that does not answer (2026-12-30, FR-20.151, #1883)
+
+**The requirement (FR-20.151):** a backup ends though the folder it is copied to (`BACKUP_LOCAL_PATH`, a share) no longer answers. The one before
+an update has a limit: over it, the try fails, the update says which folder does not answer and what to do, in the reader's language, and the next
+night tries again. No update is made without that backup but by a person (`update apply --no-backup`). A backup that hangs anew each day holds no
+update for good. `update apply` never takes a look that was not answered for "no backup".
+
+- **Before**, the copy to the share had no limit. The night's backup hung, and so did the one before the update: the helper gave up after two
+  hours, each night, and the page said that the update fails and not why.
+- **A visit to the folder is given up after five minutes with no step done** (`backup-folder.ts`), never by its whole time: a night's files are
+  gigabytes. The night's backup is then complete with a copy it has not, as with an unplugged drive. A call that hangs in the kernel cannot be ended
+  and keeps one thread of the API. While it is there no other visit begins, so one is lost, not one a night; once it comes back
+  its half copy goes and the folder is used again.
+- **The backup before an update answers within 110 minutes, whatever hangs**, and one given up that still runs is not joined by another. A
+  folder that does not answer fails it, though the bundle lies on the server's own disk.
+- **The night is over for that version** (`updates.rs#over_the_folder`): each try is a download. Its window counts, `inTheWay` says
+  `backupFolder`, and the page shows what to do from the first night. The restart that follows a handover goes by the same.
+- **A server that is off at night** ends a hanging backup each evening, so none grew old enough to be left out: 27 windows of 27, with the advice to
+  move the backup. Now two nights that a backup held, with no open gate between them, are enough (`Deferrals::by_backup`): the second says that
+  it hangs, and from the third on a backup is waited for half an hour at most, in the drain too.
+- **A look at the backups with no answer** ended the wait of `update apply` in silence. It is asked again for half a minute, then said.
+- **Known limits**: a task or a request that a person starts anew each day and that hangs (a backup made on the page) still shuts the restart's gate as a
+  task, and holds a drain as a request on its way. The version that makes the first update to this one is the old one, without any of it.
+- **Not yet seen**: a real share that hangs. A pipe that nobody reads stands for it on Linux (`backup-folder-hangs.flow.test.ts`).
+
 ## An update waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
 
 **The requirement (FR-20.150):** a switch to a new version, by a handover or by a restart, and the restart that follows a handover, do not
 begin while a backup or a restore is at work, and begin once it has ended, inside the window. One that hangs holds no update for good: once
 it has held a whole window it is left out, and the page and the alarm say that it hangs. A window in which every try was called off counts
 for the alarm, and the server's page says why. A backup never waits for an update. A person's `update apply` says what is at work and
-waits for it, half an hour at most, or goes on with `--no-wait`. What puts a version that failed back waits for no backup.
+waits for it, half an hour at most, or goes on with `--no-wait`. What puts a version that failed back asks no gate.
 
 - **Before**, a nightly backup longer than the drain's 5 s called the handover off, and the next try came an hour after that wake. A
   short window at the backup's hour could pass so every night, and nobody was told: the gate was open at each look, so no window counted.
@@ -29,6 +54,9 @@ waits for it, half an hour at most, or goes on with `--no-wait`. What puts a ver
   drain too. From a day on it is said to hang (`By::BackupHangs`), with the one thing that ends it: a restart of the server.
 - A try called off counts its window by what the state and the last attempt say (`updates.rs#called_off`), and the page says the nights
   beside "fails to install" too.
+- **A way back beside a backup** (corrected with #1883; "waits for no backup" was not so): it is made at once where the version that failed answers
+  nothing. While it still answers, the backup calls off each try of the handover in reverse, up to a minute and a half in all, and
+  the restart after them waits up to 5 minutes for a backup that a person started.
 - **Known limits**: a backup that begins after the last gate, in the seconds before a restart's stop or while the helper waits for a receipt
   after `update apply` marked its version, is cut. A package's install that switches at once (the MSI) asks for no backup at work, and neither does the
   night's restart for replaced libraries where no update owes one.

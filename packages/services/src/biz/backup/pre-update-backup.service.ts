@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { BackupRun, Org } from 'db/models'
 import { homeScope } from 'db/home/home'
+import type { BackupDestinationResult } from './backup-destinations.service.js'
+import { BackupFolderSilent, folderAt } from './backup-folder.js'
 import { roomBeforeUpdate, roomOfNights } from './backup-room.js'
 import { runBackupForOrg } from './backup-runner.service.js'
 import { asABackup } from './backups-in-work.js'
@@ -80,12 +82,50 @@ export async function roomForUpdate(version: { peakBytes: number; staysBytes: nu
 /** The same backup, asked for by a person (`lgr-server backup now`): an update waits for it, as for any other (FR-20.150). */
 export const backupByHand = (): Promise<PreUpdateBackup> => asABackup(() => backupBeforeUpdate())
 
+/** How long the whole of it may take. ⚠ Under the two hours for which the supervisor and its helper wait, so that they hear why. */
+export const beforeUpdate = { limitMs: 110 * 60_000 }
+/** Those that were given up and have not ended. */
+const left = new Set<Date>()
+
+/**
+ * #1883: it answers in time, whatever hangs. ⚠ A copy that the backup folder does not take fails it, though the bundle is on this server's
+ * disk: the update waits for the backup that belongs before it, the next night tries again, and a person may go on without
+ * (`update apply --no-backup`). One given up that still hangs is not joined by another.
+ */
 export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBackup> {
   const orgs = await orgsHere()
+  const runs: PreUpdateBackup['runs'] = []
+  const failed = (org: any, reason: string) => runs.push({ orgId: String(org._id), slug: org.slug, status: 'failed', reason })
+  const said = () => ({ ok: runs.every(r => r.status !== 'failed' && r.status !== 'not_run'), runs: [...runs] })
+  const [before] = left
+  if (before && orgs.length) {
+    failed(orgs[0], `the backup before an update that began at ${before.toISOString()} has not ended: restart the server at a quiet moment`)
+    return said()
+  }
+  const over = new AbortController()
+  const taking = backUpEach(orgs, now, runs, over.signal)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), beforeUpdate.limitMs) })
+  try {
+    if ((await Promise.race([taking, late])) !== 'late') return said()
+  } finally {
+    clearTimeout(timer)
+  }
+  const folder = folderAt(over.signal)
+  failed(orgs[Math.min(runs.length, orgs.length - 1)], folder ? new BackupFolderSilent(folder, ' in time').message : `the backup has not ended after ${Math.round(beforeUpdate.limitMs / 60_000)} minutes`)
+  const answer = said()
+  left.add(now)
+  void taking.finally(() => left.delete(now))
+  over.abort()
+  return answer
+}
+
+/** One after the other, each outcome put into `runs`: until one finds that the backup folder does not answer, or `signal` is aborted. */
+async function backUpEach(orgs: any[], now: Date, runs: PreUpdateBackup['runs'], signal: AbortSignal): Promise<void> {
   // One stamp for the whole run: the bundles of one update share it, and no other run does.
   const stamp = preUpdateStamp(now)
-  const runs: PreUpdateBackup['runs'] = []
   for (const org of orgs) {
+    if (signal.aborted) return
     const orgId = String(org._id)
     try {
       const { date } = orgLocalParts(now, zoneOrBulgarian(org.settings?.timezone)) // #1402: never UTC
@@ -101,18 +141,20 @@ export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBac
         olderGiveWay: true,
         // FR-20.126 (B47 mend): what the restore reads it by, never its file name (`restore-newer.ts`).
         reason: 'pre-update',
+        signal,
       })
+      const silent = outcome?.destinations?.find((d: BackupDestinationResult) => d.silent)
       runs.push({
         orgId,
         slug: org.slug,
-        status: outcome?.status ?? 'not_run',
-        reason: outcome?.reason,
+        status: silent ? 'failed' : outcome?.status ?? 'not_run',
+        reason: silent?.reason ?? outcome?.reason,
         filename: outcome?.filename,
         bytes: outcome?.bytes,
       })
+      if (silent) return
     } catch (e: any) {
       runs.push({ orgId, slug: org.slug, status: 'failed', reason: e?.message || 'the backup failed' })
     }
   }
-  return { ok: runs.every(r => r.status !== 'failed' && r.status !== 'not_run'), runs }
 }

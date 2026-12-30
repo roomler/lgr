@@ -278,6 +278,8 @@ async function takeBackup(
      * asked for costs nobody a night, it is refused in words.
      */
     olderGiveWay?: boolean
+    /** #1883: ends its visit to the backup folder. */
+    signal?: AbortSignal
     /**
      * Called with (percent, message, stage) so a `BackgroundTask` can show progress (FR-13.29). `message` is the
      * log line; `stage` is the same step as a code, for a screen to say in its own language (`BackupStage`).
@@ -415,6 +417,7 @@ async function takeBackup(
       // a download per org per night to learn the same fact; never doing it is how "the API
       // returned 200" gets mistaken for "the bytes are there".
       verify: new Date().getUTCDay() === 1,
+      signal: opts.signal,
     })
 
     // #1283: an upload ended for a handover is not a destination that failed: recorded as one, the night would be done
