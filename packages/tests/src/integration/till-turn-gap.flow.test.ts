@@ -390,10 +390,11 @@ describe('#1845: the till\'s shell hears that the question is over later than th
     const shut = await shops(['a sale in cash', 'a storno', 'a payment of an invoice'])
     const all = [...asked, ...shut]
     const began = new Map<Shop, number>()
+    const ends: ReturnType<typeof setTimeout>[] = []
     asEachTakesItsTurn(all, async (s) => {
       began.set(s, performance.now())
-      if (shut.includes(s)) { s.shell.shut = true; return }
-      // ⚠ It ends by itself, but long after the cap: a wait with no cap prints then, late.
+      // ⚠ Each ends by itself, but long after the cap: a wait with no cap prints then, late, and is told by it.
+      if (shut.includes(s)) { s.shell.shut = true; ends.push(setTimeout(() => { s.shell.shut = false }, 2 * ASKING_WAIT_MS)); return }
       await DesktopRollout.create({ orgId: s.w.oid, version: V, yeses: [{ name: QUESTION, desktopId: s.till.row._id, deviceIds: [s.w.deviceId], at: new Date(), until: new Date(Date.now() + 2 * ASKING_WAIT_MS) }] } as any)
     })
     const got = await Promise.all(all.map(async (s) => {
@@ -403,6 +404,7 @@ describe('#1845: the till\'s shell hears that the question is over later than th
       return [s.name, String(failure(out) ?? await onRecord(s.w)).includes('is updating'), took >= ASKING_WAIT_MS && took < ASKING_WAIT_MS + 2_000 ? 'in time' : took, prints(s.w) - opened, await statusOf(s.w)]
     }))
     expect(got).toEqual(all.map(s => [s.name, true, 'in time', 0, 'online']))
+    ends.forEach(clearTimeout)
     await DesktopRollout.deleteMany({})
     for (const s of all) {
       s.shell.shut = false

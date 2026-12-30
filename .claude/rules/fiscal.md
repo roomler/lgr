@@ -70,6 +70,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **A document its door let through waits for a question to end, and never prints over one** (#1845, `device-turn.ts#updateRefuses`): the
   hub's note that it asks (`deviceRefusal`: `{ asking }`) comes before the answer, and refused such a sale its receipt, paid. Its mark makes the
   answer a no; it prints once the record and the process's part refuse nothing. What no door marked is refused at once, as by a yes that was said.
+- ⚠ **A command the till's shell refused for its update goes out again, inside that same 20 s** (#1845, `device-turn.ts#throughTill`): LGR
+  Desktop 0.1.18 carries none until it HEARS that its question is over, later than the record says so. Only `TILL_SHUT_WORDS`, word for word: it is
+  said before the port. After any other failure the device may have the command. A new bridge driver sends through it; the printer is not marked
+  in error for it (`refusedByShell`).
 - ⚠ **The hub sells on no till whose printer it has reason to believe shut** (#1540): the hub's refusal outlasts the
   shell's. A sealed yes refuses the till's DEVICES past its 2 minutes, until the till is heard (`turnRefuses`,
   `till-turn-shut.ts#keepShut`, `takenBack`); the shell opens its printer BEFORE it says so. A new way to end a turn at a

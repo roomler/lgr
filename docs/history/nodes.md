@@ -785,6 +785,22 @@ turn until the question is over (20 seconds at most, `ASKING_WAIT_MS`) and print
 because with more than one API process that question may still become a yes (a bridge away for a moment): then it is refused, as before.
 A part of a question that is over, left in the process that holds the device, holds it back the same way and refuses it no more.
 
+**And the shell of 0.1.18 hears later than the record** (2026-12-30, #1845). That shell carries no command from the moment it sends its second
+question until it hears the answer (later ones do, #1540); the receipt went out within 50 ms of the record being free. The "0 of 300" above
+holds for the later shells. With a simulated shell of 0.1.18, on the eight paths that owe a receipt, receipts printed of 8, in two runs:
+
+| The answer reaches the shell after | 0 ms | 40 ms | 150 ms | 400 ms | 2 s |
+|---|---|---|---|---|---|
+| before | 8, 5 | 8, 8 | 3, 4 | 0, 0 | 0, 0 |
+| now | 8, 8 | 8, 8 | 8, 8 | 8, 8 | 8, 8 |
+
+Its refusal is the fact that says it has not heard: `till_updating`, answered before anything reaches the port (`desktop-v0.1.18`,
+`bridge.rs#relay`; no other place in it says so). The same frame goes out again every 50 ms until the shell takes it, for a document its door let
+through and inside the turn's one wait of 20 seconds (`throughTill`), also between two commands of a receipt that had begun when the question was
+sent. After any other failure nothing is repeated that was not before. The device's row is not marked "error" by it, which was so for sales and
+stornos. A day with no update reads and waits nothing more. What it costs: at a 0.1.18 whose printer stays shut while the hub refuses nothing, the
+cashier is told after 20 seconds, not at once.
+
 ## The till's printer and the hub's sale never disagree (#1540), a turn that installed nothing asks for no proof (#1541)
 
 Found by the two-till field run `b56j` (2026-12-22, server 0.1.17). A till had its yes, installed nothing, and its

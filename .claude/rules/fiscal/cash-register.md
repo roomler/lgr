@@ -255,7 +255,7 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   fits. Not `_id` order: a claim that writes then reads cannot know what is written after its read, so
   two pods could both pass (§7). R3's partial storno feeds it with `takeBudget`.
 - ⚠ **The newest receipt goes first by its moment, then by its id (`newestFirst`, #1852), never by the id alone**: an id knows the second, and its
-  counter begins again from zero. The money (`drawOn`) and the device asked (`devicesThatCite`) read the one order.
+  counter begins again from zero. The money (`drawOn`), the device asked (`devicesThatCite`) and what a refusal names (`onOtherDevice`, `whyNoCitation`) read the one order.
 
 - ⚠ **`unknown` on a storno is held (`holdInDoubt`), never voided, never printed again.** It keeps its
   claim and hold, books nothing, holds the close (`HOLDS_THE_CLOSE`), counts nowhere (`stornoUnproved`,
