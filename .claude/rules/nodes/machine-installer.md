@@ -29,6 +29,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   and the shell could not see that the installer is over.
 - ⚠ **What the shell does after "go on" rests on that object alone** (`outside.rs`): there, nothing is said and nothing printed; gone, the program on
   the disk is started, once a question. No word is decided before that look (`SETTLED`), or the till would sell for a second and then leave.
+- ⚠ **A program never asks Windows for the version at its own path**: the loader answers from the image in memory, so a shell whose file was replaced
+  finds itself there and never starts the new one. `rollback::file_version` reads the file's bytes. No stand-in shows this, `desktop-msi.yml` does.
 - ⚠ **The new shell is started before the old one leaves, never the other way round**, and waits for its end: a program that does not start
   must leave a till that runs. An installer this shell only missed (`Missed`) restarts nothing.
 - ⚠ **Files are changed or the till sells, never both, and one word decides it**: the installer's `begins` against the shell's `take_back`. A new

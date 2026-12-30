@@ -223,3 +223,30 @@ fn an_installer_that_stood_still_is_called_off_and_the_till_carries_again_while_
     assert!(!update::read_turn(&t.path).refuses());
     assert_eq!(ask::begins(&t.word), Err(State::TakenBack));
 }
+
+/// ⚠ Windows answers a program that asks for the version at its OWN path from its image in memory: a shell whose file an
+/// installer replaced would read itself there, find nothing new and never start the new one (the real shell, on a runner).
+#[cfg(windows)]
+#[test]
+fn a_program_whose_file_was_replaced_reads_the_new_one() {
+    const CHILD: &str = "LGR_B59_REPLACED";
+    let here = std::env::current_exe().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        let dir = std::env::temp_dir().join(format!("lgr-b59-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("shell.exe");
+        std::fs::copy(&here, &copy).unwrap();
+        let test = "outside::tests::a_program_whose_file_was_replaced_reads_the_new_one";
+        let ran = std::process::Command::new(&copy).args([test, "--exact"]).env(CHILD, "1").output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let (cmd, own) = (Path::new(r"C:\Windows\System32\cmd.exe"), crate::rollback::file_version(&here));
+    std::fs::rename(&here, here.with_extension("old")).unwrap();
+    std::fs::copy(cmd, &here).unwrap();
+    let on_disk = crate::rollback::file_version(&here);
+    assert!(on_disk.is_some() && on_disk != own, "{on_disk:?}, itself {own:?}");
+    assert_eq!(on_disk, crate::rollback::file_version(cmd));
+}

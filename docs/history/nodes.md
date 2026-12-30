@@ -264,7 +264,9 @@ once a shell has acknowledged its question: it goes on by that shell's word, or 
   takes it in, and `check-msi.ps1` refuses an MSI without the actions, in another order, or with a DLL that is not ours. The bundler leaves a
   fragment out without a word when no feature names it. The per-user installer is the same script and the same files with it and without it.
 - **`desktop-msi.yml`** builds that MSI unsigned around two builds of the real shell and installs it as SYSTEM over the shell that runs, enrolled at
-  the stub hub.
+  the stub hub. **Found there:** the shell asked Windows for the version of the file it runs from, which answers from memory, so after a good install
+  the old one found itself, said the install was called off and went on. It reads the file's bytes now (`rollback.rs#file_version`). The released
+  0.1.18 is the older shell in it, and Y's start guard starts it from `previous\`. The till's user is the runner's own there: another one gets no window.
 
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 
