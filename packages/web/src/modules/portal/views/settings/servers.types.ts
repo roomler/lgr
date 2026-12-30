@@ -23,7 +23,7 @@ export interface ServerRow {
     diskFreeBytes?: number
     apiOk?: boolean
     /** #952: `failing` carries the helper's last `error`, `failedAt` and `nextTryAt` (none from an older server). */
-    update?: { state?: string; available?: string; reason?: string; blockedWindows?: number; alarm?: boolean; error?: string; failedAt?: string; nextTryAt?: string; returnFailed?: { version: string; from: string }; lastStep?: boolean }
+    update?: { state?: string; available?: string; reason?: string; blockedWindows?: number; alarm?: boolean; error?: string; failedAt?: string; nextTryAt?: string; returnFailed?: { version: string; from: string }; lastStep?: boolean; inTheWay?: { by: string; why: string } }
     nightRestart?: { since?: string; waiting?: string; blockedNights?: number; alarm?: boolean }
     errorAnswers?: ErrorAnswers
   } | null

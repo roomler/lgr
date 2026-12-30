@@ -162,6 +162,31 @@ describe('a server\'s own status page (FR-20.130)', () => {
     }
   })
 
+  it('says with the alarm what was in the way at night, whatever the gate says by day, and what to do, in every language (FR-20.146)', () => {
+    const why = 'no backup: the disk is full'
+    for (const lang of LANGUAGES) {
+      const t = wordsOf(lang)
+      for (const lastStep of [true, false]) {
+        const u = { state: 'deferred', available: '0.1.20', reason: 'outside the maintenance window', lastStep, blockedWindows: 7, alarm: true }
+        const lines = ['tills', 'desktop', 'backup', 'off', 'other'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
+        expect(new Set(lines).size).toBe(5)
+        for (const [i, line] of lines.entries()) {
+          expect(line).toContain('7')
+          expect(line).not.toContain('servers.')
+          expect(line).not.toContain('{')
+          expect(line.includes(why)).toBe([1, 2, 4].includes(i))
+          // Never that tills alone kept it out, where the server says what did.
+          expect(line).not.toContain(t('servers.updateAlarm', { n: 7 }))
+        }
+        // A word of a newer server; and an older one that says none.
+        expect(updateLine({ ...u, inTheWay: { by: 'moon', why } }, t)).toBe(lines[4])
+        expect(updateLine({ ...u, inTheWay: null }, t).endsWith(t(lastStep ? 'servers.updateLastStepAlarm' : 'servers.updateAlarm', { n: 7 }))).toBe(true)
+        // Before the alarm the line is what it was.
+        expect(updateLine({ ...u, alarm: false, inTheWay: { by: 'tills', why } }, t)).toBe(updateLine({ ...u, alarm: false }, t))
+      }
+    }
+  })
+
   it('says since when a restart waits only where that is known', () => {
     const cannot = 'this server cannot tell whether Windows waits to restart the machine: the key is shut'
     for (const locale of LANGUAGES) {

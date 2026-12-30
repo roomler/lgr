@@ -6593,6 +6593,14 @@
     "updateAlarm": "kept out by open tills for {n} nights",
     "updateLastStep": "{version} serves; the last step of its update, a restart of the server, waits: {reason}",
     "updateLastStepAlarm": "for {n} nights: no newer version installs before it",
+    "updateAlarmNights": "for {n} nights",
+    "updateInTheWay": {
+      "tills": "in the last of these nights a till was left open. Close the tills in the evening",
+      "desktop": "in the last of these nights a till had an older desktop app ({why}). Update it there, or revoke a till that is gone",
+      "backup": "in the last of these nights no backup could be made ({why}). Put that right, and the rest follows by itself",
+      "off": "automatic updates are off. Turn them on, or restart the server at a quiet moment",
+      "other": "in the way in the last of these nights: {why}. Restart the server at a quiet moment"
+    },
     "updateFailing": "{version} fails to install: {error}",
     "updateNextTry": "next try {when}",
     "returnFailed": "{from} did not run after the way back to it, and {version} failed after the return: the server stays on {version} and changes nothing by itself. At the server's computer, mend what stops it and restart the service, or install a newer version",

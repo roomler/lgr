@@ -620,9 +620,18 @@ export function returnFailedOf(update: any): { version: string; from: string } |
   return r?.personNeeded === true && version && from ? { version, from } : undefined
 }
 
+/** FR-20.146: by what an owner does about it, as the server says it (`updates.rs#By`). */
+const IN_THE_WAY = ['tills', 'desktop', 'backup', 'off', 'other'] as const
+
+/** FR-20.146: what kept the last maintenance window from an update that waits; a word this does not know is `other`. */
+export function inTheWayOf(update: any): { by: (typeof IN_THE_WAY)[number]; why: string } | undefined {
+  const why = str(update?.inTheWay?.why, 200)
+  return why ? { by: IN_THE_WAY.find(k => k === update.inTheWay.by) ?? 'other', why } : undefined
+}
+
 /**
  * FR-20.20 (plan step P1-8e): what a master says about its own updates, kept for the Servers page:
- * what runs, what waits, why, and the alarm after seven windows kept out by open tills.
+ * what runs, what waits, why, and the alarm after seven windows, with what was in the way in the last (`inTheWay`).
  */
 function sanitizeUpdate(u: any, at: Date) {
   if (!u || typeof u !== 'object') return undefined
@@ -637,6 +646,7 @@ function sanitizeUpdate(u: any, at: Date) {
     returnFailed: returnFailedOf(u),
     // FR-20.146: what waits is the restart that follows a handover to `available`, which serves already.
     lastStep: u.lastStep === true || undefined,
+    inTheWay: inTheWayOf(u),
   }
 }
 
@@ -789,7 +799,7 @@ export function nodeToWire(n: any) {
                 state: n.health.update.state, available: n.health.update.available, reason: n.health.update.reason, blockedWindows: n.health.update.blockedWindows, alarm: !!n.health.update.alarm, supto: n.health.update.supto, suptoWaiting: n.health.update.suptoWaiting,
                 // #952: a failing update's error and its next try.
                 error: n.health.update.error, failedAt: n.health.update.failedAt, nextTryAt: n.health.update.nextTryAt,
-                returnFailed: n.health.update.returnFailed, lastStep: n.health.update.lastStep,
+                returnFailed: n.health.update.returnFailed, lastStep: n.health.update.lastStep, inTheWay: n.health.update.inTheWay,
               }
             : undefined,
           // #356/#380: the conflict itself is an alarm (`node-alarms.ts`); this is what the row says.

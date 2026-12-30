@@ -14,7 +14,7 @@ paths:
 Part of [`nodes.md`](../nodes.md), the rule of its area: the server under launchd: its two LaunchDaemons, a stop, a restart, what is counted as a crash, the Mac's CI
 Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). How it differs from Linux: [`docs/architecture/nodes.md`](../../../docs/architecture/nodes.md).
 
-## On macOS (FR-20.141)
+## On macOS (FR-20.147)
 
 - ⚠ Never `kickstart -k`, `bootout` or `ExitTimeOut` for a stop that must be seen through: launchd caps the limit at 60 s, whatever the
   plist says, and then kills. The helper asks with `launchctl kill SIGTERM`.

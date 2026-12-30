@@ -1,5 +1,5 @@
 #!/bin/bash
-# FR-20.141 (B26): a master's server on a real macOS, under the real launchd. Run by
+# FR-20.147 (B26): a master's server on a real macOS, under the real launchd. Run by
 # .github/workflows/server-macos.yml, as a person who may sudo, on a machine that is thrown away.
 #
 #   scripts/macos-service-lane.sh <lgr-server> <server package> <bun> <mongod> <the crate's test program>

@@ -1,4 +1,4 @@
-# FR-20.141 (B26): the supervisor on a Mac: its lint, its tests, and a server installed under launchd.
+# FR-20.147 (B26): the supervisor on a Mac: its lint, its tests, and a server installed under launchd.
 #
 # ⚠ A hosted macOS minute costs ten. So the Mac starts only for a pull request that changed the crate,
 # and once for each content of the crate: a push that leaves `packages/server` as a green run saw it

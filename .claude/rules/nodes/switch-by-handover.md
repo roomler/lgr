@@ -103,6 +103,11 @@ The restart that follows (FR-20.146: when, `restart_that_follows.rs`; made, `hel
 - ⚠ **A try that failed is not made again for half an hour** (`follows.rs#FAILED_FOR`), whatever wakes the run: each is a backup.
 - **A window counts whatever shut the gate** (`UPDATE_AUTO=off`, a task, a lost restart), under a name of its own: nothing else says
   that a version stays unconfirmed. ⚠ `UPDATE_AUTO=off` makes no restart by itself, for replaced libraries neither.
+- ⚠ **By day the gate says only the clock**, so what kept the night is noted while it is open (`updates.rs#Deferrals::note`), a try that
+  failed over a till at another hour. A new reason of a gate names what its owner does (`By`), and each `By` has words in four languages.
+- ⚠ **Every stop and restart of the helper goes through `helper.rs#stop_for_switch` and `#restart`**, never `world` itself: they write first
+  that a start is owed (`install::StartOwed`), beside the state and never in it (a run compares the state whole).
+- ⚠ **A service manager that cannot be asked says nothing of the server** (`helper.rs#runs`): "stopped" there restarts one that serves.
 - ⚠ **The night's restart asks the helper, never in place** (`night_restart.rs#Decision::AskTheHelper`), at its own gate, once a night.
 - **The supervisor's own way back** (row 72) is marked at first sight and made at the gate. No way back leaves that state yet
   (`by_handover.rs#back` refuses), so it is held by tests alone.
