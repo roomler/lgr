@@ -7,6 +7,17 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A Mac that updates itself brings its definition along (2026-12-30, FR-20.149, B28, the lows of its review, #1067)
+
+- **A changed LaunchDaemon reached no Mac that updates itself.** Only `service install` wrote it, which a package runs and an update does not.
+  The known good version's update helper writes both now at the start of a run, as Linux's writes its drop-in. They count from the Mac's
+  next start. The environment an administrator added stays. The Mac's lane takes a key out and sees it come back, with nothing restarted.
+- **"No build for this Mac" was a failed attempt**: a helper started at a boot at night took an answer with no target for a broken one, and
+  wrote it down as an error. It is a look that found nothing to try.
+- The status's word for it is tested from lgrai.app's answer on. The Mac's install test is held to its prints by a test on any machine.
+- Both signatures of an update are asked in one place (`signatures.rs#verified`), and nothing else installs one. A wrong one of either is
+  refused by a test that a Linux and a Mac run. A real signed update on a Mac waits for the first two releases that carry its build.
+
 ## A Mac is offered its updates, and its lane takes them (2026-12-30, FR-20.149, B28, #1067)
 
 **The requirement (FR-20.149):** lgrai.app offers each platform its own build of a release and none that the release does not carry. A

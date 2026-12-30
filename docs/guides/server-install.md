@@ -212,6 +212,9 @@ carries a build for a Mac. Releases up to 0.1.18 carry none. The first one that 
 then on the server takes the later ones itself. When a newer release has no build for a Mac, `sudo lgr-server status` and lgrai.app's
 Servers page say so, and the server stays on its version.
 
+A release may also change how macOS starts the server. The server writes that down by itself, and it counts from the Mac's next restart.
+When a release's notes ask for it sooner, run `sudo lgr-server service install` with the shop closed: it restarts the server at once.
+
 **By hand**, and always so for a server that is not registered, which is not told that a new version is out: look at the releases,
 download the newer `.pkg` and install it as the first one. It leaves the running server alone: the new version runs from the service's
 next start. When it suits the shop:

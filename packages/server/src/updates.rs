@@ -765,11 +765,16 @@ pub struct Candidate {
     pub supto_waiting: Option<String>,
 }
 
+/// FR-20.149: an answer of lgrai.app's that names a release and no build of it for `target`.
+pub fn no_build(offer: &serde_json::Value, target: &str) -> bool {
+    offer["version"].is_string() && offer["targets"].is_object() && offer["targets"][target].is_null()
+}
+
 /// FR-20.149: the version of a release that is newer than what runs and carries no build for `target`: nobody installs it
 /// here, and "up to date" would not be so. lgrai.app answers a Mac with it (`server-release.service.ts`).
 fn without_ours(offer: &serde_json::Value, target: &str, running: &str) -> Option<String> {
     let v = offer["version"].as_str()?;
-    (offer["targets"].is_object() && offer["targets"][target].is_null() && version::is_upgrade(running, v)).then(|| v.to_string())
+    (no_build(offer, target) && version::is_upgrade(running, v)).then(|| v.to_string())
 }
 
 /// #952: the helper's last attempt, when it failed for `candidate` and the helper has not been woken
@@ -2027,6 +2032,44 @@ mod tests {
         assert_eq!(status_of(&look(None, &Gate::Open, &d, None, None))["state"], "up-to-date");
         // One it can install is what the status is about.
         assert_eq!(status_of(&Look { without_ours: Some("0.1.913"), ..look(Some(&c), &Gate::Open, &d, None, None) })["available"], "0.1.914");
+    }
+
+    /// FR-20.149: the same from lgrai.app's answer to the status, through the look itself.
+    #[tokio::test]
+    async fn a_look_that_finds_no_build_for_this_machine_says_so_on_the_status() {
+        let crate::https::testkit::Server { url, client } = crate::https::testkit::global(|_, path| match path {
+            "/api/node/v1/token" => (200, br#"{"accessToken":"t"}"#.to_vec()),
+            "/api/node/v1/server-release" => (200, br#"{"version":"1.1.0","targets":{"another-machine":{}}}"#.to_vec()),
+            _ => (404, vec![]),
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, data) = (Root(dir.path().to_path_buf()), dir.path().join("data"));
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        std::fs::create_dir_all(data.join("state")).unwrap();
+        let reg = crate::register::Registration { server: url, node_id: "n".into(), link_level: "full".into(), orgs: vec![], registered_at: 1 };
+        std::fs::write(crate::register::registration_file(&data), serde_json::to_string(&reg).unwrap()).unwrap();
+        let registrar = Arc::new(Registrar { data, client, wake: tokio::sync::Notify::new() });
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        let u = Arc::new(Updates::new(registrar, Settings { auto: true, ..Settings::default() }, (0, String::new()), sup.serving(), Some(root)));
+        // The minute before the first look, and then real time: a paused clock ends each call by its deadline.
+        tokio::time::pause();
+        let task = tokio::spawn(u.clone().run_from(sup.clone(), None, None));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        let mut said = serde_json::Value::Null;
+        for _ in 0..300 {
+            said = u.status.lock().unwrap().clone();
+            if !said.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        task.abort();
+        assert_eq!((said["state"].as_str(), said["available"].as_str()), (Some("deferred"), Some("1.1.0")), "{said}");
+        assert!(said["reason"].as_str().unwrap().contains("no build for this machine"), "{said}");
     }
 
     /// #952: `failing` only for the candidate, only while nothing was tried since, and never once an
