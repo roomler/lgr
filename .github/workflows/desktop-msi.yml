@@ -16,6 +16,8 @@ on:
       - 'packages/desktop/installer/wix/keep-previous.wxs'
       - 'packages/desktop/src-tauri/tauri.conf.json'
       - 'packages/desktop/src-tauri/src/outside.rs'
+      - 'packages/desktop/src-tauri/src/beside.rs'
+      - 'packages/desktop/src-tauri/src/rollback.rs'
       - 'packages/desktop/src-tauri/src/till_object.rs'
       - '.github/workflows/desktop-msi.yml'
   workflow_dispatch:
