@@ -220,4 +220,54 @@ test.describe('a master\'s status page', () => {
       rmSync(`${statusFile}.frozen`, { force: true })
     }
   })
+
+  // FR-20.152 (B48): the way back to the version before, asked here. The file says what a supervisor writes of it
+  // (`way_back_page.rs`); no update helper runs in this stack, so the ask stands, as one does until the helper takes it.
+  test('the way back is asked with a reason, after what it does is said, and then stands', async ({ page }) => {
+    const fresh = readFileSync(statusFile, 'utf8')
+    const goBack = { from: '0.1.20', to: '0.1.19', by: 'restart', confirmedAt: '2026-12-28T06:00:00Z', refused: null as string | null, goingBack: null, last: null, asksTaken: [] }
+    const says = (over: object) => writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(fresh), goBack: { ...goBack, ...over }, writtenAt: new Date().toISOString() }))
+    const card = page.locator('[data-test="server-way-back"]')
+    const dialog = page.locator('[data-test="way-back-dialog"]')
+    writeFileSync(`${statusFile}.frozen`, '')
+    try {
+      says({ to: null, refused: 'settled' })
+      await masterSignIn(page)
+      await page.goto('/settings/server', { waitUntil: 'domcontentloaded' })
+      await expect(card.locator('[data-test="way-back-why"]')).toContainText('has settled', { timeout: 15000 })
+      await expect(card.locator('[data-test="way-back-ask"]')).toHaveCount(0)
+
+      says({})
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(card.locator('[data-test="way-back-intro"]')).toContainText('0.1.19', { timeout: 15000 })
+      await card.locator('[data-test="way-back-ask"]').click()
+      await expect(dialog).toContainText('nothing is lost')
+      await expect(dialog).toContainText('The server restarts')
+      await expect(dialog).toContainText('stands for 60 minutes')
+      const confirm = dialog.locator('[data-test="way-back-confirm"]')
+      await expect(confirm).toBeDisabled()
+      await dialog.locator('[data-test="way-back-reason"] input').fill('A wrong total on every receipt')
+      // The server moved on while the dialog was open: refused in words, and nothing is asked.
+      says({ from: '0.1.21', to: '0.1.20' })
+      await confirm.click()
+      await expect(dialog.locator('[data-test="way-back-error"]')).toContainText('Another version runs')
+      says({})
+      await confirm.click()
+      await expect(dialog).toHaveCount(0)
+      await expect(card.locator('[data-test="way-back-now"]')).toContainText('from 0.1.20 to 0.1.19')
+      await expect(card).toContainText('A wrong total on every receipt')
+      // It stands over a reload, and offers no second one.
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(card.locator('[data-test="way-back-now"]')).toBeVisible({ timeout: 15000 })
+      await expect(card.locator('[data-test="way-back-ask"]')).toHaveCount(0)
+      // Until when it stands, and taken back: it is over, and may be asked again.
+      await expect(card.locator('[data-test="way-back-until"]')).toContainText('the ask ends and nothing changes')
+      await card.locator('[data-test="way-back-take-back"]').click()
+      await expect(card.locator('[data-test="way-back-last"]')).toContainText('It was taken back')
+      await expect(card.locator('[data-test="way-back-ask"]')).toBeVisible()
+    } finally {
+      writeFileSync(statusFile, fresh)
+      rmSync(`${statusFile}.frozen`, { force: true })
+    }
+  })
 })

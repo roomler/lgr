@@ -125,7 +125,7 @@
       <!-- FR-22.28: the grid takes the keyboard the way the invoice lines do (Tab / Enter / arrows,
            a new line past the last one), and fits a 1366 px laptop: the article column takes what
            the fixed columns leave instead of half the viewport. -->
-      <ScanMissed :missed="missed" @clear="clearMissed" />
+      <ScanMissed :missed="missed" :waiting="waiting" @clear="clearMissed" />
       <div ref="lineTableRef" class="overflow-x-auto" @keydown.capture="onGridKeydown">
         <v-table density="compact" class="line-table" hover>
           <thead>
@@ -967,7 +967,7 @@ const lineTableRef = ref<HTMLElement>()
 /** The caret to the line's quantity, what it needs next, once its article is chosen. */
 const focusQuantity = (idx: number) => focusMovementQuantity(lineTableRef.value, idx)
 
-const { missed, clearMissed } = useMovementScan({
+const { missed, waiting, clearMissed } = useMovementScan({
   orgUrl: () => appStore.orgUrl(), enabled: () => !readonly.value, lines: () => form.value.lines, root: () => lineTableRef.value,
   blank: emptyLine, take: onLineProductSelected,
 })

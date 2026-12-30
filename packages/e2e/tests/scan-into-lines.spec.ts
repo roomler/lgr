@@ -1,6 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
-import { loginForApp } from './helpers/login'
-import { apiLogin, apiPost } from './helpers/api'
+import { test, expect } from '@playwright/test'
+import { FORMS, articles, keys, lines, open } from './helpers/scanner'
 
 /**
  * FR-33.21 (#1833): a scanner on a form's lines. A pick leaves the cursor in its line's quantity, and the next code read
@@ -8,75 +7,6 @@ import { apiLogin, apiPost } from './helpers/api'
  * in the search, and neither was taken. Each code gives its line now, a field it ran into has its figure back, and a code
  * that names no article is said until the message is closed.
  */
-
-/** Keys as a scanner sends them, 8 ms apart, on time whatever the page does with them; 40 ms is a fast person. */
-async function keys(page: Page, text: string, ms = 8, enter = true) {
-  const cdp = await page.context().newCDPSession(page)
-  const sent: Promise<unknown>[] = []
-  let at = performance.now()
-  for (const key of [...text, ...(enter ? ['\r'] : [])]) {
-    const base = key === '\r'
-      ? { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
-      : { key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) }
-    sent.push(cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, text: key, unmodifiedText: key }))
-    sent.push(cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }))
-    at += ms
-    await new Promise((r) => setTimeout(r, Math.max(0, at - performance.now())))
-  }
-  await Promise.all(sent)
-  await cdp.detach()
-}
-
-let made: Promise<{ names: string[]; barcodes: string[]; skus: string[] }> | null = null
-/** Four articles of this file's own. The barcodes are thirteen digits, an EAN's length. */
-const articles = () => (made ??= (async () => {
-  const session = await apiLogin()
-  const stamp = `${String(Date.now()).slice(-7)}${Math.floor(Math.random() * 900 + 100)}`
-  const out = { names: [] as string[], barcodes: [] as string[], skus: [] as string[] }
-  for (let i = 0; i < 4; i++) {
-    const article = { sku: `E2E-GUN-${stamp}-${i}`, barcode: `28${stamp}${i}`, name: `Gun ${stamp} no${i}` }
-    const res = await apiPost(session, '/warehouse/product', { ...article, category: 'Test', type: 'goods', unit: 'pcs', sellingPrice: 10 + i, purchasePrice: 5 + i, taxRate: 20 })
-    expect(res.status, `the article: ${res.status}`).toBeLessThan(300)
-    out.names.push(article.name)
-    out.barcodes.push(article.barcode)
-    out.skus.push(article.sku)
-  }
-  return out
-})())
-
-/** Each line with an article on it: its name and its quantity, top to bottom. */
-const lines = (page: Page) => page.evaluate(() => {
-  const quantity = (row: Element) => Number((row.querySelector('input[type="number"]') as HTMLInputElement).value)
-  const counted = [...document.querySelectorAll('[data-testid="count-line"]')]
-  if (document.querySelector('[data-testid="count-entry"]')) return counted.map((r) => `${r.textContent!.match(/Gun \d+ no\d/)?.[0]} × ${quantity(r)}`)
-  return [...document.querySelectorAll('tbody tr')]
-    .filter((r) => r.querySelector('[data-testid="product-field"] .v-chip'))
-    .map((r) => `${r.querySelector('[data-testid="product-field"] .v-chip')!.textContent!.trim()} × ${quantity(r)}`)
-})
-const search = (page: Page) => page.locator('[data-testid="product-field"] input').first()
-
-const FORMS: { name: string; path: string; quantity: number; count?: boolean }[] = [
-  { name: 'invoice', path: '/invoicing/invoices/new', quantity: 1 },
-  { name: 'credit note', path: '/invoicing/invoices/new?type=credit_note', quantity: 1 },
-  { name: 'proforma', path: '/invoicing/proforma/new', quantity: 1 },
-  { name: 'offer', path: '/invoicing/offer/new', quantity: 1 },
-  { name: 'bill', path: '/invoicing/bills/new', quantity: 1 },
-  { name: 'supplier order', path: '/invoicing/orders/new', quantity: 1 },
-  { name: 'customer order', path: '/invoicing/internal-orders/new', quantity: 1 },
-  { name: 'stock movement', path: '/inventory/movements/new', quantity: 0 },
-  { name: 'stock count', path: '/inventory/inventory-counts/new', quantity: 0, count: true },
-]
-
-async function open(page: Page, form: { path: string; count?: boolean }) {
-  await loginForApp(page)
-  await page.goto(form.path)
-  if (form.count) {
-    await page.locator('form .v-select').first().click()
-    await page.locator('.v-overlay--active .v-list-item').first().click()
-  }
-  await expect(search(page)).toBeEnabled({ timeout: 15000 })
-  await search(page).click()
-}
 
 for (const form of FORMS) {
   test(`${form.name}: each code read gives its line, with no pause and into a quantity; one that names nothing is said`, async ({ page }) => {

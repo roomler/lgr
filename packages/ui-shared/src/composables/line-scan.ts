@@ -1,7 +1,10 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, toRaw } from 'vue'
-import { httpClient } from './useHttpClient'
+import { httpClient, quietly } from './useHttpClient'
 import { typedChanges } from './line-state'
-import { SCAN_IDLE_MS, SCAN_KEY_GAP_MS, TYPED_ON_MS, isScannedCode, type ScanEnd, type ScanField } from './scan-burst'
+import { listensToScans } from './pending-scans'
+import {
+  SCAN_IDLE_MS, SCAN_KEY_GAP_MS, SCAN_MIN_CHARS, SCAN_PACE_MS, SCAN_PAUSE_MS, TYPED_ON_MS, isScannedCode, paceOf, type KeyRun, type ScanEnd, type ScanField,
+} from './scan-burst'
 
 /**
  * FR-33.21 (#1833): a scanner on a form's lines, wherever the cursor stands on them.
@@ -16,6 +19,9 @@ import { SCAN_IDLE_MS, SCAN_KEY_GAP_MS, TYPED_ON_MS, isScannedCode, type ScanEnd
  * - **The article's line**: the one whose empty (or wholly selected) search the code was read into, else the next free
  *   one under the line the cursor was on. Codes read one after another follow each other, wherever the cursor has got to.
  * - **A code that names none, or several, is said** in `missed`, which stays until the person closes it.
+ * - **A code that waits for its answer is shown** (`waiting`), what acts on the form waits for it (`pending-scans.ts`),
+ *   and a key typed where the code was read is not entered: it would be the line above's. That is said in `missed` too.
+ * - **A scanner that stops inside a code** (`SCAN_PAUSE_MS`): the two runs are one code, and the first is taken back too.
  *
  * ⚠ Only number fields, the article's search, a line's lists and a cursor that is in no field (after a click on a button,
  * whose own click the code's Enter would be) are listened to. A plain text field keeps what is scanned into it:
@@ -28,11 +34,16 @@ import { SCAN_IDLE_MS, SCAN_KEY_GAP_MS, TYPED_ON_MS, isScannedCode, type ScanEnd
 const LOOKUP_TIMEOUT_MS = 10_000
 /** When the cursor follows to the quantity: as after a pick, past the search closing. */
 const FOCUS_DELAY_MS = 200
+/** A code whose answer takes longer is shown as waiting. */
+const SHOW_WAITING_MS = 300
 
 export interface MissedScan {
   code: string
-  /** The server answered that the code names no one article, or it did not answer. */
-  why: 'unknown' | 'failed'
+  /**
+   * The server answered that the code names no one article, or it did not answer. `early`: no code but what a person typed
+   * before the line of the code read last was there.
+   */
+  why: 'unknown' | 'failed' | 'early'
 }
 
 export interface LineScanOptions {
@@ -50,9 +61,7 @@ export interface LineScanOptions {
   focusQuantity: (line: any) => void
 }
 
-interface Burst {
-  typed: string
-  last: number
+interface Burst extends KeyRun {
   /** None: the cursor is in no field. */
   input: HTMLInputElement | null
   field: ScanField
@@ -64,7 +73,22 @@ interface Burst {
   here: boolean
   /** The fields its keys landed in (the cursor may move under them), and what each held. */
   fields: Map<HTMLInputElement, string>
-  changes: ReturnType<typeof typedChanges>
+  changes: Pick<ReturnType<typeof typedChanges>, 'before' | 'after' | 'undo'>
+  /** The run that ended just before this one, in the same field, as no code: this one may be the rest of its code. */
+  before: Burst | null
+  /** The code taken just before this run for its pause: this run may be the rest of it. */
+  rest: Burst | null
+  /** Its end was dealt with; it is kept for a key that still comes within its pace. */
+  ended: boolean
+  /** Its keys were not entered: a code was waiting for its line. */
+  held: boolean
+  /** Taken as a code: its line is made, or it is said, or (`off`) a longer code took its place. */
+  put: boolean
+  off: boolean
+  /** The code this one is the whole of. */
+  replaces: Burst | null
+  /** What was said of its keys, taken back: they are a code after all. */
+  unsay: (() => void) | null
 }
 
 /** Fields that hold a figure though they are lists: a line's price and its tax rate. */
@@ -91,6 +115,8 @@ function typeInto(input: HTMLInputElement, text: string) {
 
 export function useLineScan(opts: LineScanOptions) {
   const missed = ref<MissedScan[]>([])
+  /** The codes whose answer takes long. */
+  const waiting = ref<string[]>([])
   let burst: Burst | null = null
   /** Where a person typed last, and when. */
   let typedAt: { input: HTMLInputElement | null; at: number } | null = null
@@ -104,7 +130,13 @@ export function useLineScan(opts: LineScanOptions) {
   /** The lines of the codes read one after another, and the last of them. */
   let run = new Set<unknown>()
   let tail: any = null
-  let waiting = 0
+  let pending = 0
+  /** What was said since codes began to wait: an action asked for meanwhile does not run. */
+  let refused = 0
+  /** The code taken last, and what the person had done until then. */
+  let latest: { scan: Burst; seen: number; entered: boolean } | null = null
+  /** Its line is made and the cursor has not got there yet. */
+  let onItsWay = 0
 
   function byHand() {
     hand++
@@ -117,15 +149,48 @@ export function useLineScan(opts: LineScanOptions) {
     tail = null
   }
 
+  /** A key typed now, where the last code was read, is for that code's line, which is not there yet. */
+  function tooEarly(target: EventTarget | null): boolean {
+    if (!latest || hand !== latest.seen || !(pending || onItsWay)) return false
+    const { input } = latest.scan
+    return input?.isConnected ? target === input : target === document.body || !(target instanceof HTMLInputElement)
+  }
+
   function start(at: NonNullable<ReturnType<typeof fieldOf>>, now: number): Burst {
     const { input } = at
     const whole = !!input && (input.value === '' || (input.selectionStart === 0 && input.selectionEnd === input.value.length))
     const line = input && opts.lineOf(input)
     const typedOn = at.field === 'text' && !!input && typedAt?.input === input && now - typedAt.at < TYPED_ON_MS
-    return { ...at, typedOn, typed: '', last: 0, line, here: at.article && !!line && whole, fields: new Map(), changes: typedChanges() }
+    const rest = latest && !latest.entered && now - latest.scan.last <= SCAN_PAUSE_MS ? latest.scan : null
+    return {
+      ...at, typedOn, typed: '', first: now, last: now, line, here: at.article && !!line && whole, fields: new Map(), changes: typedChanges(),
+      before: null, rest, ended: false, held: false, put: false, off: false, replaces: null, unsay: null,
+    }
   }
 
-  const isScan = (b: Burst, how: ScanEnd) => !b.typedOn && isScannedCode(b.typed, b.field, how)
+  /** The two runs of one code: read where the first was, and taken back from where both were. */
+  function joined(a: Burst, b: Burst): Burst {
+    return {
+      ...a, typed: a.typed + b.typed, last: b.last, put: false, off: false, replaces: null, fields: new Map([...b.fields, ...a.fields]),
+      changes: { ...b.changes, undo: () => { b.changes.undo(); a.changes.undo() } },
+    }
+  }
+
+  /** The code this run is, or ends; null: a person's. */
+  function scanOf(b: Burst, how: ScanEnd): Burst | null {
+    if (b.rest && b.typed.length < SCAN_MIN_CHARS && paceOf(b) <= SCAN_PACE_MS) return { ...joined(b.rest, b), replaces: b.rest }
+    const a = b.before
+    if (a && !a.typedOn && !a.before && paceOf(a, b) <= SCAN_PACE_MS && isScannedCode(a.typed + b.typed, b.field, how, paceOf(a, b))) return joined(a, b)
+    return !b.typedOn && isScannedCode(b.typed, b.field, how, paceOf(b)) ? b : null
+  }
+
+  /** A run of keys is not over: its end is told a little after `SCAN_IDLE_MS`. */
+  const typing = () => !!burst && !burst.ended && performance.now() - burst.last < 2 * SCAN_IDLE_MS
+
+  function notEntered(e: KeyboardEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+  }
 
   function onKeydown(e: KeyboardEvent) {
     if (e.isComposing || ['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock'].includes(e.key)) return
@@ -135,36 +200,52 @@ export function useLineScan(opts: LineScanOptions) {
       byHand()
       return
     }
+    const early = plain && tooEarly(e.target)
+    const last = burst
+    let before: Burst | null = null
     if (burst && e.timeStamp - burst.last > SCAN_KEY_GAP_MS[at.field]) {
       end('idle')
+      // Not taken as a code by its end. The field may be another: the cursor follows the code before to its line, and a
+      // person who went there would have ended the run (`moved`).
+      if (burst && e.timeStamp - burst.last <= SCAN_PAUSE_MS) before = burst
       burst = null
     }
     if (plain && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
       const own = e.key === 'Enter' && e.timeStamp <= lateEnterUntil
-      const scanned = !!burst && isScan(burst, e.key === 'Enter' ? 'enter' : 'tab')
+      const scan = burst && scanOf(burst, e.key === 'Enter' ? 'enter' : 'tab')
       lateEnterUntil = 0
-      if (own || scanned) {
-        e.preventDefault()
-        e.stopPropagation()
-        if (scanned) take(burst!)
+      if (own || scan) {
+        notEntered(e)
+        if (scan) take(scan, true)
+      } else if (early && last?.held) {
+        // The Enter of a figure that was not entered.
+        notEntered(e)
+        end('tab')
+        burst = null
       } else moved()
       return
     }
     lateEnterUntil = 0
     // A key held down repeats at a scanner's pace.
     if (!plain || e.repeat || e.key.length !== 1) {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) moved()
+      if (early && (e.key.length === 1 || ['Backspace', 'Delete'].includes(e.key))) notEntered(e)
+      else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) moved()
       else byHand()
       return
     }
-    burst ??= start(at, e.timeStamp)
+    burst ??= { ...start(at, e.timeStamp), before }
     if (at.field === 'number') burst.field = 'number'
     const { fields, changes } = burst
     if (at.input && !fields.has(at.input)) fields.set(at.input, at.input.value)
     const line = at.input && opts.lineOf(at.input)
     if (line) changes.before(line)
+    if (early) {
+      notEntered(e)
+      burst.held = true
+    }
     burst.typed += e.key
     burst.last = e.timeStamp
+    burst.ended = false
     if (idle) clearTimeout(idle)
     // Twice: the keys of a slow page wait in its queue, and are heard before a timer set now.
     const mine = burst
@@ -173,15 +254,36 @@ export function useLineScan(opts: LineScanOptions) {
 
   /** The run of keys is over with no Enter of its own. */
   function end(how: ScanEnd) {
-    if (!burst) return
-    if (isScan(burst, how)) {
-      lateEnterUntil = burst.last + 2 * SCAN_IDLE_MS
-      take(burst)
-    } else {
-      // Kept until its next key: one that comes within the pace goes on with it (`onKeydown`).
-      typedAt = { input: burst.input, at: burst.last }
-      hand++
+    const b = burst
+    if (!b || b.ended) return
+    const scan = scanOf(b, how)
+    if (scan) {
+      lateEnterUntil = b.last + 2 * SCAN_IDLE_MS
+      take(scan, false)
+      return
     }
+    // Kept until its next key: one that comes within the pace goes on with it (`onKeydown`).
+    b.ended = true
+    if (b.held) {
+      // Key by key, for a person who types slowly: one text.
+      const was = missed.value.find((m) => m.why === 'early')
+      tell({ code: (was?.code ?? '') + b.typed, why: 'early' })
+      b.unsay = () => {
+        refused--
+        missed.value = [...missed.value.filter((m) => m.why !== 'early'), ...(was ? [was] : [])]
+      }
+      return
+    }
+    typedAt = { input: b.input, at: b.last }
+    hand++
+    // Typed again, now that there is a line for it.
+    if (b.input && missed.value.some((m) => m.why === 'early')) missed.value = missed.value.filter((m) => m.why !== 'early')
+  }
+
+  /** Said until the person closes it. */
+  function tell(miss: MissedScan) {
+    refused++
+    missed.value = [...missed.value.filter((m) => m.code !== miss.code && (m.why !== 'early' || miss.why !== 'early')), miss]
   }
 
   const onDone = () => burst?.changes.after()
@@ -199,27 +301,46 @@ export function useLineScan(opts: LineScanOptions) {
     }
   }
 
-  function take(b: Burst) {
+  function take(b: Burst, entered: boolean) {
     burst = null
-    waiting++
+    typedAt = null
+    b.unsay?.()
+    // The rest of a code whose line is made already: its article was found by what came before the pause.
+    if (b.replaces?.put) {
+      void takeBack(b)
+      return
+    }
+    if (b.replaces) b.replaces.off = true
+    if (!pending++) refused = 0
     const code = b.typed
     const seen = hand
+    latest = { scan: b, seen, entered }
     const held = b.line?.productId
     const back = takeBack(b)
+    const shown = setTimeout(() => { waiting.value = [...waiting.value, code] }, SHOW_WAITING_MS)
+    // Quietly: a failure is said over the lines, and what it stops says its own word.
     const answer = httpClient
-      .get(`${opts.orgUrl()}/warehouse/product/lookup`, { params: { code }, timeout: LOOKUP_TIMEOUT_MS })
+      .get(`${opts.orgUrl()}/warehouse/product/lookup`, quietly({ params: { code }, timeout: LOOKUP_TIMEOUT_MS }))
       .then(({ data }) => ({ product: data?.product ?? null, why: 'unknown' as const }), () => ({ product: null, why: 'failed' as const }))
     queue = queue.then(async () => {
       const [{ product, why }] = await Promise.all([answer, back])
+      // With no Enter behind it, the rest of the code may still come.
+      while (!entered && performance.now() - b.last <= SCAN_PAUSE_MS && !gone) await wait(20)
       // Nothing is put on a line under the keys of the next code.
-      while (burst && performance.now() - burst.last < SCAN_IDLE_MS && !gone) await wait(20)
-      if (gone) return
+      while (typing() && !gone) await wait(20)
+      if (gone || b.off) return
+      b.put = true
       if (product) await put(b, product, held, seen)
       else await say(b, { code, why })
     }).catch((e) => {
       console.error('A scanned code could not be put on its line', e)
-      missed.value = [...missed.value, { code, why: 'failed' }]
-    }).finally(() => { waiting-- })
+      tell({ code, why: 'failed' })
+    }).finally(() => {
+      pending--
+      clearTimeout(shown)
+      const at = waiting.value.indexOf(code)
+      if (at >= 0) waiting.value = waiting.value.filter((_, i) => i !== at)
+    })
   }
 
   async function put(b: Burst, product: any, held: unknown, seen: number) {
@@ -231,37 +352,55 @@ export function useLineScan(opts: LineScanOptions) {
       run.add(toRaw(b.line)).add(toRaw(line))
       tail = line
     }
+    onItsWay++
     setTimeout(async () => {
-      while (burst && performance.now() - burst.last < SCAN_IDLE_MS && !gone) await wait(20)
+      while (typing() && !gone) await wait(20)
+      onItsWay--
       if (!gone && hand === seen && toRaw(tail) === toRaw(line)) opts.focusQuantity(line)
     }, FOCUS_DELAY_MS)
   }
 
   /** FR-33.11: the code stays in the search it was read into, its list open on what it finds, unless another follows. */
   async function say(b: Burst, miss: MissedScan) {
-    missed.value = [...missed.value.filter((m) => m.code !== miss.code), miss]
-    if (!b.article || !b.input || waiting > 1 || burst || document.activeElement !== b.input || b.input.value !== '') return
+    tell(miss)
+    if (!b.article || !b.input || pending > 1 || burst || document.activeElement !== b.input || b.input.value !== '') return
     typeInto(b.input, miss.code)
     await nextTick()
     // The next code takes its place.
     b.input.select()
   }
 
-  const listeners: Array<[string, (e: any) => void]> = [['keydown', onKeydown], ['pointerdown', moved]]
+  /** Pressed right behind a code that has no Enter: the code first. */
+  function onPointerdown() {
+    end('idle')
+    moved()
+  }
+
+  const settled = () => (pending
+    ? (async () => {
+        while (pending && !gone) await queue
+        return !gone && !refused
+      })()
+    : null)
+
+  const listeners: Array<[string, (e: any) => void]> = [['keydown', onKeydown], ['pointerdown', onPointerdown]]
   // What a key does is done when its event has come up here: the fields' own handlers are below.
   const done = ['input', 'change', 'keydown', 'focusout']
+  let unlisten = () => {}
   onMounted(() => {
+    unlisten = listensToScans({ settled })
     for (const [type, on] of listeners) document.addEventListener(type, on, true)
     for (const type of done) document.addEventListener(type, onDone)
   })
   onBeforeUnmount(() => {
     gone = true
+    unlisten()
     if (idle) clearTimeout(idle)
     for (const [type, on] of listeners) document.removeEventListener(type, on, true)
     for (const type of done) document.removeEventListener(type, onDone)
   })
 
-  return { missed, clearMissed: () => { missed.value = [] } }
+  return { missed, waiting, clearMissed: () => { missed.value = [] } }
 }
 
 /**

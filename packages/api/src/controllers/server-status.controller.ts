@@ -12,6 +12,7 @@ import { getRepos } from 'services/context'
 import { MoveError } from 'services/biz/move/move.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { thisNode } from 'db/home/home'
+import { askWayBack, takeBackWayBack, WayBackError } from 'services/biz/node/way-back-ask.service'
 
 /**
  * A master's own status page (FR-20.98, FR-20.50, plan step P3-8b): what the supervisor last wrote of
@@ -37,6 +38,8 @@ import { thisNode } from 'db/home/home'
 function canAdmin(user: any): boolean {
   return can(user, 'servers.manage')
 }
+
+const whoAsks = (user: any) => ({ id: String(user.id), name: [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username, operatorCode: user.operatorCode })
 
 /** A refusal of the move service as the caller is told it: the service's status, with `{ code, message }`. */
 function refused(e: MoveError): Response {
@@ -96,6 +99,47 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
         detail: t.Optional(t.Union([t.String({ maxLength: 400 }), t.Null()])),
       }),
     },
+  )
+  // FR-20.152: back to the version before, for a person who cannot reach the server's own shell.
+  .post(
+    '/way-back',
+    async ({ params: { orgId }, user, body, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const { from, to, askedAt } = await askWayBack(orgId, body, whoAsks(user))
+        return { asked: { from, to, askedAt } }
+      } catch (e) {
+        if (e instanceof WayBackError) return status(e.statusCode, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    {
+      isSignIn: true,
+      body: t.Object({
+        from: t.String({ minLength: 1, maxLength: 60 }),
+        to: t.String({ minLength: 1, maxLength: 60 }),
+        reason: t.String({ maxLength: 200 }),
+      }),
+    },
+  )
+  // Taken back, while the update helper has not taken it up.
+  .post(
+    '/way-back/take-back',
+    async ({ params: { orgId }, user, body, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        await takeBackWayBack(orgId, body.ask, whoAsks(user))
+        return { ok: true }
+      } catch (e) {
+        if (e instanceof WayBackError) return status(e.statusCode, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    { isSignIn: true, body: t.Object({ ask: t.String({ minLength: 1, maxLength: 64 }) }) },
   )
   .get(
     '/kept',

@@ -78,7 +78,7 @@
           {{ $t('invoicing.addLine') }}
         </v-btn>
       </div>
-      <ScanMissed :missed="missed" @clear="clearMissed" />
+      <ScanMissed :missed="missed" :waiting="waiting" @clear="clearMissed" />
       <div ref="linesRef" class="count-lines" @keydown.capture="onLinesKeydown">
         <component
           :is="virtualLines ? VDataTableVirtual : VDataTable"
@@ -383,7 +383,7 @@ function scanLineOf(line: CountLine) {
   scanLines.set(line, made)
   return made
 }
-const { missed, clearMissed } = useLineScan({
+const { missed, waiting, clearMissed } = useLineScan({
   orgUrl: () => appStore.orgUrl(),
   enabled: () => !readonly.value && !!form.value.warehouseId,
   lineOf: (el) => {

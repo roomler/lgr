@@ -193,6 +193,7 @@ import { KEPT_RECORD } from '../composables/kept-record'
 import KeptRecordAlert from './KeptRecordAlert.vue'
 import { focusFirstField, isMacPlatform, useFormShortcuts } from '../composables/form-shortcuts'
 import { capShows, type CapValue } from '../access/v-cap'
+import { useAfterScans } from '../composables/useAfterScans'
 
 export interface FormAction {
   label: string
@@ -329,8 +330,20 @@ const kept = inject(KEPT_RECORD, null)
 const visibleActions = computed(() => {
   if (props.loadError || kept?.state.value === 'unsaved') return []
   const shown = (props.actions || []).filter(a => a.show !== false && capShows(a.cap))
-  return recordLoading.value ? shown.map(a => ({ ...a, disabled: true, disabledHint: undefined })) : shown
+  return recordLoading.value ? shown.map(a => ({ ...a, disabled: true, disabledHint: undefined })) : shown.map(whenScanned)
 })
+
+/** FR-33.21: an action pressed while a scanned code waits for its answer runs once the code has its line. */
+const { held, afterScans } = useAfterScans()
+function whenScanned(action: FormAction): FormAction {
+  const id = action.key || action.label
+  return {
+    ...action,
+    handler: () => afterScans(action.handler, id),
+    loading: action.loading || held.value === id,
+    ...(action.more ? { more: { ...action.more, handler: () => afterScans(action.more!.handler, id) } } : {}),
+  }
+}
 
 // ── FR-22.52: keyboard ──
 const saveAction = computed(() =>

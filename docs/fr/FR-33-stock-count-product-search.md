@@ -280,7 +280,9 @@ The lines are a plain table up to 200 and a virtual table above, keyed by the ar
 - A code read by a scanner is never left in a number field, and each code gives its line: the line whose empty or wholly selected search it was read into, else the next free one under the cursor's line, else a new one at the end. On a count it is the article's own line (FR-33.7). Codes read with no pause are taken in the order read.
 - A field a code ran into has its value back, and so has everything the typing changed on that line (a price it pinned, a count's "counted").
 - A code that names no article or several, or gets no answer, is said over the lines until the person closes the message.
-- A scan is told from a person by its pace and by what it holds. In a number field: eight digits and more, or text that is no figure. „1200" and a price of any length are a person's at any pace.
+- A scan is told from a person by its pace and by what it holds. In a number field: eight characters and more, with a digit and with no space, decimal sign or apostrophe, that are no figure with a minus, an exponent or a currency. „1200", „1 234,50", „3,,50", „12.50лв" and a price of any length are a person's at any pace. A code with letters is one only at 30 ms a key or faster, in any field.
+- While a code waits for its answer it is shown over the lines (after 0.3 s). Save, Confirm and every other action of the form wait for it, and do not run, with a word, when it gave no line. A key typed where the code was read is not entered until its line is there, and that is said.
+- A scanner that stops for up to 0.2 s inside a code: the parts are one code, and the first figures do not stay in the field. A longer stop cannot be told from a person's figure.
 - The rule is FR-33.11's lookup. This changes FR-33.12 in one point: Enter behind a SCANNED code takes the code's one article, never the first hit. Typed or pasted, it is as FR-33.12 says.
 - The till and the back-office cash sale keep their own (FR-22.55).
 
@@ -529,4 +531,9 @@ The demo organization is small, so production proves the behaviour and the fixtu
 - **A digits-only code shorter than eight** is taken for a quantity in a number field, as a typed one.
 - With the cursor in no field, or on a button, a code gives its line too, and its Enter does not click the button.
 
-**Tests.** `unit/scan-burst.test.ts`; `e2e/scan-into-lines.spec.ts` on the nine forms, with a person's quantity, price and pasted code. Not tried with a real scanner.
+**After its review** (#1833, the same day). A price such as „1 234,50" typed at 60 ms a key was taken for a code and put back; a document saved or confirmed while a code was looked up went without the article; „5" typed meanwhile went to the line above; a pause of 100 ms inside a code left „382" as the quantity.
+- **The rule of a number field** is the one above. So a code with a decimal point, or one of four to seven characters with letters, read into a quantity is no longer taken for a scan.
+- **The wait** (`pending-scans.ts`, `useAfterScans.ts`): `EntityFormShell` runs an action at once with no code waiting, else after it. What is typed too early is not entered, never moved to another line.
+- **A code in two parts** is joined across fields too: the cursor may follow the code before to its line in the middle of the next.
+
+**Tests.** `e2e/scan-beside-typing.spec.ts` for the last paragraph. `unit/scan-burst.test.ts`; `e2e/scan-into-lines.spec.ts` on the nine forms, with a person's quantity, price and pasted code. Not tried with a real scanner.

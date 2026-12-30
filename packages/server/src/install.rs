@@ -659,6 +659,10 @@ pub struct UpdateState {
     /// FR-20.140 (row 56): until the next way back is marked, or a version confirmed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub back_not_made: Option<BackNotMade>,
+    /// FR-20.152: the last ask for a way back from the server's page or the cloud that was taken, and what came of it: the
+    /// page says it. Kept after its mark has ended, as the names in `asks_taken` are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_ask: Option<AskAnswered>,
 }
 
 /// FR-20.137: the kind of switch the helper chose for a version, once its bundle was unpacked. It stands
@@ -952,6 +956,48 @@ fn is_zero(n: &u32) -> bool {
 
 /// B47: how many names of asks taken the state keeps.
 pub const ASKS_KEPT: usize = 20;
+
+/// FR-20.152: what the helper did with an ask ([`UpdateState::last_ask`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AskAnswered {
+    pub ask: String,
+    /// Unix seconds. Of an ask that was marked, the mark's own ([`GoingBack::at`]), by which [`BackNotMade::asked_at`] is its.
+    pub at: i64,
+    /// [`ASK_MARKED`], or why nothing was marked ([`NotGoneBack::code`]).
+    pub code: String,
+    /// The refusal in full, for whoever reads the update state; the page has its own words for the code.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub said: String,
+}
+
+/// A copy of an ask taken before ([`UpdateState::ask_verdict`]).
+pub const ASK_TAKEN: &str = "taken";
+
+/// The ask was marked, and the way back is made.
+pub const ASK_MARKED: &str = "marked";
+
+/// Why a person's way back is not made, at whichever door it was asked: the code the server's page has words for, and the
+/// sentence the command says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotGoneBack {
+    pub code: &'static str,
+    pub said: String,
+}
+
+impl NotGoneBack {
+    pub fn new(code: &'static str, said: impl Into<String>) -> Self {
+        Self { code, said: said.into() }
+    }
+}
+
+impl std::fmt::Display for NotGoneBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+impl std::error::Error for NotGoneBack {}
 
 /// B47 (FR-20.126): a way back a person asked ([`UpdateState::going_back`]).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1449,28 +1495,29 @@ impl UpdateState {
     /// only after the confirmation and before the version is settled, to the version before, kept on
     /// disk, and never while another way back is watched. The release's own line is judged apart
     /// ([`ReleaseLines::back_refused`]), and the version's home on disk by the caller.
-    pub fn back_to(&self) -> std::result::Result<String, String> {
+    pub fn back_to(&self) -> std::result::Result<String, NotGoneBack> {
+        let no = |code, said: String| Err(NotGoneBack::new(code, said));
         if let Some(m) = self.going_back.as_ref().filter(|m| m.by_handover()) {
-            return Err(format!("a way back from {} to {} by a handover is under way, asked by {}", m.left, m.to, m.by));
+            return no("under_way", format!("a way back from {} to {} by a handover is under way, asked by {}", m.left, m.to, m.by));
         }
         if let Some(m) = &self.going_back {
-            return Err(format!("a way back from {} to {} is under way, asked by {}: the update helper watches {} and returns to {} by itself if it does not run", m.left, m.to, m.by, m.to, m.left));
+            return no("under_way", format!("a way back from {} to {} is under way, asked by {}: the update helper watches {} and returns to {} by itself if it does not run", m.left, m.to, m.by, m.to, m.left));
         }
         if let Some(a) = &self.attempting {
-            return Err(format!("{} is still watched: it goes back to {} by itself if it fails its watch, and a person's way back is asked once it is confirmed", a.version, a.from));
+            return no("watched", format!("{} is still watched: it goes back to {} by itself if it fails its watch, and a person's way back is asked once it is confirmed", a.version, a.from));
         }
         // B47 mend 4 (finding 4): the return after a failed way back, not yet judged, is a watch too.
         if let Some(r) = self.return_pending() {
-            return Err(ReturnPending(r).to_string());
+            return no("returning", ReturnPending(r).to_string());
         }
         let v = self.current.clone();
         if v.is_empty() {
-            return Err("no version is installed here: there is nothing to go back from".into());
+            return no("nothing_before", "no version is installed here: there is nothing to go back from".into());
         }
         match self.way_back(&v) {
-            WayBack::NotConfirmed(why) => Err(format!("no way back from {v}: {why}")),
-            WayBack::Settled => Err(format!("{v} is settled: its contract steps ran, the version before can no longer read the data, and there is no way back to it (the next release is the way forward)")),
-            WayBack::Open { .. } if self.previous.is_empty() || self.previous == v => Err(format!("no version before {v} is kept here: there is nothing to go back to")),
+            WayBack::NotConfirmed(why) => no("not_confirmed", format!("no way back from {v}: {why}")),
+            WayBack::Settled => no("settled", format!("{v} is settled: its contract steps ran, the version before can no longer read the data, and there is no way back to it (the next release is the way forward)")),
+            WayBack::Open { .. } if self.previous.is_empty() || self.previous == v => no("nothing_before", format!("no version before {v} is kept here: there is nothing to go back to")),
             WayBack::Open { .. } => Ok(self.previous.clone()),
         }
     }
@@ -1485,6 +1532,7 @@ impl UpdateState {
         s.record_failure(&mark.left, &format!("gone back from by {}: {}", mark.by, mark.reason));
         if let Some(ask) = &mark.ask {
             s.take_ask(ask);
+            s.last_ask = Some(AskAnswered { ask: ask.clone(), at: mark.at, code: ASK_MARKED.into(), said: String::new() });
         }
         s.ways_back += 1;
         s.going_back = Some(mark);
@@ -1670,15 +1718,22 @@ impl UpdateState {
     /// B47 (row 91): whether an ask for a way back from `from` is acted on: `Err` with why when it is
     /// a copy of one taken, or names a version that does not run, which the helper acknowledges and
     /// does not act on. The asks come by the shop's page and the cloud (B48), which act on it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn ask_verdict(&self, ask: &str, from: &str) -> std::result::Result<(), String> {
+    pub fn ask_verdict(&self, ask: &str, from: &str) -> std::result::Result<(), NotGoneBack> {
         if self.asks_taken.iter().any(|a| a == ask) {
-            return Err(format!("the ask {ask} was taken already: acknowledged, and not acted on again"));
+            return Err(NotGoneBack::new(ASK_TAKEN, format!("the ask {ask} was taken already: acknowledged, and not acted on again")));
         }
         if from != self.current {
-            return Err(format!("the ask {ask} goes back from {from}, and {} runs: acknowledged, and not acted on", self.current));
+            return Err(NotGoneBack::new("other_version", format!("the ask {ask} goes back from {from}, and {} runs: acknowledged, and not acted on", self.current)));
         }
         Ok(())
+    }
+
+    /// FR-20.152: an ask that marks nothing, taken: it is acknowledged, with why, and a copy of it is not acted on.
+    pub fn ask_refused(&self, ask: &str, now: i64, why: &NotGoneBack) -> UpdateState {
+        let mut s = self.clone();
+        s.take_ask(ask);
+        s.last_ask = Some(AskAnswered { ask: ask.into(), at: now, code: why.code.into(), said: why.said.clone() });
+        s
     }
 
     fn take_ask(&mut self, ask: &str) {
@@ -2479,7 +2534,7 @@ mod tests {
         let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
         assert!(returned.return_pending().is_some());
-        let back = returned.back_to().unwrap_err();
+        let back = returned.back_to().unwrap_err().said;
         assert!(back.contains("returning to 1.1.0 by itself: its start is not yet judged"), "{back}");
         let settle = returned.clone().settle(30, "person:x").unwrap_err();
         assert!(settle.contains("its start is not yet judged"), "{settle}");
@@ -2535,14 +2590,14 @@ mod tests {
         assert_eq!(back.ways_back, 1);
         let open = confirmed(&s, s.attempting.as_ref().unwrap());
         assert_eq!(open.ask_verdict("ask-1", "1.1.0"), Ok(()));
-        assert!(open.ask_verdict("ask-1", "1.0.0").unwrap_err().contains("goes back from 1.0.0, and 1.1.0 runs"));
+        assert!(open.ask_verdict("ask-1", "1.0.0").unwrap_err().said.contains("goes back from 1.0.0, and 1.1.0 runs"));
         let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()), over: None, by_restart: false };
         let marked = open.going_back_marked(mark.clone());
         assert_eq!((marked.ways_back, marked.asks_taken.clone()), (1, vec!["ask-1".to_string()]));
         // The return: the mark ends, the ask's name stays, and a copy of it is acknowledged.
         let returned = marked.returned_to_left(&mark, "it did not run", 2);
         assert_eq!(returned.current, "1.1.0");
-        assert!(returned.ask_verdict("ask-1", "1.1.0").unwrap_err().contains("taken already"));
+        assert!(returned.ask_verdict("ask-1", "1.1.0").unwrap_err().said.contains("taken already"));
         let mut many = open.clone();
         for n in 0..ASKS_KEPT + 3 {
             many.take_ask(&format!("a{n}"));

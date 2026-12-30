@@ -35,7 +35,7 @@
   <template v-if="!readonly">
     <v-divider class="my-4" />
     <div class="d-flex justify-end ga-2 flex-wrap pb-2">
-      <v-btn v-cap="isEdit ? ['orders.create', 'orders.edit'] : 'orders.create'" color="primary" variant="flat" prepend-icon="mdi-content-save" :loading="saving" @click="emit('save')">
+      <v-btn v-cap="isEdit ? ['orders.create', 'orders.edit'] : 'orders.create'" color="primary" variant="flat" prepend-icon="mdi-content-save" :loading="saving || !!held" @click="afterScans(() => emit('save'))">
         {{ $t('common.save') }}
       </v-btn>
     </div>
@@ -49,6 +49,7 @@
  * supplier order, delivered on a customer order.
  */
 import TagInput from 'ui-shared/components/TagInput.vue'
+import { useAfterScans } from 'ui-shared/composables/useAfterScans'
 
 defineProps<{
   /** The kind of tags: `order` or `internal_order`. */
@@ -69,4 +70,5 @@ const notes = defineModel<string>('notes', { required: true })
 const terms = defineModel<string>('terms', { required: true })
 const tags = defineModel<string[]>('tags', { required: true })
 const emit = defineEmits<{ save: [] }>()
+const { held, afterScans } = useAfterScans()
 </script>

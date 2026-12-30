@@ -707,7 +707,14 @@ async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own
         // FR-20.146 (row 72): the supervisor's own way back, marked at once and then left to its gate.
         let owed = follows::owed(state.as_ref(), &serving.home(), &running);
         let named = || crate::pointer::service_version(&root);
-        if any_mark_wakes(state.as_ref(), owed.as_ref(), &running, &own, alone, &named, since_last) {
+        // FR-20.152: the server's page asks for the way back, and says so in the API's status until the helper has taken it.
+        if crate::way_back_page::wake_due(crate::way_back_page::ask_of(&serving).await.as_ref(), state.as_ref(), since_last) {
+            tracing::info!(version = %running, "the way back was asked on the server's page: waking the update helper, which makes it");
+            match crate::pointer::wake_helper(&data) {
+                Ok(()) => last = Some(Instant::now()),
+                Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken for the way back asked on the server's page"),
+            }
+        } else if any_mark_wakes(state.as_ref(), owed.as_ref(), &running, &own, alone, &named, since_last) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -958,7 +965,7 @@ pub fn holds_night_restart(update: &serde_json::Value) -> bool {
     update["state"] == "installing"
 }
 
-fn rfc3339(secs: i64) -> Option<String> {
+pub(crate) fn rfc3339(secs: i64) -> Option<String> {
     time::OffsetDateTime::from_unix_timestamp(secs).ok()?.format(&time::format_description::well_known::Rfc3339).ok()
 }
 
