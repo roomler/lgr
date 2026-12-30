@@ -150,6 +150,18 @@ describe('a server\'s own status page (FR-20.130)', () => {
     expect(updateAlarmed({ state: 'up-to-date', returnFailed: null })).toBe(false)
   })
 
+  it('says that the last step of an update waits, never that the version does or that tills alone keep it out (FR-20.146)', () => {
+    for (const lang of LANGUAGES) {
+      const t = wordsOf(lang)
+      const u = { state: 'deferred', available: '0.1.20', reason: 'a till is updating in its turn', lastStep: true, blockedWindows: 7 }
+      const line = updateLine(u, t)
+      expect(line).toBe(t('servers.updateLastStep', { version: '0.1.20', reason: u.reason }))
+      expect(line).not.toBe(updateLine({ ...u, lastStep: false }, t))
+      expect(updateLine({ ...u, alarm: true }, t)).toBe(`${line} · ${t('servers.updateLastStepAlarm', { n: 7 })}`)
+      expect(updateAlarmed({ ...u, alarm: true })).toBe(true)
+    }
+  })
+
   it('says since when a restart waits only where that is known', () => {
     const cannot = 'this server cannot tell whether Windows waits to restart the machine: the key is shut'
     for (const locale of LANGUAGES) {

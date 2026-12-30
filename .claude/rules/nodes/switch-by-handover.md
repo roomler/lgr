@@ -3,18 +3,19 @@ paths:
   - "packages/server/src/{updates,helper,install,night_restart}.rs"
   - "packages/server/src/switch_asks.rs"
   - "packages/server/src/helper/**"
+  - "packages/server/src/restart_that_follows.rs"
   - "packages/server/release.json"
   - "packages/tests/src/unit/supervisor-api-talk.test.ts"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A switch by a handover or by a restart
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), the switch by a handover (FR-20.138), and its way back (FR-20.140)
+Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53), the switch by a handover (FR-20.138), its way back (FR-20.140), and the restart that follows (FR-20.146, B54)
 Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), "The kind of a switch, and a gate for each".
 
 - ⚠ **A handover is chosen only under a supervisor whose status says `restartThatFollows: true`** (`updates.rs#RESTART_THAT_FOLLOWS`,
   asked by `helper.rs#choose`, first and at every look). Without that restart the version is never confirmed, and no newer one
-  installs. B54 adds the word with the restart, in one change, and turns round the test that says no supervisor has it.
+  installs. Every supervisor says it since FR-20.146. 0.1.17 and 0.1.18 do not: a restart there.
 - ⚠ **Without the word nothing is written and nothing is new**: one gate, the wake at it, `update-gate`'s answer and the update
   state's bytes as they were. A new question of a gate, or a new field of the state, stands behind the word too.
 - ⚠ **`gate` in the supervisor's answer is the restart's for good**, and the handover's is `handover`: a helper from before it reads
@@ -85,3 +86,22 @@ The way back (`by_handover.rs#back`, FR-20.140):
 - A standby that was called off is still ending for a moment, and an ask made then is refused with "stands by already".
 - ⚠ **Only a run, a task or a request is ever passed over in a drain** (row 60, `handover.rs#Past`), by when it began, and the stop's
   own look is told the same. Never a receipt or a move, and nothing at all by a time that is not past (a clock set back).
+
+The restart that follows (FR-20.146: when, `restart_that_follows.rs`; made, `helper/follows.rs`):
+
+- ⚠ **What waits for it is healthy, so nothing stops it but the one path**: the restart's gate, a backup, the state as it was, the
+  gate again, a supervisor that still calls the version clean, and the service naming the version that serves. Without the last
+  the start brings the version before back.
+- ⚠ **`ensure_serving` restarts nothing here**: it goes by `apiVersion`, which is the state's already. Only a service that a refused
+  restart left stopped (Windows) is started through it.
+- ⚠ **The restart confirms nothing and writes no mark.** The attempt's mark stands since the handover, so any start, a power cut's
+  too, is watched whole. A new path that ends the attempt before that start ends the watch with it.
+- ⚠ **After `restart()` on Linux the old supervisor still answers "clean"** (`--no-block`): wait until it is no longer handed over, or
+  the run ends on its word.
+- ⚠ **While it is owed no offer is looked at**, and the gate asks for no desktop app: a newer version cannot come first, and what
+  it needs would hold the restart it waits for.
+- **A window counts whatever shut the gate** (`UPDATE_AUTO=off`, a task, a lost restart), under a name of its own: nothing else says
+  that a version stays unconfirmed. ⚠ `UPDATE_AUTO=off` makes no restart by itself, for replaced libraries neither.
+- ⚠ **The night's restart asks the helper, never in place** (`night_restart.rs#Decision::AskTheHelper`), at its own gate, once a night.
+- **The supervisor's own way back** (row 72) is marked at first sight and made at the gate. No way back leaves that state yet
+  (`by_handover.rs#back` refuses), so it is held by tests alone.
