@@ -854,6 +854,9 @@ impl<'a> TillHere<'a> {
 
     /// Start the installer of `back_to` and exit for it.
     fn go(&self, turn: Option<&str>, back_to: &str) -> Result<(), String> {
+        if let Some(kept) = crate::beside::here() {
+            return self.go_beside(turn, back_to, &kept);
+        }
         let (installer, _) = way_back_installer(self.app, back_to)?;
         let dir = crate::paths::local_dir(self.app)?;
         // B57: the version it goes back from is not installed here again until a newer one appears, as
@@ -873,6 +876,24 @@ impl<'a> TillHere<'a> {
                 Err(e)
             }
         }
+    }
+
+    /// FR-20 B59: the per-machine build. This shell starts itself again and leaves; its start guard starts the version
+    /// before. ⚠ Never that version from here (`beside.rs`).
+    fn go_beside(&self, turn: Option<&str>, back_to: &str, kept: &std::path::Path) -> Result<(), String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::beside::proven_here(kept, back_to).map_err(|e| format!("{e:?}"))?;
+        let (from, was) = (crate::update::TurnTill::runs(self), crate::update::load_state(self.app).refused);
+        crate::update::change_state(self.app, |s| s.refused = from);
+        crate::RESTARTING.store(true, SeqCst);
+        self.info(&format!("{}: starting again, to leave for {back_to}", turn.map_or("no turn".into(), |t| format!("turn {t}"))));
+        let e = match crate::outside::start_again(self.app) {
+            Ok(never) => match never {},
+            Err(e) => e,
+        };
+        crate::RESTARTING.store(false, SeqCst);
+        crate::update::change_state(self.app, |s| s.refused = was);
+        Err(e)
     }
 
     fn warn(&self, msg: &str) {
@@ -997,8 +1018,12 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn can_go_back(&self, back_to: &str) -> bool {
-        match way_back_installer(self.app, back_to) {
-            Ok(_) => true,
+        let proven = match crate::beside::here() {
+            Some(kept) => crate::beside::proven_here(&kept, back_to).map_err(|e| format!("{e:?}")),
+            None => way_back_installer(self.app, back_to).map(|_| ()),
+        };
+        match proven {
+            Ok(()) => true,
             Err(e) => {
                 crate::way_back::found_invalid(back_to);
                 // Once, not at every tick that asks the second question again (ruling 2).
@@ -1295,6 +1320,9 @@ impl crate::way_back::BackTill for TillHere<'_> {
 /// Section 6, on this machine: no installer of `h` runs or can still start. A told turn's by name: its version's,
 /// and at `failed` / `going_back` its way back's too (#1418 mend 1, ruling 5).
 pub fn no_installer_of(h: &crate::update::HeldTurn) -> bool {
+    if h.outside {
+        return crate::outside::over();
+    }
     let suffixes = crate::update::installer_suffixes(h, platform().and_then(artifact_tail));
     crate::update::no_installer_runs(h, &procs::Here, procs::uninstaller().as_deref(), &suffixes)
 }

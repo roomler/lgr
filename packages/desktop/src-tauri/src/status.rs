@@ -138,6 +138,8 @@ pub struct Update {
 pub struct UpdateStart {
     pub runs: Option<String>,
     pub next: Option<String>,
+    /// FR-20 B59: the per-machine installer stands still while it changes files, and the till stays shut.
+    pub stands_still: bool,
 }
 
 /// B57 — the running version's check after an update, for the Overview.

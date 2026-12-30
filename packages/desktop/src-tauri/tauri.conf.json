@@ -48,6 +48,10 @@
       "nsis": {
         "installMode": "currentUser",
         "installerHooks": "windows/installer-hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["../installer/wix/keep-previous.wxs"],
+        "featureRefs": ["KeepPreviousVersion"]
       }
     },
     "macOS": {

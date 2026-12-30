@@ -237,6 +237,65 @@ said nothing for 15 minutes, as silent, and an administrator releases its device
 moved onto it, and a late copy of an earlier question ends nothing (the shell's own numbers, 15 minutes past `installing`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
+## A per-machine till goes back by itself, and an installer that stands still shuts none for good (2026-12-30, FR-20.144, FR-20.145, B59, #1290)
+
+**The requirement (FR-20.144):** an installer that was let on and changes nothing in 2 minutes loses its word, and the till sells; no till sells
+while it changes files; and an install that was cut off, with no program left on the disk, leaves a till that starts at the next sign-in.
+**The requirement (FR-20.145):** a per-machine till goes back to the version kept in `previous\` after a crash loop, a failed check, or a
+person's or an administrator's word, and stays on it until a newer version is installed, with no installer and no question for rights.
+
+- `ask.rs`: `begins` (the installer, right before its first change) and `take_back` (the shell) change one word by compare-and-swap, so either files
+  are changed or the till sells. A shell that let no installer on takes the word back at once, or keeps the till shut while files change.
+  After 10 minutes of changes the Overview says to start the PC again: the till stays shut, since an installer that stands may go on at any moment.
+- `net.rs`: before its first change the installer writes one line to the machine's `Run` key: at a sign-in, start `previous\` if no program is
+  installed. It goes with the install's end and with an uninstall. In `cmd`, as the X of the first update knows nothing of this.
+- The package closes no program and starts no PC again (`MSIRESTARTMANAGERCONTROL`, `REBOOT`): the shell may sell again before the installer is over.
+- `beside.rs`: one route for every way back, the start guard's. A shell that runs asks the hub as before, starts itself again and leaves; the guard
+  proves the kept file (its version and its publisher) and starts it. A kept version that does not start is said to the hub, not asked for again.
+- The login item names the installed program, also when `previous\` runs. The `lgr://` scheme is the installer's alone: nothing in the shell registers it.
+
+## The shell of a per-machine till answers its installer, and starts what it left (2026-12-30, FR-20.143, B59, #1290)
+
+**The requirement (FR-20.143):** a shell that runs answers the installer of another version by the hub's yes to its own question; from
+that yes nothing prints on the till's devices until the shell that runs after the install has said how it ended, or the
+install was called off; and the version a till went back to stays in `previous\`, whatever installer comes.
+
+- `outside.rs`: the question is kept in `turn-state.json` as a turn is, before it is sent, so its hold, its word and its next start are the turn's
+  own. The installer goes on only once the hub's acknowledgement of `installing` is on disk.
+- SYSTEM's install does not end the shell, so the shell waits until the installer's object is gone and starts the program on the disk. It
+  leaves only once that one runs, and that one waits for its end (`--after=<pid>`) before it opens anything. With nothing new on the disk, with
+  the version it went back from there, or with a program that does not start, it carries commands on.
+- `in_use.rs`: a till that went back runs X from `previous\` while the Y that failed is installed; the next installer would have kept Y. The
+  shell writes to `%ProgramData%` that it runs from there, and the installer leaves `previous\` as it is, also with no shell to ask.
+
+## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)
+
+**The requirement (FR-20.142):** the installer of a per-machine Y keeps X in `previous\`, one version deep, before it removes X, and an
+install that fails leaves X and `previous\` as they were. It changes nothing while the till sells, and never goes on by itself
+once a shell has acknowledged its question: it goes on by that shell's word, or ends with "try later".
+
+- `packages/desktop/installer`: a DLL and a WiX fragment beside Tauri's own template, not a template of ours. Windows Installer refuses a
+  scripted action before `RemoveExistingProducts` (error 2613), unless an `InstallExecute` stands between them.
+- **Shown on a hosted Windows runner, as SYSTEM** (`desktop-installer.yml`, `test-installers.ps1`): the plain order is refused with 2613; X is kept, then
+  removed; a Y and a Z that fail after their files are rolled back, `previous\` with them; nothing is installed over a till that sells, or on a
+  "no" 7 seconds after the acknowledgement; an uninstall leaves nothing. The till's side was a user with standard rights.
+- **Found there:** an install by SYSTEM does not end a program of the user's session, though its log says "Successfully shut down all
+  applications". Y's file is put in place beside the running one. So the shell itself has to end and start again once the installer's object is gone.
+- The shell of a per-machine till holds its object while the hub says that the till sells, while a command is in flight and for 75 seconds after it.
+- **In the release's build** (`tauri.conf.json`, `desktop-release.yml`): the DLL is built with a static C runtime and signed before the bundler
+  takes it in, and `check-msi.ps1` refuses an MSI without the actions, in another order, or with a DLL that is not ours. The bundler leaves a
+  fragment out without a word when no feature names it. The per-user installer is the same script and the same files with it and without it.
+- **`desktop-msi.yml`** builds that MSI unsigned around two builds of the real shell and installs it as SYSTEM over the shell that runs, enrolled at
+  the stub hub. **Found there:** the shell asked Windows for the version of the file it runs from, which answers from memory, so after a good install
+  the old one found itself, said the install was called off and went on. It reads the file's bytes now (`rollback.rs#file_version`). The released
+  0.1.18 is the older shell in it, and Y's start guard starts it from `previous\`. The till's user is the runner's own there: another one gets no window.
+- **Where it goes** (2026-12-30): where X is, and only under Program Files (`folder.rs`); another folder is refused in words before anything is
+  changed. As SYSTEM the installer writes nowhere else. A repair runs none of its actions, and an uninstall leaves the shell's own file in `%ProgramData%`.
+- **An install that was cut off keeps X, whenever it was cut**: run again after Y's file was there, it copies nothing over X. The kept program and the
+  line for the next sign-in are on the disk before X is removed, and Y's file before that line goes. The runner ends `msiexec`; no power was cut.
+- **A double click cannot update a till**: Windows gives the look the rights of who clicked. The refusal says how it is done, from a command prompt
+  opened as an administrator or by a management tool. A first install takes a double click.
+
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 
 **The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that

@@ -921,7 +921,7 @@ pub fn offered(kept: &crate::rollback::Kept, state: &crate::update::UpdateState,
     if !is_x {
         return Err("no_rollback_kept".into());
     }
-    if INVALID.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(x.as_str()) {
+    if invalid(&x) {
         return Err("kept_installer_invalid".into());
     }
     Ok(x)
@@ -931,11 +931,20 @@ pub fn offered(kept: &crate::rollback::Kept, state: &crate::update::UpdateState,
 pub fn offered_in(dir: &std::path::Path, running: &str) -> Result<String, String> {
     let tail = crate::install::rollback_tail().ok_or("no_rollback_kept")?;
     let state = crate::update::read_state(&crate::update::state_path(dir));
+    #[cfg(windows)]
+    if let Some(kept) = crate::beside::here() {
+        let x = crate::beside::offered(&state, running, crate::rollback::file_version(&kept).as_deref()).ok_or("no_rollback_kept")?;
+        return if invalid(&x) { Err("kept_installer_invalid".into()) } else { Ok(x) };
+    }
     offered(&crate::rollback::Kept::new(dir.to_path_buf(), tail), &state, running, crate::update::detect_install_kind_here().may_self_install())
 }
 
 /// The kept version whose installer failed its proof in this process: offered no more.
 static INVALID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn invalid(version: &str) -> bool {
+    INVALID.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(version)
+}
 
 pub fn found_invalid(version: &str) {
     *INVALID.lock().unwrap_or_else(|p| p.into_inner()) = Some(version.to_string());

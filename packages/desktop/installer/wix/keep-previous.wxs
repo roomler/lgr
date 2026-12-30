@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  FR-20 B59 (#1290): the per-machine installer of Y keeps the version X it replaces in previous\.
+
+  A WiX fragment beside the bundler's own template (`bundle.windows.wix.fragmentPaths`), so that template stays Tauri's.
+
+  WHEN, and why there. The template removes X right after InstallInitialize (`MajorUpgrade
+  Schedule="afterInstallInitialize"`). X must be copied before that, and as SYSTEM, so by a deferred action. But
+  Windows Installer allows no action that writes to the script between InstallInitialize and RemoveExistingProducts
+  (error 2613), unless an InstallExecute stands between them: it runs the script so far, inside the same transaction.
+  So:
+
+    InstallInitialize, KeepUndo, KeepPrevious, KeepCommit, InstallExecute, RemoveExistingProducts, the rest of Y
+
+  and an install that fails later still rolls back X, and previous\ with it (`test-installers.ps1` shows all of it).
+
+  Before all of it, SameFolder: Y goes where X is, and only under Program Files. Then AskShell: it ends the install with "try later" while the till sells, and asks a shell that runs
+  (`src/ask.rs`). ⚠ Before InstallValidate, not only before InstallInitialize: InstallValidate is where Windows
+  Installer closes the programs that hold its files.
+
+  ⚠ All of it belongs to an install and to an uninstall, never to a repair (`NOT Installed`).
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- ⚠ The shell ends itself once this is over, and may sell again before that (`State::TakenBack`): Windows
+         Installer closes no program for it, and starts no PC again under a till that sells. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
+    <Binary Id="LgrDesktopMsi" SourceFile="$(sys.SOURCEFILEDIR)..\target\release\lgr_desktop_msi.dll" />
+    <CustomAction Id="SameFolder" BinaryKey="LgrDesktopMsi" DllEntry="SameFolder" Execute="immediate" Return="check" />
+    <CustomAction Id="AskShell" BinaryKey="LgrDesktopMsi" DllEntry="AskShell" Execute="immediate" Return="check" />
+    <CustomAction Id="KeepPlan" BinaryKey="LgrDesktopMsi" DllEntry="KeepPlan" Execute="immediate" Return="check" />
+    <CustomAction Id="KeepUndo" BinaryKey="LgrDesktopMsi" DllEntry="KeepUndo" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="KeepPrevious" BinaryKey="LgrDesktopMsi" DllEntry="KeepPrevious" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="KeepCommit" BinaryKey="LgrDesktopMsi" DllEntry="KeepCommit" Execute="commit" Impersonate="no" Return="ignore" />
+    <CustomAction Id="ForgetPrevious" BinaryKey="LgrDesktopMsi" DllEntry="ForgetPrevious" Execute="commit" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="SameFolder" Before="CostInitialize">NOT Installed</Custom>
+      <Custom Action="AskShell" Before="InstallValidate">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="KeepPlan" Before="InstallInitialize">(WIX_UPGRADE_DETECTED AND NOT Installed) OR REMOVE="ALL"</Custom>
+      <Custom Action="KeepUndo" Before="KeepPrevious">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="KeepPrevious" Before="KeepCommit">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="KeepCommit" Before="InstallExecute">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <InstallExecute Before="RemoveExistingProducts">WIX_UPGRADE_DETECTED AND NOT Installed</InstallExecute>
+      <!-- Not when Y removes X: that is an upgrade, and previous\ is Y's by then. -->
+      <Custom Action="ForgetPrevious" Before="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+
+    <!-- What the bundler's template refers to, so that the linker takes this fragment in (`wix.featureRefs`). -->
+    <Feature Id="KeepPreviousVersion" Level="1" Display="hidden" AllowAdvertise="no" />
+  </Fragment>
+</Wix>

@@ -275,6 +275,16 @@ jobs:
         if: runner.os == 'Windows'
         run: cd packages/desktop && cargo tauri build --target ${{ matrix.target }} --no-bundle
 
+      # FR-20 B59: the per-machine MSI carries a DLL of ours (`packages/desktop/installer`): it asks the shell before it
+      # changes anything, and keeps the version it replaces. ⚠ With a static C runtime, since it runs inside msiexec on a
+      # machine that may have none, and signed below, BEFORE the bundler takes it in. Not there, the bundler fails.
+      - name: Build the installer's own actions
+        if: runner.os == 'Windows'
+        working-directory: packages/desktop/installer
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+
       # ⚠ **The bundler EDITS the exe before it packages it, and that is what broke 0.1.5.**
       # tauri-bundler 2.8.1 (the one tauri-cli 2.10.1 pins), `bundle.rs#patch_binary`: for each
       # bundle type it reads the main binary, overwrites the FIRST occurrence of the 27-byte
@@ -329,7 +339,7 @@ jobs:
             "stamped $type -> $($markers[$type])"
           }
 
-      - name: Sign the app executable
+      - name: Sign the app executable and the installer's own actions
         if: runner.os == 'Windows'
         id: sign-exe
         uses: roomler/roomler-ai/.github/actions/sign-windows@855b9279ae54e8c0985fc8572b4b15c11f94ed54
@@ -337,6 +347,7 @@ jobs:
           files: |
             packages/desktop/src-tauri/target/${{ matrix.target }}/release/stamped/nsis/lgr-desktop.exe
             packages/desktop/src-tauri/target/${{ matrix.target }}/release/stamped/msi/lgr-desktop.exe
+            packages/desktop/installer/target/release/lgr_desktop_msi.dll
           mode: azure
           require: 'true'
           expect-subject-contains:  ${{ vars.AZURE_SIGNING_EXPECT_SUBJECT }}
@@ -468,6 +479,15 @@ jobs:
           if ($failures.Count -gt 0) {
             throw ("The app executable INSIDE an installer is not validly signed by CN=$($env:EXPECTED_CN): " + ($failures -join '; ') + ". HashMismatch means the bytes changed after signing (the bundler patched it).")
           }
+
+      # The bundler says nothing of a fragment that no feature names, and that MSI installs over a till that sells.
+      - name: Assert the MSI carries its own actions, in their order and signed
+        if: runner.os == 'Windows' && contains(matrix.bundles, 'msi')
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem "packages/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi")
+          if ($msi.Count -ne 1) { throw "expected exactly one MSI, found $($msi.Count)" }
+          ./packages/desktop/installer/check-msi.ps1 -Msi $msi[0].FullName -Publisher 'G ROX LTD' -Dll packages/desktop/installer/target/release/lgr_desktop_msi.dll
 
       # ── Windows: the updater's signature, over the FINAL bytes (FR-14.28) ────────────────
       #
