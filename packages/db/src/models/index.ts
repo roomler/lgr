@@ -20,7 +20,7 @@ export {
 } from './oauth-pending-registration.model.js'
 export { EmailLog, type IEmailLog } from './email-log.model.js'
 export { DigestRun, type IDigestRun, type IDigestRunRecipient } from './digest-run.model.js'
-export { BackupRun, type IBackupRun, type IBackupRunCollection } from './backup-run.model.js'
+export { BackupRun, type IBackupRoom, type IBackupRun, type IBackupRunCollection } from './backup-run.model.js'
 export { ArchiveUnit, type IArchiveUnit } from './archive-unit.model.js'
 export {
   RestoreRun,
@@ -159,6 +159,7 @@ export { MirrorBlob, MIRROR_BLOB_STATES, type IMirrorBlob, type MirrorBlobState 
 export { NodeInstance, type INodeInstance } from './node-instance.model.js'
 export { OrgMove, LIVE_MOVE_STATES, type IOrgMove, type IOrgMoveStep, type OrgMoveKind, type OrgMoveState } from './org-move.model.js'
 export { FencedExport, FENCED_EXPORT_STATES, type IFencedExport, type FencedExportState, type FencedLegalDoc } from './fenced-export.model.js'
+export { PromotionHeld, type IPromotionHeld } from './promotion-held.model.js'
 export { FencedImportItem, FENCED_IMPORT_OUTCOMES, type IFencedImportItem, type FencedImportOutcome } from './fenced-import-item.model.js'
 
 // Infrastructure

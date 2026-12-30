@@ -159,10 +159,16 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[data.waits ? 'till_update_waits' : String(data.why)] ?? 'cashRegister.receipt.printNotNow'
     case 'sale_receipt_printing': return 'cashRegister.receipt.stornoWhilePrinting'
     case 'sale_never_sent': return 'cashRegister.receipt.neverSentRefused'
+    case 'receipt_by_hand_not_answered': return 'cashRegister.receipt.printByHandNotAnswered' // #1712
+    case 'by_hand_which_device': return 'cashRegister.byHand.refused.whichDevice' // #1742
+    case 'by_hand_stands': return 'cashRegister.byHand.takeBack.refused'
     case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
     case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'
     case 'session_closing': return 'cashRegister.receipt.sessionClosing'
+    case 'session_closed': return 'cashRegister.receipt.sessionClosed'
+    // FR-20.135: its till cancelled it, for its customer left and it had no answer.
+    case 'sale_cancelled': return 'pos.kept.refusedCancelled'
     case 'receipt_not_by_hand': return NOT_BY_HAND_KEYS[String(data.why)] ?? null
     case 'receipt_moment_required': return 'cashRegister.byHand.refused.moment'
     case 'receipt_moment_before_sale': return 'cashRegister.byHand.refused.momentBeforeSale'
@@ -246,8 +252,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
  * is known: of an `unknown` one never "not printed", and nothing of the device's own words, which say both. A slip has no
  * settle door, so nobody is sent to one.
  */
-export function saleReceiptMessage(t: (key: string, params?: Record<string, unknown>) => string, fiscal: { state?: string; isFiscal?: boolean } | null | undefined, reason: string | undefined): string {
+export function saleReceiptMessage(t: (key: string, params?: Record<string, unknown>) => string, fiscal: { state?: string; isFiscal?: boolean; code?: string } | null | undefined, reason: string | undefined): string {
   if (fiscal?.state === 'unknown') return t(fiscal.isFiscal === false ? 'pos.receiptUnknownSlip' : 'pos.receiptUnknown')
+  if (fiscal?.state === 'failed' && fiscal.code === 'printer_away') return t('pos.receiptPrinterAway') // #1712
   return t(fiscal?.state === 'printed' ? 'pos.receiptPrintedCheck' : 'pos.receiptNotPrinted', { reason: reason ?? '' })
 }
 

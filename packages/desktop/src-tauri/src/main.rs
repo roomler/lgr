@@ -25,6 +25,9 @@ mod discovery;
 mod enroll;
 mod framing;
 mod identity;
+mod kept_sale;
+#[cfg(windows)]
+mod keeper;
 mod keystore;
 mod presence;
 mod repoint;
@@ -36,6 +39,7 @@ mod socket;
 mod start_install;
 mod status;
 mod sysproxy;
+mod told;
 mod trust;
 mod update;
 mod install;
@@ -176,6 +180,7 @@ pub(crate) fn proxy_route(app: &AppHandle, server_url: &str, path: &str) -> Resu
             // ⚠ Where the proxy forwards NOW: `refind_master` retargets it to the master's new address
             // (lgr#596).
             token: Arc::new(|at: &url::Url| enroll::mint_token(at.as_str()).map_err(|e| e.to_string())),
+            kept: Arc::new(kept_sale::KeptSales::new(paths::local_dir(app)?.join("kept-sales"))),
         };
         let log = Arc::new(move |m: &str| log_app.state::<AppState>().logger.info(m));
         let running = proxy::start(up, cfg.proxy_port, log)?;
@@ -606,21 +611,31 @@ fn update_notice() -> Option<update::NoticeUp> {
     update::NOTICE.shown()
 }
 
-/// #1526: the moment (Unix seconds) the till stops counting as in use, while an install waits for it.
-fn busy_wait(app: &AppHandle) -> Option<i64> {
-    let st = app.state::<AppState>();
-    st.pending.request()?;
-    Some(update::now_unix() + st.bridge.busy_secs_left()?)
-}
-
-/// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
-/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits.
-fn report_extras(app: &AppHandle) -> update::ReportExtras {
+/// What a report says of the till's window, of a fetched version that waits and of its way back: `first` makes it
+/// from the turn's state. A report is made of it (`report_extras`), and so is each look whether one is due.
+fn till_as_it_is(app: &AppHandle, first: impl FnOnce(&mut update::TurnState, Option<update::WindowWord>, Option<&str>) -> update::ReportExtras) -> update::ReportExtras {
     let promised = app.state::<AppState>().pending.request().map(|r| r.version);
     // #1526: until when the till's printer keeps a fetched version waiting goes with the wait, if there is one.
     let busy_secs = app.state::<AppState>().bridge.busy_secs_left();
-    let mut extras = update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()));
+    let mut extras = update::change_turn(app, |t| first(t, presence::window_word(), promised.as_deref()));
     extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, start_install: start_installs(app, &w.version), ..w });
+    extras.way_back_to = back_offered(app).ok();
+    extras
+}
+
+/// #1740: is a report due, because the hub has not heard of the till as it is now?
+fn changed_since_told(app: &AppHandle, in_hand: bool) -> bool {
+    let is = till_as_it_is(app, |t, window, promised| update::ReportExtras { window, update_wait: t.wait_now(promised), ..Default::default() });
+    let connected = app.state::<AppState>().link.get() == presence::Link::Connected;
+    let now = told::now();
+    told::HERE.due(&told::Said::of(&is, now), connected, in_hand, now)
+}
+
+/// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
+/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits. Made inside
+/// `told::HERE.compose`.
+fn report_extras(app: &AppHandle) -> update::ReportExtras {
+    let mut extras = till_as_it_is(app, update::TurnState::report);
     // B57: and the verdict of the check after an update, until the hub has it.
     extras.check = check_to_say(app);
     extras.trial = on_trial_undecided(app);
@@ -960,27 +975,24 @@ fn verdict_taken(app: &AppHandle, outcome: check::Outcome, printer: bool) {
     update::say_now();
 }
 
-/// B56 (#1287): the turn's reporter. It watches the till's window and reports again when it opens or
-/// closes (row 40), and says a kept word (`started`, the verdict, the turn given back) at once and
-/// then every 15 seconds until the hub acknowledges it.
+/// B56 (#1287): the turn's reporter. It watches the till and reports again when what the hub knows of it is no
+/// longer so (`told.rs`: its window, row 40; a fetched version that waits, #1740; until when it is in use, #1526),
+/// and says a kept word (`started`, the verdict, the turn given back) at once and then every 15 seconds until the
+/// hub acknowledges it. ⚠ A change goes on a thread of its own: a hub that hangs holds no word and no look at the window.
 fn start_turn_reporter(app: &AppHandle) {
     let handle = app.clone();
     let stop = app.state::<AppState>().stop.clone();
     std::thread::spawn(move || {
         let mut said: Option<std::time::Instant> = None;
-        let mut told_busy: Option<i64> = None;
         let mut check_said: Option<std::time::Instant> = None;
         let mut back_said: Option<std::time::Instant> = None;
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
             let open = handle.get_webview_window(web::WEB_LABEL).is_some();
-            let window_moved = back_desk::window_is(&Here(&handle), open);
+            back_desk::window_is(&Here(&handle), open);
             // ⚠ Not once the app is told to stop: a quit keeps "closed" itself.
             if !stop.load(std::sync::atomic::Ordering::SeqCst) {
                 keep_window(&handle, open);
             }
-            // #1526 (3): the hub is told until when the till counts as in use, for the Desktops page.
-            let busy = busy_wait(&handle);
-            let busy_moved = update::busy_moved(told_busy, busy);
             let kept = update::change_turn(&handle, |t| t.held.is_some());
             let now = update::take_say_now();
             // ⚠ Not while the turn is in hand (a question, the notice, `installing`): a `confirmed`
@@ -1000,24 +1012,84 @@ fn start_turn_reporter(app: &AppHandle) {
             if back_due {
                 back_said = Some(std::time::Instant::now());
             }
-            if stored_registered() && (window_moved || word || busy_moved || check_due || back_due) {
-                let url = settings::load(&handle).server_url;
-                let version = handle.package_info().version.to_string();
-                let mut extras = report_extras(&handle);
-                told_busy = busy;
-                if extras.check.is_some() {
+            if !stored_registered() {
+                // Nothing to report to.
+            } else if word || check_due || back_due {
+                if check_due {
                     check_said = Some(std::time::Instant::now());
                 }
-                match send_report(&handle, &url, &version, &bridge::visible_ports(), None, &mut extras) {
-                    Ok(reported) => {
-                        back_desk::heard(&Here(&handle), &extras, &reported);
-                    }
-                    Err(e) => handle.state::<AppState>().logger.warn(&format!("presence: the turn's report failed: {e}; it is sent again")),
+                report_to_hub(&handle, Because::OfTheTurn);
+            } else if changed_since_told(&handle, in_hand) {
+                if let Some(out) = told::HERE.take() {
+                    let reporter = handle.clone();
+                    std::thread::spawn(move || {
+                        let _out = out;
+                        report_to_hub(&reporter, Because::Changed);
+                    });
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });
+}
+
+/// Why a report is made, for the till's log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Because {
+    /// The presence socket has just authenticated.
+    Connected,
+    /// What the hub knows of the till is no longer so (`changed_since_told`).
+    Changed,
+    /// A word of the turn, a check's verdict or an answer to an administrator is due.
+    OfTheTurn,
+}
+
+/// The one way this till reports itself once it runs (#1740), whoever asks: all that is owed goes with each. ⚠ It
+/// waits for the hub: never on a thread that anything else needs.
+fn report_to_hub(app: &AppHandle, because: Because) {
+    let url = settings::load(app).server_url;
+    let version = app.package_info().version.to_string();
+    // FR-14.21 — the ports this machine can see, so an admin picks "COM4" from a
+    // list on the Desktops page instead of typing it from memory.
+    let ports = bridge::visible_ports();
+    // lgr#999 — what an update owes the hub (a rollback, a crash loop, an install
+    // without a way back) rides along until the hub says it has it.
+    let recovery = update::load_state(app).report;
+    let logger = &app.state::<AppState>().logger;
+    if because == Because::Connected {
+        told::HERE.connects();
+    }
+    // B56: the report's number, the window, the word of the turn and the wait.
+    let (mut extras, n) = told::HERE.compose(told::now, || report_extras(app));
+    let answer = send_report(app, &url, &version, &ports, recovery.as_ref(), &mut extras);
+    told::HERE.ends(n, answer.is_ok(), told::now());
+    let reported = match answer {
+        Ok(reported) => reported,
+        Err(e) => {
+            let what = if because == Because::OfTheTurn { "the turn's report" } else { "self report" };
+            return logger.warn(&format!("presence: {what} failed: {e}; it is sent again"));
+        }
+    };
+    back_desk::heard(&Here(app), &extras, &reported);
+    match reported.start_path {
+        None if because == Because::Connected => logger.info("presence: self reported"),
+        None if because == Because::Changed => logger.info(&format!("presence: reported what changed: {}", told::Said::of(&extras, 0).in_words())),
+        None => {}
+        // #328: an admin's assignment since the last report. Open LGR lands
+        // there from now on; a window already open is left where its user is.
+        Some(path) => logger.info(&format!(
+            "presence: self reported; the start path is now {}",
+            if path.is_empty() { "/ (none assigned)" } else { path.as_str() }
+        )),
+    }
+    if let Some(sent) = recovery {
+        if reported.recovery_received {
+            update::change_state(app, |s| s.report_delivered(&sent));
+            logger.info(&format!("presence: the hub has the update report ({:?} {})", sent.kind, sent.version));
+        } else {
+            logger.warn("presence: the hub did not take the update report; it is sent again with the next report");
+        }
+    }
 }
 
 /// A report to the hub. #1671: one refused for a word the hub does not know goes again at once, without that word.
@@ -1915,47 +1987,10 @@ fn start_presence(app: &AppHandle) {
                 // ⚠ Here rather than at startup, and only on a FRESH authentication: it needs a
                 // token, and a desktop that cannot authenticate has nothing to report to. ⚠ And
                 // on its own thread — the presence loop is about to block on `read()`, and a
-                // slow PUT would delay the first heartbeat.
+                // slow PUT would delay the first heartbeat. What changes from here on is the
+                // reporter's (`start_turn_reporter`), by the same report.
                 let reporter = handle.clone();
-                std::thread::spawn(move || {
-                    let url = settings::load(&reporter).server_url;
-                    let version = reporter.package_info().version.to_string();
-                    // FR-14.21 — the ports this machine can see, so an admin picks "COM4" from a
-                    // list on the Desktops page instead of typing it from memory.
-                    let ports = bridge::visible_ports();
-                    // lgr#999 — what an update owes the hub (a rollback, a crash loop, an install
-                    // without a way back) rides along until the hub says it has it.
-                    let recovery = update::load_state(&reporter).report;
-                    let logger = &reporter.state::<AppState>().logger;
-                    // B56: the report's number, the window, the word of the turn and the wait.
-                    let mut extras = report_extras(&reporter);
-                    match send_report(&reporter, &url, &version, &ports, recovery.as_ref(), &mut extras) {
-                        Ok(reported) => {
-                            back_desk::heard(&Here(&reporter), &extras, &reported);
-                            match reported.start_path {
-                                None => logger.info("presence: self reported"),
-                                // #328: an admin's assignment since the last report. Open LGR lands
-                                // there from now on; a window already open is left where its user is.
-                                Some(path) => logger.info(&format!(
-                                    "presence: self reported; the start path is now {}",
-                                    if path.is_empty() { "/ (none assigned)" } else { path.as_str() }
-                                )),
-                            }
-                            if let Some(sent) = recovery {
-                                if reported.recovery_received {
-                                    update::change_state(&reporter, |s| s.report_delivered(&sent));
-                                    logger.info(&format!(
-                                        "presence: the hub has the update report ({:?} {})",
-                                        sent.kind, sent.version
-                                    ));
-                                } else {
-                                    logger.warn("presence: the hub did not take the update report; it is sent again with the next report");
-                                }
-                            }
-                        }
-                        Err(e) => logger.warn(&format!("presence: self report failed: {e}")),
-                    }
-                });
+                std::thread::spawn(move || report_to_hub(&reporter, Because::Connected));
             }
             presence::Event::Revoked(msg) => {
                 // FR-14.22, in the order the chunk sets out: say so, stop the bridge, delete the
@@ -2632,6 +2667,27 @@ fn open_the_till(app: &AppHandle, window: bool) {
     start_update_check(app);
 }
 
+/// What a second start brought before this shell had its state: `setup` takes it up.
+static EARLY: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// LGR Desktop was opened a second time, with `argv`.
+///
+/// ⚠ It may come before `setup` (lgr#1752): the windows are made first, and what waits for this thread is let in as
+/// they are. `app.state` panicked there, inside a window procedure, which ends the process: the first start was gone,
+/// the second had left for it, and no till ran.
+fn second_start(app: &AppHandle, argv: Vec<String>) {
+    let Some(st) = app.try_state::<AppState>() else {
+        *EARLY.lock().unwrap_or_else(|p| p.into_inner()) = Some(argv);
+        return;
+    };
+    st.logger.info("second instance: focusing the running one");
+    show_main(app, argv.iter().find_map(|a| a.strip_prefix("--view=")).and_then(validate::parse_view));
+    // A deep link delivered to the second instance belongs to the first.
+    if let Some(link) = argv.iter().find(|a| a.starts_with("lgr://")) {
+        handle_deep_link(app, link);
+    }
+}
+
 fn main() {
     // ── `--status-json` answers before any window exists ───────────────────────────────────
     //
@@ -2650,6 +2706,20 @@ fn main() {
         std::process::exit(verify_update_cli(&args[i + 1..]));
     }
 
+    // lgr#1752: the keeper of an install, which is no shell; and a shell opened while an installer of ours is at
+    // work, which leaves. ⚠ Before the start guard: it is no start of this version.
+    #[cfg(windows)]
+    {
+        let own: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if own.first().is_some_and(|a| a == keeper::FLAG) {
+            std::process::exit(keeper::run(&own[1..]));
+        }
+        // ⚠ Looked at again after a wait: the shell waited for may have left for its installer.
+        if leaves_for_an_installer() || (keeper::alone() && leaves_for_an_installer()) {
+            return;
+        }
+    }
+
     // lgr#999 — before anything that could fail to start. On the third start in a row of an update
     // that never reached its UI, this does not return: the kept installer of the last good version
     // is running, and this process has exited for it.
@@ -2663,18 +2733,7 @@ fn main() {
     let result = tauri::Builder::default()
         // ⚠ Registered FIRST, as the plugin requires: a second launch must reach the running
         // instance rather than start a rival that would fight it for the till's serial port.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            let view = argv
-                .iter()
-                .find_map(|a| a.strip_prefix("--view="))
-                .and_then(validate::parse_view);
-            app.state::<AppState>().logger.info("second instance: focusing the running one");
-            show_main(app, view);
-            // A deep link delivered to the second instance belongs to the first.
-            if let Some(link) = argv.iter().find(|a| a.starts_with("lgr://")) {
-                handle_deep_link(app, link);
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| second_start(app, argv)))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         // FR-14.15 — the Save-as dialog for `lgr-web`'s downloads. ⚠ Used from Rust only, in
@@ -2729,6 +2788,11 @@ fn main() {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ));
+            // lgr#1752: the shell before may have left for its installer after this one's first look. Nothing is open yet.
+            #[cfg(windows)]
+            if leaves_for_an_installer() {
+                std::process::exit(0);
+            }
             // lgr#1014 — the desktop's own Proxy override, in force before the first call it carries.
             // `settings::save` keeps it in step after this.
             if let Err(e) = sysproxy::set_override(&settings::load(&handle).proxy) {
@@ -2765,6 +2829,11 @@ fn main() {
             if let Some(link) = std::env::args().find(|a| a.starts_with("lgr://")) {
                 handle_deep_link(&handle, &link);
             }
+            // …or that a second start brought before the state was there.
+            let early = EARLY.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(argv) = early {
+                second_start(&handle, argv);
+            }
             // …and any that arrive while it runs (how macOS always delivers them).
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -2796,18 +2865,15 @@ fn main() {
 
             restore_refusal(&handle);
             // FR-20.131: a version that is fetched and waits installs here, before the till's window and before a
-            // bridge opens; and while the installer of the start before this one runs, neither opens. Every other
-            // start opens the till at once, on this thread, as it always did.
+            // bridge opens. Every other start opens the till at once, on this thread, as it always did. One that finds an
+            // installer at work has left (`leaves_for_an_installer`).
             let (h, again) = (handle.clone(), handle.clone());
             // Its question may have told of a turn of this till's own, which refuses.
             let before = move || restore_refusal(&again);
             let after = move || start_install::GATE.opens(opens_window, |window| open_the_till(&h, window));
-            let running = handle.package_info().version.to_string();
-            let awaited = update::change_turn(&handle, |t| start_install::awaited(t, &running).cloned());
-            match (awaited, start_install::due_here(&handle, stored_registered())) {
-                (Some(held), _) => start_install::await_installer(&handle, held, before, after),
-                (None, Ok(version)) => start_install::begin(&handle, version, opens_window, before, after),
-                (None, Err(why)) => {
+            match start_install::due_here(&handle, stored_registered()) {
+                Ok(version) => start_install::begin(&handle, version, opens_window, before, after),
+                Err(why) => {
                     handle.state::<AppState>().logger.info(&format!("update at the start: none ({why})"));
                     open_the_till(&handle, opens_window);
                 }
@@ -3038,6 +3104,14 @@ fn log_dir_without_app(local: &std::path::Path) -> std::path::PathBuf {
     local.join("logs")
 }
 
+/// lgr#1752: whether this start leaves for an installer at work (`keeper::leaves`).
+#[cfg(windows)]
+fn leaves_for_an_installer() -> bool {
+    let Some(dir) = local_data_dir_without_app() else { return false };
+    let logger = logs::Logger::new(log_dir_without_app(&dir));
+    keeper::leaves(&dir, env!("CARGO_PKG_VERSION"), install::can_install_at_start(), &logger)
+}
+
 /// lgr#999 — the start guard: count this start while the running version is an update on trial,
 /// and on the third start in a row that has not reached the UI, put the last known good version
 /// back with its kept installer, or say why that cannot be done. `update::UpdateState::on_start`
@@ -3125,6 +3199,9 @@ fn start_guard_inner() {
                 (Some(turn), Some(k)) => install::keep_installer_path(&turn_file, turn, &k.installer.display().to_string()),
                 _ => Ok(()),
             };
+            // lgr#1752: the keeper beside it, as `install::spawn_installer_if`.
+            #[cfg(windows)]
+            let keeper = keeper::prepare(&dir);
             let started = match (&to_run, kept) {
                 (Some(k), Ok(())) => rollback::run_installer(&k.installer),
                 (Some(_), Err(e)) => Err(format!("installer_not_started: {e}")),
@@ -3132,6 +3209,10 @@ fn start_guard_inner() {
             };
             match started {
                 Ok(pid) => {
+                    #[cfg(windows)]
+                    if let Err(e) = keeper.and_then(|k| keeper::begin(&k, &dir, &std::env::args_os().skip(1).collect::<Vec<_>>())) {
+                        logger.warn(&format!("update: no keeper beside the installer ({e})"));
+                    }
                     if let Some(turn) = &turn {
                         if let Err(e) = install::keep_installer(&turn_file, turn, install::procs::identify(pid)) {
                             install::installer_not_kept(&|m| logger.warn(&format!("update: {m}")), turn, pid, &e);

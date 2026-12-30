@@ -1,4 +1,4 @@
-import type { UpdateQuery } from 'mongoose'
+import type { ClientSession, UpdateQuery } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { User, type IUser } from 'db/models'
 import { BaseDao } from './base.dao.js'
@@ -69,10 +69,10 @@ class UserDaoClass extends BaseDao<IUser> {
   }
 
   /** `findInOrg`'s write twin: updates only a user of `orgId`, and never returns the hash. */
-  async updateInOrg(id: string, orgId: string, data: UpdateQuery<IUser>): Promise<IUser | null> {
+  async updateInOrg(id: string, orgId: string, data: UpdateQuery<IUser>, session?: ClientSession): Promise<IUser | null> {
     if (!mongoose.Types.ObjectId.isValid(id)) return null
     return this.model
-      .findOneAndUpdate({ _id: id, orgId }, data, { new: true })
+      .findOneAndUpdate({ _id: id, orgId }, data, { new: true, session })
       .select(USER_PUBLIC_PROJECTION)
       .exec()
   }

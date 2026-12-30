@@ -6,6 +6,7 @@
  * against an open form. Because analysis is side-effect-free (bar contact creation, which
  * is opt-in), a user can analyse a folder, look at what it would do, and walk away.
  */
+import { errorWords } from '../duplicate-words.js'
 import { comparedWithTotal, judgeInvoice, judgeStockNote } from './arithmetic.js'
 import { detectDocKind, detectNoteType, isMovementKind, MAX_TEXT } from './detect.js'
 import { alreadyHere } from './standing.js'
@@ -19,6 +20,8 @@ import type { AnalyzedDoc, DocKind, DraftResult, ImportTarget, MappedInvoice } f
 export interface AnalyzeItem {
   fileId: string
   filename?: string
+  /** Of a document of Files: what its row has booked, from an earlier version too. */
+  booked?: unknown[]
   /** OCR text (possibly hand-corrected in the review step). */
   text?: string
   /** Pre-parsed payload for spreadsheet sources, which never go through the model. */
@@ -172,7 +175,7 @@ async function analyzeStockDocument(
   try {
     draft = item.draft ?? (await ocrDraft(item.text || '', item.profile ?? profileForKind(kind), { orgId }))
   } catch (e: any) {
-    return { ...base, error: String(e?.message || e) }
+    return { ...base, error: errorWords(e) }
   }
 
   const { movements, perLine, warnings, nothingToMove, priceOnly } = await mapMovementExtraction(orgId, draft.extraction, kind, {
@@ -195,7 +198,7 @@ async function analyzeStockDocument(
       : { ...base, validation: draft.validation, diagnostics: { perLine, warnings }, error: warnings[0] || 'nothing to import' }
   }
 
-  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1), item)
   if (note) warnings.push(note)
 
   return {
@@ -234,7 +237,7 @@ async function analyzeStoreOperations(
     date,
     warehouseId: context.warehouseId,
   })
-  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1))
+  const { duplicate, note } = await alreadyHere(orgId, 'movement', movements[0], movements.slice(1), item)
   if (note) warnings.push(note)
 
   return {
@@ -295,7 +298,7 @@ async function analyzeOne(
   try {
     draft = item.draft ?? (await ocrDraft(rawText, item.profile ?? profileForKind(base.docKind), { orgId }))
   } catch (e: any) {
-    return { ...base, error: String(e?.message || e) }
+    return { ...base, error: errorWords(e) }
   }
 
   // A кредитно/дебитно известие arrives as invoicem_*.pdf, numbered in the same series as the
@@ -335,7 +338,7 @@ async function analyzeOne(
     warnings.push(`document number ${mapped.reference} not found in the extracted text`)
   }
 
-  const { duplicate, note } = await alreadyHere(orgId, target, mapped)
+  const { duplicate, note } = await alreadyHere(orgId, target, mapped, null, item)
   if (note) warnings.push(note)
 
   return {
@@ -379,7 +382,7 @@ export async function analyzeDocuments(
         filename: items[i].filename || '',
         docKind: 'unknown',
         diagnostics: { perLine: [], warnings: [] },
-        error: String(e?.message || e),
+        error: errorWords(e),
       })
     }
   }

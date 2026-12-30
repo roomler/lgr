@@ -62,7 +62,7 @@
     "lgr/no-as-any": 11
   },
   "packages/api/src/controllers/backup.controller.ts": {
-    "lgr/no-as-any": 7
+    "lgr/no-as-any": 5
   },
   "packages/api/src/controllers/dashboard.controller.ts": {
     "lgr/catch-drops-error": 6,
@@ -123,7 +123,7 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/controllers/user.controller.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/api/src/files/controllers/file.controller.ts": {
     "lgr/no-as-any": 10
@@ -224,7 +224,7 @@
   },
   "packages/api/src/payroll/controllers/run.controller.ts": {
     "lgr/catch-drops-error": 2,
-    "lgr/no-as-any": 10
+    "lgr/no-as-any": 9
   },
   "packages/api/src/payroll/controllers/timesheet.controller.ts": {
     "lgr/no-as-any": 5
@@ -285,7 +285,7 @@
     "lgr/no-as-any": 8
   },
   "packages/api/src/warehouse/controllers/warehouse.controller.ts": {
-    "lgr/no-as-any": 15
+    "lgr/no-as-any": 11
   },
   "packages/api/src/warehouse/lib/movement-email.ts": {
     "lgr/no-as-any": 1
@@ -346,7 +346,7 @@
     "lgr/no-as-any": 9
   },
   "packages/services/src/biz/backup/backup-restore.service.ts": {
-    "lgr/no-as-any": 8
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/backup/backup-runner.service.ts": {
     "lgr/no-as-any": 2
@@ -445,7 +445,7 @@
     "lgr/no-as-any": 4
   },
   "packages/services/src/biz/doc-import/dedupe.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 1
   },
   "packages/services/src/biz/doc-import/local-extract.ts": {
     "lgr/catch-drops-error": 1
@@ -489,14 +489,13 @@
     "lgr/no-as-any": 12
   },
   "packages/services/src/biz/files/doc-delete.service.ts": {
-    "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 9
+    "lgr/no-as-any": 7
   },
   "packages/services/src/biz/files/doc-pipeline.service.ts": {
     "lgr/no-as-any": 18
   },
   "packages/services/src/biz/files/doc-store.service.ts": {
-    "lgr/no-as-any": 5
+    "lgr/no-as-any": 2
   },
   "packages/services/src/biz/fiscal-presence.service.ts": {
     "lgr/no-as-any": 1
@@ -569,8 +568,8 @@
     "lgr/no-as-any": 11
   },
   "packages/services/src/biz/move/move-worker.service.ts": {
-    "lgr/catch-drops-error": 12,
-    "lgr/no-as-any": 13
+    "lgr/catch-drops-error": 11,
+    "lgr/no-as-any": 11
   },
   "packages/services/src/biz/move/move.service.ts": {
     "lgr/catch-drops-error": 9,

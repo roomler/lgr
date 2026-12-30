@@ -13,8 +13,9 @@ import { config } from 'config'
 import { AuditLog, BackupRun, Invoice, Org, Product } from 'db/models'
 import { generateBackupKeyPair, unsealBundle } from 'services/biz/backup/backup-crypto'
 import {
-  buildBundle, verifyBundle, readBundleManifest, tenantCollections, bundleDir, pruneBundles,
+  buildBundle, verifyBundle, verifyBundleInParts, readBundleManifest, tenantCollections, bundleDir,
 } from 'services/biz/backup/backup-bundle.service'
+import { pruneBundles } from 'services/biz/backup/backup-retention'
 import {
   runBackupForOrg, backupTick, MAX_ATTACHMENT_BINARY_BYTES, STALE_CLAIM_MS,
 } from 'services/biz/backup/backup-runner.service'
@@ -173,6 +174,38 @@ describe('the bundle (FR-13.12)', () => {
     for (const c of built.manifest.collections) {
       expect(createHash('sha256').update(bodies.get(c.name)!).digest('hex')).toBe(c.sha256)
       expect(Buffer.byteLength(bodies.get(c.name)!)).toBe(c.bytes)
+    }
+  })
+
+  it('put together in parts in a folder of the caller, it is the same bundle, and nothing is written under the uploads (#1718)', async () => {
+    const { orgId } = await seedOrg()
+    // Longer than a chunk of the spool and of the reader, so that lines are cut in the middle.
+    await Product.insertMany(Array.from({ length: 1500 }, (_, i) => ({ orgId, name: `Артикул ${i}`, sku: `P-${i}`, type: 'goods', unit: 'бр', category: 'x', description: 'я'.repeat(1000) })) as never[])
+    const whole = await buildBundle(orgId, { date: DAY })
+    const work = mkdtempSync(join(tmpdir(), 'lgr-parts-'))
+    const uploads = config.upload.dir
+    config.upload.dir = join(work, 'nothing', 'here')
+    try {
+      const parts = await buildBundle(orgId, { date: DAY, workDir: work, filenameSuffix: 'parts' })
+      // The spool in the clear is gone, and the bundle is where the caller said.
+      expect(readdirSync(work)).toEqual([parts.filename])
+      const linesOf = (path: string) => zstdDecompressSync(readFileSync(path)).toString('utf8').split('\n')
+      const [a, b] = [linesOf(whole.absolutePath), linesOf(parts.absolutePath)]
+      expect(b.slice(1)).toEqual(a.slice(1))
+      expect(parts.manifest.collections).toEqual(whole.manifest.collections)
+      expect(parts.sha256).toBe(createHash('sha256').update(readFileSync(parts.absolutePath)).digest('hex'))
+      expect(await verifyBundle(parts.absolutePath, parts.sha256)).toMatchObject({ ok: true, documentCount: whole.manifest.documentCount })
+
+      // Read in parts too: the same answer, each document told once, and a changed line caught.
+      const told: string[] = []
+      expect(await verifyBundleInParts(readFileSync(parts.absolutePath), (_, line) => { told.push(line) })).toEqual(await verifyBundle(parts.absolutePath))
+      expect(told).toEqual(a.slice(1).filter(l => l && !l.startsWith('{"$collection":')))
+      const bent = zstdCompressSync(Buffer.from(b.join('\n').replace('Артикул 7', 'Артикул 8')))
+      const answer = await verifyBundleInParts(bent)
+      expect([answer.ok, answer.problems]).toEqual([false, ['Product: section sha256 mismatch']])
+    } finally {
+      config.upload.dir = uploads
+      rmSync(work, { recursive: true, force: true })
     }
   })
 

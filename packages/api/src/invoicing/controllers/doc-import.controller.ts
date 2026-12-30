@@ -12,6 +12,7 @@
  * taskId and follow it over the existing `/ws/tasks` socket, polling `task/:id` as a
  * fallback.
  */
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { createHash } from 'node:crypto'
@@ -39,8 +40,8 @@ import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { movementExternalSides } from 'services/biz/external-warehouses'
 import { documentRefusal, mayRead, mayReadMovements, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
-import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { placeStamped } from 'services/biz/files/place-file'
+import { containedJoin } from 'services/biz/files/safe-path'
 
 const TARGETS = ['sales_invoice', 'bill', 'cash_sale', 'movement'] as const
 
@@ -97,14 +98,12 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
       const forceOcr = String((body as any)?.forceOcr ?? '') === 'true'
 
       const dir = containedJoin(config.upload.dir, orgId, 'doc-import')
-      mkdirSync(dir, { recursive: true })
 
       const results = await mapWithConcurrency(files, EXTRACT_CONCURRENCY, async (f) => {
         const kind = fileKind(f.name)
         const buf = Buffer.from(await f.arrayBuffer())
         // ⚠ `f.name` is the caller's: a path in it must never reach the filesystem.
-        const storagePath = stampedUploadPath(dir, f.name)
-        writeFileSync(storagePath, buf)
+        const storagePath = await placeStamped(dir, f.name, buf)
 
         let text = ''
         let method: string | undefined
@@ -119,7 +118,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             method = extract.method
             pages = extract.pages
           } catch (e: any) {
-            error = String(e?.message || e)
+            error = errorWords(e)
           }
         } else if (kind === 'xlsx') {
           // Spreadsheets never reach the model — they are deterministic layouts with
@@ -129,7 +128,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             text = parsed.text
             method = 'spreadsheet'
           } catch (e: any) {
-            error = String(e?.message || e)
+            error = errorWords(e)
           }
         } else {
           error = 'unsupported file type — upload a PDF or an .xlsx export'
@@ -199,7 +198,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
           // Kept whole: the commit reads from it what the role was not shown, and `/task/:taskId` says it by the reader (#1536).
           await completeJob(task.id, { batchId, target, results: analyzed })
         } catch (e: any) {
-          await failJob(task.id, String(e?.message || e))
+          await failJob(task.id, errorWords(e))
         }
       })()
 
@@ -282,7 +281,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             failed: results.filter(r => !r.ok).length,
           })
         } catch (e: any) {
-          await failJob(task.id, String(e?.message || e))
+          await failJob(task.id, errorWords(e))
         }
       })()
 
@@ -360,7 +359,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
         } catch (e: any) {
           // A movement another request holds is refused by its number.
           const hidden = e instanceof MovementClaimedError && !mayReadMovements(user)
-          results.push({ id, ok: false, error: hidden ? new MovementClaimedError().message : String(e?.message || e) })
+          results.push({ id, ok: false, error: hidden ? new MovementClaimedError().message : errorWords(e) })
         }
       }
       return { results, converted: results.filter(r => r.ok).length }

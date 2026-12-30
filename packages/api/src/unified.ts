@@ -1,6 +1,7 @@
 import { Elysia } from 'elysia'
 import { corsPlugin } from './cors.js'
 import { isolationHeaders } from './isolation-headers.js'
+import { boundBodies, boundedSockets } from './lib/request-bodies.js'
 import { requestLog } from './lib/request-log.js'
 import { config, nodeRole } from 'config'
 import { connectDB } from 'db/connection'
@@ -118,8 +119,11 @@ if (oneSpa) logger.info({ buildId }, 'Serving the web app (FR-24)')
 else logger.info(`${webDir}/index.html not found: no web app is served`)
 
 const app = new Elysia()
-  // #1283: around everything below, its hooks and its refusals too: the graceful stop waits for what runs here.
+  // #1283: around everything below but the bounds of a body, its hooks and its refusals too: the graceful stop waits for
+  // what runs here. A request that still waits to be let in is in Bun's `pendingRequests`, which it waits for as well.
   .wrap(countHandlers)
+  // What a request may send, its size and what it takes once parsed: before every hook, parser and route below.
+  .use(boundBodies)
   // #785: a line per request (method, route pattern, status, ms) with LGR_LOG_REQUESTS=1; off, no hook at all.
   // First, so its clock starts before the other request hooks.
   .use(requestLog())
@@ -185,9 +189,16 @@ if (config.supto.mode === 'production') {
   logger.info('SUPTO mode: PRODUCTION — data immutability enforced, fiscal receipts required')
 }
 
+/** Whom the API before left waiting: `fiscal-server-holds.ts#devicesOfTheGoneAreLost`. A master's alone. */
+async function devicesOfTheGoneAreLost(): Promise<void> {
+  if (config.node.role === 'master') await (await import('./websocket/fiscal-server-holds.js')).devicesOfTheGoneAreLost()
+}
+// FR-20.136: before the port opens, so that no bridge claims a row meanwhile. A standby does it in its serve, before its word.
+if (!standby) await devicesOfTheGoneAreLost()
+
 // #1642: for this process alone. Elysia shares its port by default: a second server on it then starts without an error, and each
 // gets a part of the requests, on Linux and Windows alike. A port that is taken ends this start instead.
-app.listen({ hostname: config.host, port: config.port, reusePort: false })
+app.listen({ hostname: config.host, port: config.port, reusePort: false, websocket: boundedSockets })
 
 logger.info(`LGR Unified running at http://${config.host}:${config.port}`)
 if (apiDocsServed()) logger.info(`Swagger docs at http://${config.host}:${config.port}/swagger`)
@@ -224,7 +235,9 @@ const stopDeps = {
 const stopNow = (reason: string) => { void gracefulStop(reason, stopDeps) }
 
 if (config.front.controlSocket && config.front.secret) {
-  const startedAt = Date.now()
+  // #1736: on a clock no correction of the machine's moves. The update's watch confirms a version by these seconds, and
+  // one whose clock was set back never got there: a good version failed, for good.
+  const startedAt = performance.now()
   // B51: what a standby's check of itself reads of the migrations: what its run would do now, read only.
   const migrationsNow = async () => (await import('migrations/start')).besideNow({ db: mongoose.connection.db!, env: process.env })
   /**
@@ -233,7 +246,7 @@ if (config.front.controlSocket && config.front.secret) {
    * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
    */
   const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
-  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain' | 'moves'> = {
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'updateRoom' | 'drain' | 'moves'> = {
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {
       status: async () => (await import('services/biz/replication/control')).replicationStatus(),
@@ -259,6 +272,13 @@ if (config.front.controlSocket && config.front.secret) {
       const result = await backupBeforeUpdate()
       logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
       return { ...result }
+    },
+    // #1799: and before it downloads the version, whether there is room for both.
+    updateRoom: async version => {
+      const { roomForUpdate } = await import('services/biz/backup/pre-update-backup.service')
+      const room = await roomForUpdate(version)
+      if (!room.ok) logger.warn({ reason: room.reason }, 'No room for an update')
+      return { ...room }
     },
     // #1283 (FR-20 B52): a handover's drain pauses the schedulers. A master's alone: global has no supervisor to ask.
     ...(nodeRole() === 'master' ? {
@@ -286,7 +306,7 @@ if (config.front.controlSocket && config.front.secret) {
         stopping: isStopping(),
         pid: process.pid,
         role: nodeRole(),
-        uptimeSecs: Math.round((Date.now() - startedAt) / 1000),
+        uptimeSecs: Math.round((performance.now() - startedAt) / 1000),
         fiscalInFlight: fiscalInFlight(),
         posOpen,
         // B47 (FR-20.126): the desktop app each till registered here runs, which the gate holds a release's
@@ -343,14 +363,7 @@ if (config.front.controlSocket && config.front.secret) {
       indexCheck: async () => (await import('db/indexes/verify')).missingDeclaredIndexes(),
       // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
       // it opens them after its word. FR-20.136: and those of the bridges that an API ended hard still held.
-      markLost: async () => {
-        if (config.node.role !== 'master') return
-        await (await import('./websocket/fiscal-server-holds.js')).markServerHeldLost()
-          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
-        await (await import('services/biz/fiscal-presence.service')).freeRowsOfTheGone()
-          .then(freed => { if (freed) logger.info({ freed }, 'The fiscal devices of an API that is gone are lost, and its presence rows freed') })
-          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The presence rows of an API that is gone could not be freed: they lapse by themselves'))
-      },
+      markLost: devicesOfTheGoneAreLost,
       checks: legalSeriesChecks,
       // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.
       indexes: async () => {

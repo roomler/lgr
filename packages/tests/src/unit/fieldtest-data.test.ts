@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'bun:test'
 import {
-  CATEGORIES, FIELDTEST_SLUG, PRESETS, contacts, documents, eikIsValid, products, stream,
+  CATEGORIES, FIELDTEST_SLUG, PRESETS, booksEntries, contacts, documents, eikIsValid, products, stream,
 } from '../../../../scripts/lib/fieldtest-data.ts'
 
 /**
@@ -44,8 +44,19 @@ describe('the field-test generator', () => {
     expect(eikIsValid('123456787')).toBe(false)
   })
 
+  it('balances every journal entry of the books to the cent, numbered once each (FR-20 B19)', () => {
+    const all = booksEntries(42, 2_000)
+    expect(booksEntries(42, 2_000)).toEqual(all)
+    expect(new Set(all.map(e => e.number)).size).toBe(all.length)
+    for (const e of all) {
+      expect(e.cents).toHaveLength(8)
+      expect(e.cents.every(c => c > 0)).toBe(true)
+      expect(e.cents.slice(0, 4).reduce((a, c) => a + c, 0)).toBe(e.cents.slice(4).reduce((a, c) => a + c, 0))
+    }
+  })
+
   it('stocks every product a sale needs before the sale: no level can go below zero', () => {
-    for (const preset of [PRESETS.small, PRESETS.regal]) {
+    for (const preset of [PRESETS.small, PRESETS.regal, PRESETS.shop]) {
       const { receipts, invoices } = documents(42, preset)
       const stock = new Map<number, number>()
       for (const lines of receipts) for (const l of lines) stock.set(l.productIndex, (stock.get(l.productIndex) ?? 0) + l.quantity)

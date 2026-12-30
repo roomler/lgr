@@ -7,6 +7,7 @@
       <v-icon :icon="r.severity === 'error' ? 'mdi-close-circle-outline' : 'mdi-alert-outline'" size="x-small" class="mr-1" />
       {{ warningText(r.text, t) }}
     </div>
+    <HandInFiles :hand="doc.duplicate?.hand" :single="single" />
   </div>
 </template>
 
@@ -23,8 +24,9 @@ import { useAccess } from '../../access/useAccess'
 import { docWarnings, documentPrice, isStockDocument, readFromHint, scanWithoutTotal, type AnalyzedDoc } from '../../composables/useDocImport'
 import DocArithmetic from './DocArithmetic.vue'
 import DocReadFrom from './DocReadFrom.vue'
+import HandInFiles from './HandInFiles.vue'
 
-const props = defineProps<{ doc: AnalyzedDoc }>()
+const props = defineProps<{ doc: AnalyzedDoc; /** Onto an open form, not in a list of documents. */ single?: boolean }>()
 const { t } = useI18n()
 
 /** Does the list under this show a price of the document's own (`DocImportLines`)? The hint names prices only then. */

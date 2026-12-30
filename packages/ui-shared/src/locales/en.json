@@ -584,12 +584,23 @@
     "roleCheckUnavailable": "The role could not be checked just now. You are still signed in: try again in a moment.",
     "tillCheckUnavailable": "The server could not check this till just now. Try again in a moment.",
     "serverUpdating": "The server is restarting and did not take this in. Nothing was done: try again in a moment.",
+    "requestTooLarge": "This is more than the server can take at once. Nothing was changed. Do it in smaller parts.",
+    "serverBusy": "The server is working on other large requests. Nothing was changed. Try again in a minute.",
+    "longSave": "This is taking longer than usual. Stay on this page.",
+    "longWait": "This is taking longer than usual. When the server is working on other large requests, yours waits its turn, for up to two minutes. Stay on this page.",
     "earlierTryUnanswered": "An earlier try had no answer, so this may have been done already. Change nothing and try again in a moment: it will not be done twice.",
     "sessionChanged": "This was not sent: someone else signed in here, or the organization was changed.",
     "shopServerSilent": "The shop's server is not answering. If this lasts more than two minutes and the server's computer is on, restart the server's computer.",
     "tillUpdating": "This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.",
     "tillUpdateWaits": "This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",
+    "duplicateRecord": "Not saved: another record already has the same value.",
+    "duplicateRecordOf": "Not saved: another record already has the same value ({fields}).",
+    "nameTaken": {
+      "other": "\"{value}\" is already used by another record in {list}. Choose another one.",
+      "deleted": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one.",
+      "deletedBack": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one, or open that record and make it active again."
+    },
     "noSuchRecord": "Not found: this address names no record. The link it came from may have had none.",
     "apply": "Apply"
   },
@@ -1279,6 +1290,10 @@
     "overtime": "Overtime",
     "payrollRun": "Payroll Run",
     "calculate": "Calculate",
+    "calculateAgain": "Calculate again",
+    "periodPutsBack": "The amounts are for the period they were calculated for. If you save another period, the payroll run is a draft again, without amounts, and has to be calculated again.",
+    "backToDraft": "The period was changed: the payroll run is a draft again, without amounts. Calculate it again before you approve it.",
+    "amountsNotOfPeriod": "The amounts were not calculated for the period of this payroll run. Calculate it again, then approve it.",
     "approve": "Approve",
     "payslipDetail": "Payslip Detail",
     "period": "Period",
@@ -1652,6 +1667,14 @@
       "title": "Cash register",
       "requireConnectedDevice": "A sale needs a connected fiscal printer",
       "requireConnectedDeviceHint": "On, a sale and a cash or card invoice need an open session and a connected fiscal printer, and LGR prints the fiscal receipt. Off, LGR prints nothing: cash and card invoices are paid as they are issued, with no receipt. A new organization starts off.",
+      "gateQuestion": {
+        "title": "Is it still allowed to sell without the printer?",
+        "text": "This is your first fiscal printer, and your organization allows sales with no printer connected. A sale made while the printer is not connected has no receipt until somebody prints it.",
+        "also": "If you choose \"Only with a connected printer\", LGR also prints a receipt for cash and card invoices. You can change this later in Settings → Organization → Cash register.",
+        "who": "An administrator can change this in Settings → Organization → Cash register.",
+        "keep": "Yes, without it too",
+        "require": "Only with a connected printer"
+      },
       "autoClose": "Close a session left open by itself",
       "autoCloseHint": "For a session somebody forgot to close. At the time below, a session still open (opened before that time) closes by itself, with its Z-report when the fiscal device answers. When it does not, the session closes without one, and the Z-report prints first when the device is back. Nobody counted the drawer, so no difference is booked. People close their sessions as before.",
       "autoCloseTime": "Closes at",
@@ -1734,6 +1757,8 @@
         "in_use": "Still in use",
         "invoiced": "Invoiced",
         "issue_overlap_acknowledged": "Issue overlap acknowledged",
+        "keep": "Kept with a delivery entered by hand",
+        "let_go": "Separated from the delivery entered by hand",
         "login": "Signed in",
         "logout": "Signed out",
         "mismatch": "Number mismatch",
@@ -1762,6 +1787,7 @@
         "print_receipt_attempt": "Attempt to print a receipt later",
         "own_receipt_checked": "LGR's own receipt checked",
         "own_number_taken_back": "Number typed wrong for LGR's receipt: removed",
+        "by_hand_taken_back": "\"Printed by hand\" taken back",
         "receipt_by_hand": "Receipt printed by hand on the device",
         "receipt_came_out": "A receipt came out that the document does not have",
         "came_out_checked": "A receipt that came out: checked",
@@ -2202,6 +2228,7 @@
         "paidCash": "Paid in cash",
         "pairs": "Pairs",
         "parametersAsOf": "Parameters as of",
+        "calculatedFor": "Calculated for",
         "params": "Properties",
         "parentId": "Parent",
         "partnerAnalyticId": "Partner",
@@ -2269,6 +2296,7 @@
         "recordedSupplier": "Recorded supplier",
         "recurringConfig": "Recurrence",
         "reference": "Reference",
+        "refusedSales": "Cancelled sales with no answer",
         "register": "Cash register",
         "registerDocType": "Register type",
         "registrationCode": "Registration code",
@@ -2332,6 +2360,7 @@
         "statusHistory": "Status history",
         "statutoryHours": "Statutory working hours",
         "stockSource": "Stock source",
+        "stoodIn": "Warehouses before",
         "subType": "Subtype",
         "subtotal": "Subtotal",
         "supersededBy": "Superseded by",
@@ -2434,6 +2463,8 @@
   },
   "invoicing": {
     "priceUnstated": "The document states no price for: {items}. The goods will come in at their average cost, or at the article's purchase price if they have none. With neither, they will come in at a cost of 0.",
+    "keptFromNote": "This was a credit or a debit note, and Pending Changes brought it back as an invoice. Nothing kept says which of the two it was, so do not save it as an invoice: start the note again from the invoice it corrects.",
+    "keptFromNoteOpen": "Open that invoice",
     "documentType": "Document Type",
     "docType": {
       "invoice": "Invoice",
@@ -2570,6 +2601,9 @@
     "taxRate": "Tax Rate",
     "subtotal": "Subtotal",
     "discountTotal": "Discount Total",
+    "wholeDiscount": "Discount on the whole document",
+    "wholeDiscountTooLarge": "The discount is more than the lines come to.",
+    "wholeDiscountNegative": "A discount cannot be below zero.",
     "taxTotal": "Tax Total",
     "taxTotalWithRate": "Tax Total ({rate}%)",
     "tree": {
@@ -3138,6 +3172,7 @@
       "fromStock": "Of them, from stock: {count}",
       "supplierOrders": "On supplier orders: {numbers}",
       "nothing": "It holds no open reservations, so nothing is released.",
+      "unsavedLost": "The changes to the order you have not saved are dropped.",
       "stagedLost": "The reservation changes you have not saved are dropped.",
       "cancelledReleased": "Order cancelled. Customer orders that lost reservations: {numbers}"
     },
@@ -3315,6 +3350,7 @@
     "saleCompleted": "Sale completed",
     "lastSale": {
       "title": "Sale {number}",
+      "noNumber": "Sale recorded, no number yet",
       "change": "Change: {amount}",
       "fiscalReceipt": "Fiscal receipt No. {number}",
       "unp": "UNP {unp}",
@@ -3324,8 +3360,29 @@
     "takingBuild": "Loading the new version of LGR…",
     "scansMissed": "Articles scanned while the new version of LGR was loading are not in the cart. Scan them again.",
     "saleOutcomeUnknown": "No answer from the server — the sale may already be recorded. Press Complete Sale again: it will not ring the basket up twice. The basket stays locked until then.",
+    "kept": {
+      "here": "It was sent at {time}, before this page was loaded.",
+      "mine": "A sale of yours for {total} ({time}) had no answer and may be recorded already. Do not ring it up again: press Complete Sale here. It will not be made twice.",
+      "others": "Another cashier's sale for {total} ({time}) had no answer and may be recorded already. Do not ring it up again. They finish it here once they sign in.",
+      "answeredElsewhere": "The sale on this page was ended in another window. See there how it ended.",
+      "noAnswer": "Still no answer. The sale is kept: try again in a moment.",
+      "notMade": "The sale was not made. {reason}",
+      "cancel": "The customer left: cancel this sale",
+      "cancelled": "The sale was not made, and it is cancelled. Nothing was printed.",
+      "madeAfterAll": "The sale was made: {number}. If the customer left without it, reverse it with a storno.",
+      "receiptOpen": "Its receipt is not finished. See the sale in {journal}.",
+      "notYours": "Only the cashier of that sale's session, or a manager, can cancel it.",
+      "stillAtWork": "The server is still making this sale. If it stopped in the middle, the till waits up to 5 minutes for it, and loading the page again does not free it sooner. Then press again: the sale is not made twice.",
+      "cancelNoAnswer": "The server did not say whether the sale was made, so it stays here. Try again when the server answers.",
+      "refusedCancelled": "This sale was cancelled at the till. Nothing was rung up or printed. If the customer is still here, ring the basket up again.",
+      "silent": "LGR Desktop has not said yet whether a sale without an answer is kept here. Before you sell: check in {journal} whether the last sale was recorded.",
+      "unreadable": "A sale kept on this computer cannot be read, and it may have had no answer. Before you sell: check in {journal} whether the last sale was recorded.",
+      "looked": "I have checked",
+      "notCleared": "The sale for {total} ({time}) has ended, but this computer could not write that down. If it is shown here again after a restart, do not complete it: check it in the sales first."
+    },
     "printerDisconnected": "Disconnected",
     "receiptNotPrinted": "Sale saved, but the receipt was NOT printed: {reason}",
+    "receiptPrinterAway": "The sale is saved, but it has no receipt: the fiscal printer was not connected. Once it is, print the receipt from the list above. Do not ring the sale up again.",
     "receiptUnknown": "The sale is saved. It is not known whether its receipt was printed. Look at the paper, then settle it on the document's page.",
     "receiptUnknownSlip": "The sale is saved. It is not known whether its slip was printed. Look at the paper.",
     "receiptPrintedCheck": "The sale is saved and its receipt printed, but check the fiscal printer: {reason}",
@@ -3439,7 +3496,8 @@
       "unsentTitle": "This sale is recorded, without a receipt",
       "unsentBody": "Do not ring it up again. Its receipt can still be printed while the session is open: here at the till, above the products, or from its page in {journal}.",
       "unknownTitle": "This sale may already be booked",
-      "unknownBody": "The server's answer never arrived. Check {journal} before ringing it again."
+      "unknownBody": "The server's answer never arrived. Check {journal} before ringing it again.",
+      "keptBody": "The server's answer never arrived. This sale stays with the till and is shown when you come back here. Do not ring it up again: check {journal}, or press Complete Sale here."
     },
     "pin": {
       "title": "Sign in at the till",
@@ -3904,14 +3962,22 @@
       "printNoOperator": "Whoever rang this sale up has no operator code, and a fiscal receipt names its operator. Ask an administrator to assign one. The sale is as it was.",
       "stornoWhilePrinting": "The receipt of this sale is being printed, or has just been. Nothing was reversed. Try again in a moment.",
       "printNotWaiting": "There is no receipt to print for this sale: it printed, it may have printed, or the sale was reversed.",
+      "printByHandNotAnswered": "The printer was not connected to LGR when this sale was made, so its receipt may have been printed by hand on the device already. Nothing was printed now. Look for that receipt first. If there is none, load the page again and print it from there.",
       "printSessionClosed": "The session of this sale is closed, so its receipt can no longer be printed.",
       "printNotYours": "This sale is of another cashier's session. A manager or an admin prints its receipt.",
       "noNumber": "no number yet",
       "unsentAtTill": "These sales are recorded, but nothing of them was sent to the fiscal printer: they have no receipt. Print it here. Do not ring the sale up again.",
+      "unsentShowAll": "Show all ({n})",
+      "byHandFirst": {
+        "title": "Does this sale have a receipt already?",
+        "text": "The printer was not connected to LGR when this sale was made. If its receipt was printed by hand on the device itself, do not print a second one: a manager notes it on the sale's page.",
+        "print": "No, print the receipt"
+      },
       "unsentRunning": "A sale of {total} from {time} has not finished yet, and may still be printing. Do not ring it up again: in a minute or two this page says whether it has a receipt.",
       "saleAt": "Sale from {time}",
       "stornoInProgress": "This sale is already being reversed. Nothing new was started. Wait a moment, then look at it again.",
       "sessionClosing": "This session is being closed, so it takes nothing new. Nothing was rung up, reversed or printed. Wait for the close to finish, then open a new session.",
+      "sessionClosed": "This session is closed and takes nothing new. Open a new session.",
       "settleConfirmSale": {
         "printed": "The receipt is on the device. Type its number off the slip: the storno of this sale cites it. This cannot be undone.",
         "notPrinted": "The receipt is not on the device. The sale and its money stand, and its storno prints nothing. This cannot be undone."
@@ -3996,6 +4062,29 @@
     "noTime": "imported day, no time of day",
     "view": "Open",
     "byHand": {
+      "whichDevice": "Which device printed it",
+      "whichDeviceHint": "The slip shows the device's number. If that number is not in the list, choose none and tell an administrator. The storno of this sale prints on that device only, and this cannot be changed later.",
+      "deviceNow": {
+        "inactive": "This device is not active in LGR.",
+        "inactiveSince": "This device has not been active in LGR since {date}.",
+        "moved": "This device is set to warehouse {warehouse} now.",
+        "movedAway": "This device is set to another warehouse now.",
+        "missing": "LGR has no device with this number any more.",
+        "chosen": "Continue only if the slip shows the number {number}."
+      },
+      "numberOf": {
+        "itsDevice": "This sale already has its УНП from device {device}, and LGR prints its receipt on that device only.",
+        "stillHere": "If the device is still in the shop, an administrator puts it back in use here on its page. Then connect it and print the receipt.",
+        "gone": "If the device is gone and there is no receipt on paper, storno this sale: nothing prints. Then make it again on the device in use now."
+      },
+      "takeBack": {
+        "button": "It was not printed by hand",
+        "title": "The receipt was not printed by hand?",
+        "text": "Only if the wrong sale was marked, and the device has no receipt for this one. It then stands without a receipt again. If there is one, leave the mark: the storno prints on the same device.",
+        "yes": "Yes, there is no such receipt",
+        "done": "Taken back. The sale has no receipt.",
+        "refused": "The mark stays: a storno or an invoice cites this receipt, the sale has another receipt too, or it was taken back already. Nothing was changed."
+      },
       "button": "It was printed by hand on the device",
       "failed": "LGR did not print the receipt of this sale.",
       "title": "The receipt was printed by hand",
@@ -4054,6 +4143,7 @@
       },
       "twiceNoNumber": "no number on record",
       "refused": {
+        "whichDevice": "Say which fiscal device printed the receipt. The devices of this shop may have changed. Nothing was changed. Close this and try again.",
         "already": "It is noted already that this receipt was printed by hand. Nothing was changed.",
         "printed": "The receipt of this sale is printed. Nothing was changed.",
         "reversed": "This sale was reversed, or is being reversed. Nothing was changed.",
@@ -4229,6 +4319,15 @@
       "reversedBy": "This movement was reverted by",
       "reversalOf": "This movement reverts"
     },
+    "keptEdit": {
+      "changed": "{number} was changed after you made this edit. What you see here is yours, and it is not saved. This is where the two differ:",
+      "unsaved": "What you see here is your unsaved edit. {number} itself is unchanged.",
+      "mine": "Yours",
+      "now": "Stored now",
+      "keepMine": "Go on with mine",
+      "showStored": "Show what is stored",
+      "stays": "If you look at what is stored, yours waits for you under Pending Changes."
+    },
     "bookedEdit": {
       "action": "Edit",
       "hint": "Change this completed movement. Saving books it again, under the same number.",
@@ -4395,6 +4494,16 @@
       "finished_product": "Finished product"
     },
     "reference": "Reference",
+    "paperBooked": {
+      "draft": "This draft",
+      "differs": "The goods are not the same. Check before you delete the draft: what is deleted does not come back.",
+      "leave": "Leave it as a draft",
+      "title": "This delivery may be booked already",
+      "text": "A document with the number you wrote was booked from Files. If it is the same delivery, its goods are in stock already.",
+      "same": "It is the same delivery: delete this draft",
+      "another": "It is another delivery: confirm it, its goods come into stock",
+      "deleted": "The draft was deleted. The delivery is booked from Files."
+    },
     "noWarehouseConfirm": {
       "title": "No warehouse selected",
       "saveText": "Neither “From Warehouse” nor “To Warehouse” is selected, so this movement will not change any stock. Save it anyway?",
@@ -4462,6 +4571,7 @@
       "edit_short_stock": "„{product}“ ({sku}): {warehouse} holds {available}, and the edit would take {needed} away. Nothing was changed.",
       "edit_no_lines": "{movementNumber} would move nothing: revert it instead.",
       "movement_changed": "{movementNumber} was changed since you opened it: open it again.",
+      "delivery_booked": "Nothing was booked: a delivery with this number is booked from Files already. Confirm again and say whether it is the same one.",
       "no_cost_layer": "„{product}“ ({sku}) has no cost layer in {warehouse}, so it cannot be booked out at a cost. Nothing was booked.",
       "insufficient_cost_layers": "The cost layers of „{product}“ ({sku}) in {warehouse} hold {available}, and {needed} is to be booked out. Nothing was booked.",
       "transfer_without_from_warehouse": "A transfer takes goods out of a warehouse: choose „From Warehouse“ too. Goods arriving from outside are a receipt.",
@@ -5169,6 +5279,15 @@
     "synced": "Timesheets synced",
     "disabled": "Time tracking integration is not enabled"
   },
+  "keptRecord": {
+    "changed": "This was changed after you made this edit. What you see here is yours, and it is not saved. This is where the two differ:",
+    "unknown": "Nothing tells whether the stored record was changed after you made this edit. Yours is shown here and is not saved. This is where the two differ:",
+    "issued": "This is no longer a draft: it was issued or confirmed after you made this edit. What you see here is yours, and it is not saved. If you save it, what is already issued or confirmed changes, and the stock too if it moved any.",
+    "unsaved": "What you see here is your unsaved edit, and it can no longer be saved: the status does not allow it. Open what is stored to go on.",
+    "otherField": "Another field",
+    "saveFirst": "Save your changes first.",
+    "differs": "differs"
+  },
   "pendingChanges": {
     "title": "Pending Changes",
     "empty": "No pending changes",
@@ -5183,8 +5302,42 @@
     "hoursAgo": "{n}h ago",
     "daysAgo": "{n}d ago",
     "leaveTitle": "Unsaved changes",
-    "leaveBody": "You have unsaved changes. They will be saved under \"Pending Changes\" and you can come back to them anytime via the bell icon in the top bar.",
-    "dontShowAgain": "Don't show this again"
+    "leaveBody": "You have unsaved changes. They will be kept under \"Pending Changes\", and you can come back to them anytime from the icon in the top bar.",
+    "dontShowAgain": "Don't show this again",
+    "holds": "{n} of {max}",
+    "full": "The list is full: {n} of {max}. When you leave another form unsaved, the oldest entry goes. You are asked first.",
+    "leaveFull": "You have unsaved changes, and the list of pending changes is full. To keep these, this goes from it:",
+    "leaveFullHow": "Cancel to stay here, and save this or remove something from the list.",
+    "leaveLost": "You have unsaved changes, and this browser has no room to keep them. If you leave now, they are lost. Cancel to stay here and save them.",
+    "leaveWithout": "Leave without them",
+    "kinds": {
+      "account": "Account",
+      "bankAccount": "Bank account",
+      "cashSale": "Cash sale",
+      "category": "Category",
+      "contact": "Contact",
+      "creditNote": "Credit note",
+      "debitNote": "Debit note",
+      "employee": "Employee",
+      "exchangeRate": "Exchange rate",
+      "fixedAsset": "Fixed asset",
+      "internal_order": "Customer order",
+      "inventoryCount": "Inventory count",
+      "journalEntry": "Journal entry",
+      "offer": "Offer",
+      "order": "Supplier order",
+      "payrollRun": "Payroll run",
+      "posDevice": "Fiscal device",
+      "product": "Product",
+      "proformaInvoice": "Proforma",
+      "purchaseCreditNote": "Supplier credit note",
+      "purchaseDebitNote": "Supplier debit note",
+      "purchaseInvoice": "Purchase invoice",
+      "salesInvoice": "Sales invoice",
+      "stockMovement": "Stock movement",
+      "timesheet": "Timesheet",
+      "warehouse": "Warehouse"
+    }
   },
   "reporting": {
     "export": {
@@ -5221,6 +5374,13 @@
     "emptyHint": "Number sequences appear here once you create your first document."
   },
   "docImport": {
+    "hand": {
+      "same": "If it is the same delivery, leave it out here and upload the document in Files: there it is kept with that delivery, and nothing is booked twice.",
+      "open": "Open Files",
+      "ask": "If it is the same delivery, leave it out here. A colleague who works with Files uploads the document there and keeps it with that delivery.",
+      "another": "If it is another delivery, tick it in the review and import it.",
+      "anotherForm": "If it is another delivery, take it over into the form."
+    },
     "readFrom": {
       "scan": "Read from a scan",
       "scanHint": "The text was recognised from an image, so a digit may be wrong. Compare the quantities and prices with the document.",
@@ -5364,6 +5524,24 @@
       "unreadable": "the import cannot read what this document is: analyze it again",
       "no_cost": "the cost of one of its lines is not known, so it was not imported. Ask somebody whose role sees costs to import it, or to enter the article's purchase price, then analyze it again"
     },
+    "differs": {
+      "supplierGuessed": "the supplier is only guessed from a part of its name",
+      "supplierNotRead": "the supplier was not read",
+      "supplierNotOnFile": "the supplier is not among the contacts",
+      "noSupplierHere": "the document in the system names no supplier",
+      "supplierName": "the supplier's name",
+      "companyNumber": "the company or VAT number",
+      "supplierTwice": "the supplier is among the contacts twice",
+      "prices": "prices",
+      "warehouse": "warehouse",
+      "notConfirmed": "the delivery is not confirmed",
+      "noNumberHere": "the document in the system keeps no supplier's number",
+      "numberChanged": "the document in the system has another number now",
+      "zeros": "the zeros before the number",
+      "date": "the date",
+      "total": "the total",
+      "goods": "the goods"
+    },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
       "isPurchase": "This document is a purchase, but sales are imported here.",
@@ -5429,6 +5607,17 @@
       "costNotBooked": "“{text}”: this version states a cost of {cost}. It is not booked: this article is not costed at an average, and it keeps the cost of its first booking.",
       "costNotBookedWithheld": "“{text}”: this version states another cost. It is not booked: this article is not costed at an average, and it keeps the cost of its first booking.",
       "documentBusy": "Document {number}: somebody is booking, reconciling or removing it right now. Nothing was booked. It is free again when that is done, by {until} at the latest.",
+      "documentNewer": "Document {number}: a newer version of it was uploaded while it was being removed. What was booked before is taken back, and the newer version stays as a document that is not booked.",
+      "documentNewerBooked": "Document {number}: a newer version of it was uploaded while it was being removed, and stays. What was booked before is not taken back. For a delivery use “Reconcile”; for a bill or an invoice, correct what is in the system",
+      "fileDamaged": "Document {number} is removed. Its file was damaged; it is in the trash folder as it was",
+      "fileNotTrashed": "Document {number} is removed. Its file could not be moved to the trash folder: it was not in its place, or the disk refused",
+      "numberStaysTaken": "{number} is voided and keeps its number: this document cannot be imported again afterwards. If the invoice is right, do not remove it with “Undo bookings”",
+      "numberTaken": "A voided document has the number {number}, and a voided number is not used again. So this document cannot be imported. Nothing was booked",
+      "takenBack": "This document was booked before ({number}), and a movement of it was reversed by hand in Stock movements since. Nothing was booked now. Check whether its goods are in stock already. If it is to be booked again, tick only this one and import it anyway (in Files: with “Allow duplicates”). If not, remove the file",
+      "goodsByOther": "The earlier booking of this document was taken back, but there is also {number} with the same goods. Nothing was booked now. Compare them. If those are the goods of this document, do not import it, or they are booked twice: remove the file. If they are others, tick only this one and import it anyway (in Files: with “Allow duplicates”)",
+      "takenBackHere": "This document was booked before, and that booking was taken back. Before it is imported again, somebody whose role reads stock movements has to look at it",
+      "replacedSince": "This file was not booked, because the document was booked already as {number}. Since then {number} was voided or changed by hand. Check that its goods were not entered in another way. If they were not, tick the file and import it. If they were, remove it",
+      "replacedSinceHere": "This file was not booked, because the document was booked already, and that booking was voided or changed by hand since. Before it is imported, somebody whose role reads documents of this kind has to look at it",
       "documentLate": "Document {number}: this took longer than ten minutes, and somebody else may have the document in hand. Nothing was booked. Reload the page and try again.",
       "stockBusy": "Goods of this document are being sold or moved without a pause, so it could not be booked. Nothing was booked. Try again in a quieter moment.",
       "stockBusyOf": "Document {number}: its goods are being sold or moved without a pause, so it could not be removed. Nothing was booked. Try again in a quieter moment.",
@@ -5447,6 +5636,19 @@
       "partNoGoods": "Issued, but its goods have not moved ({number}). Open the document and check its stock movement",
       "partNoPayment": "Issued, but its payment is not recorded ({number}). Open the document and record it",
       "partChanged": "Imported in part ({number}), and not the same as this document any more. Open it in the list of cash sales",
+      "supplierUnsure": "There is a document with this number ({number}), but it is not certain that it is from the same supplier. Different or not known: {differs}. Compare the two. Only if this one is from another supplier, tick it and import it anyway (in Files: with “Allow duplicates”)",
+      "paperUnsure": "There is a document with this number ({number}), and it may be this same document. Different or not known: {differs}. Compare the two. If it is the same one, or a corrected copy of it, do not import it, or it is booked twice: delete the file, and correct the document that is in the system if it is wrong. If it is from another supplier, enter it by hand",
+      "ownUnsure": "This file is booked already, as {number}, and that booking says something else now: {differs}. If this is the same document, do not import it: for a delivery use “Reconcile”, for a bill correct {number}. If it is from another supplier, import it with “Allow duplicates”",
+      "handAlike": "Delivery {number} was entered by hand with this number and may be this same one. Nothing was booked. In Files, say whether it is the same delivery or another one",
+      "handUnsure": "Delivery {number} was entered by hand with this number and may be this same one. Different or not known: {differs}. Nothing was booked. In Files, say whether it is the same delivery or another one",
+      "handGone": "The delivery entered by hand was changed or reversed since, or another file is kept with it. Analyze the document again",
+      "handDraft": "The delivery entered by hand is not confirmed, so its goods are not in stock. Confirm it or delete it, then analyze the document again",
+      "handBooked": "This document has booked something already",
+      "handReconciled": "A difference was booked for this document since. Remove the document: the difference goes back, and the delivery entered by hand stays",
+      "handNone": "This document is not kept with a delivery entered by hand",
+      "handPartDraft": "{number} was entered by hand with this number and is not confirmed. If it is a part of this delivery, do not book the difference: confirm it first, then open the differences again",
+      "handStays": "{number}: entered by hand, it stays as it is",
+      "supplierUnsureHere": "There is a document with this number, but it is not certain that it is from the same supplier. The two have to be compared before this one is imported",
       "partHere": "This document is in the system, but not whole. Ask somebody whose role reads this kind of document to look at it",
       "importFinishes": "The import of this document was cut. Importing it now finishes {number}",
       "importBusy": "{document} is being imported right now, or its import was cut a moment ago. Import it again from {time} on",
@@ -5492,6 +5694,20 @@
     "analyze": "Analyze",
     "commit": "Commit",
     "committed": "Committed as {n}",
+    "toAllowDuplicates": "“Allow duplicates” is on the Documents page: open it",
+    "hand": {
+      "title": "A delivery with this number was entered by hand. Choose before you book. | {n} deliveries with this number were entered by hand. Choose before you book.",
+      "same": "It is the same delivery: the file is kept with it, nothing is booked",
+      "sameOrPart": "It is the same delivery or a part of it: the file is kept with it, nothing is booked",
+      "togetherOf": "Together they are this delivery: quantity {quantity} of {paper} on the document",
+      "together": "Together they are this delivery: quantity {quantity}",
+      "another": "It is another delivery: this document is booked",
+      "draft": "It is the same delivery, but it is not confirmed: confirm it or delete it first",
+      "kept": "The file is kept with {number}. Nothing was booked. | The files are kept with {number}. Nothing was booked.",
+      "keptDiffers": "The file is kept with {number}. The document says something else: see the differences. | The files are kept with {number}. The documents say something else: see the differences of each.",
+      "letGo": "Separate from the delivery entered by hand",
+      "letGoDone": "The file is separated. The delivery stays as it was entered."
+    },
     "reconcile": {
       "action": "Reconcile",
       "title": "Reconcile re-upload",
@@ -5504,11 +5720,16 @@
       "change": "Change",
       "takeCosts": "Use the cost this version states ({n} article): it changes the average cost | Use the costs this version states ({n} articles): they change the average cost",
       "costChange": "cost",
+      "createChange": "new",
+      "updateChange": "changed",
+      "deleteChange": "removed",
       "booked": "Booked",
       "new": "New",
       "delta": "Δ",
       "noChange": "No differences — nothing to book.",
       "execute": "Book the delta",
+      "settle": "Save the answer",
+      "settled": "Saved. Nothing was booked.",
       "done": "Booked {n} compensating movement(s)",
       "unverified": "Check what was booked: the stock or the average cost is not what this version says",
       "duplicate": "This document is already in the system.",
@@ -5522,7 +5743,15 @@
       "noneStale": "No selected document has an out-of-date booking.",
       "noCost": "The difference was not booked: the cost of goods that come in is not known. Ask somebody whose role sees costs to book it, or to enter the article's purchase price, then try again.",
       "unmatchedBlock": "{n} line(s) could not be matched to a product, so what they should now hold is unknown — not zero. Applying this could reverse a booking that is still correct. Fix the mapping first.",
-      "otherStore": "The goods of this document were booked in: {booked}. This version names: {named}. It is not booked. Remove the document (with “{force}” ticked), then upload it again and book it (with “{duplicate}” ticked)."
+      "otherStore": "The goods of this document were booked in: {booked}. This version names: {named}. It is not booked. Remove the document (with “{force}” ticked), then upload it again and book it.",
+      "whoseTitle": "Another stock movement has the same number, and it is not certain whose it is. Choose before you book. | {n} other stock movements have the same number, and it is not certain whose they are. Choose for each before you book.",
+      "whoseUnrecorded": "The file does not say which of them it booked.",
+      "whoseMine": "Of this document: count it",
+      "whoseHand": "entered by hand",
+      "whoseTheirs": "Of another delivery: leave it out",
+      "whoseNoSupplier": "no supplier",
+      "whoseGoods": "quantity {quantity}, {n} article | quantity {quantity}, {n} articles",
+      "whoseFirst": "Nothing was booked: another stock movement has the same number. Say whose it is, then book."
     },
     "batch": {
       "selected": "{n} selected",
@@ -5580,6 +5809,7 @@
       "commitSelected": "Commit {n}",
       "reused": "cached",
       "commitDone": "Booked {n} document | Booked {n} documents",
+      "allowToImport": "Not imported: the booking this file lost to was voided or changed since. If it is to be booked, tick only this file and “Allow duplicates”, and import it.",
       "commitPartial": "Committed {ok}, {fail} failed",
       "parsed": "read directly",
       "parsedHint": "Read from the document layout — no model call",
@@ -6052,6 +6282,7 @@
     "createNow": "Create backup",
     "runsTitle": "Backups",
     "download": "Download",
+    "downloadFiles": "Download the files of this backup",
     "verify": "Verify against its manifest",
     "useForRestore": "Use this bundle for a restore",
     "noOffsite": "no off-site copy",
@@ -6076,7 +6307,21 @@
     "remap": "Rewrite this bundle onto this organisation",
     "remapHint": "The bundle belongs to another organisation. Without this, the restored documents would be invisible to every query.",
     "restoreFiles": "Also restore the document files",
-    "restoreFilesHint": "Only possible when the bundle was taken with its files. Without them, restored document rows point at files that are not here.",
+    "restoreFilesHint": "Only possible when the bundle was taken with its files. Without them, restored document rows point at files that are not here. A merge never changes a file that is here; a replace keeps the ones it changes with the safety backup.",
+    "nobodyWorks": "Nobody may work in this organisation until the restore has ended: stop the tills and ask everyone to wait. What is sold or entered meanwhile is lost in a replace, and in a merge that does not complete too, because the data then goes back to the safety backup from before it. This holds even for a sale the till has given a number.",
+    "uploadPairHint": "A backup with its files is two files. Upload both, one after the other: the backup, and the one of the same name that ends in .files.ndjson.zst.",
+    "filesUploaded": "The files bundle {file} is uploaded. Its files are restored with the backup of the same name when “Also restore the document files” is on.",
+    "filesCut": "The files bundle is not whole: its end is missing. Files restored from what is there: {n}. The rest did not come back. Take a whole copy of it and restore again with the files.",
+    "filesLeft": "Files of the backup that were not restored, because a different file or a newer version of the document has their place: {n}. What is here stayed as it was.",
+    "filesOwnName": "Files restored under a name of their own, because their old name is taken: {n}. Each document opens its own file.",
+    "filesReplaced": "Files that differed from the backup and were replaced: {n}. They are kept with the safety backup. To get them back, choose it under “Or a safety backup from before a restore” and restore it with its files.",
+    "filesDamaged": "Files that are damaged in this backup and were not restored, because a file is here in their place: {n}. What is here stayed as it was.",
+    "filesStopped": "Not all files came: the restore got through {done} of the backup’s {of} files and stopped. The other documents open what was here before, or nothing.",
+    "filesNone": "None of the backup’s files came. The documents open what was here before, or nothing.",
+    "safetyPick": "Or a safety backup from before a restore",
+    "safetyPickHint": "Every restore makes one first, and the newest ones stay here. To have everything as it was before that restore: inspect it, choose “Replace this organisation” and restore the files too. Where a replace is not allowed, a merge brings back what is missing.",
+    "safetyItem": "{at}, before: {mode}",
+    "safetyItemFiles": "{at}, before: {mode}. With the files it replaced",
     "confirmSlug": "Type this organisation’s slug to confirm",
     "applyMerge": "Restore missing documents",
     "applyReplace": "REPLACE this organisation’s data",
@@ -6087,6 +6332,7 @@
     "clampsTitle": "Numbering held at its current value",
     "clampLine": "live {live}, bundle {bundle} — kept {kept}",
     "admitsPeople": "People this bundle adds ({n})",
+    "costsLacking": "The cost of imported sales is not in this backup, and a replace takes it from the live data too: their profit is then reckoned from today’s purchase price. Invoices this concerns: {n}.",
     "admitsChangedRoles": "Roles of this organization this bundle changes ({n})",
     "dangling": "{n} document rows point at files that are not on the volume",
     "safetyTaken": "Safety backup taken",
@@ -6096,12 +6342,38 @@
     "orgAdminTitle": "You can make and download backups of this organisation here.",
     "orgAdminHint": "A backup made here holds the database records without the document files and stays on this server. Up to {n} can be made in 24 hours.",
     "adminOnly": "This screen is for the organisation’s administrators.",
+    "uploading": "Sending the file: {n}%. Keep this page open.",
+    "workingInspect": "The server is inspecting the bundle",
+    "workingRestore": "The server is restoring the bundle",
+    "workingHint": "For a large organisation this takes minutes. It goes on at the server even if this page is closed; the restore history below shows how it ended.",
+    "workingAhead": "It waits for its turn: {n} other inspection or restore on this server is before it. | It waits for its turn: {n} other inspections and restores on this server are before it.",
+    "cutOff": "The connection was cut, and the server may be working on. This page keeps asking and will show how it ended. Do not start it again.",
+    "cutOffSince": "The connection was cut, but the server has been working on it since {at}. This page keeps asking and will show how it ended. Do not start it again.",
     "createFailed": "The backup failed",
     "verifyOk": "{file}: ok ({n} documents)",
     "errors": {
       "backup_running": "A backup of this organisation is being made right now. Wait for it to finish.",
       "backup_daily_limit": "This organisation has reached its limit of {n} backups in 24 hours. Try again later.",
-      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator."
+      "backup_full_needs_sys_admin": "A backup that includes the document files takes a system administrator.",
+      "backup_upload_too_large": "The file is too large: this server accepts at most {n}.",
+      "backup_upload_refused_on_the_way": "The file is too large for the way it is sent: a server between this page and LGR refused it. Send it from the shop's own network, or ask the administrator.",
+      "backup_upload_cut": "The upload was cut and the file did not arrive whole. Try again.",
+      "restore_not_begun": "The connection was cut and the server shows no sign that it began. Look at the restore history below before you try again.",
+      "restore_outcome_unknown": "The connection was cut, and the server has not said how it ended. Look at the restore history below; do not start it again while it is running.",
+      "inspect_stopped": "The server stopped while it was inspecting the bundle. Nothing was changed. Inspect it again.",
+      "restore_stopped": "The restore stopped half way because the server stopped, and the organisation’s data is incomplete. Inspect the bundle and restore it again, the same way as before. The data from before the restore is in the safety copy {file}.",
+      "restore_stopped_before": "The restore stopped before it changed anything, because the server stopped. Inspect the bundle and restore it again.",
+      "restore_way_back_failed": "The restore did not complete, and putting the data back from the safety copy failed too: the organisation’s data is incomplete. Inspect the bundle and restore it again, the same way as before. The data from before the restore is in the safety copy {file}.",
+      "restore_incomplete": "The data was restored, but not all of the files came. Restore the same backup again with its files, or go back to the safety copy {file}.",
+      "restore_running": "Another restore of this organisation is working right now. Nothing was changed. Wait until it has ended, then inspect the bundle again.",
+      "restore_files_no_room": "The files of this backup need {need} on the server's disk. {free} are free, and {floor} have to stay free for the database. Nothing was changed. Free at least {more}, or restore without the files.",
+      "restore_in_line": "An inspection or a restore of this organisation is working or waiting its turn already. Nothing was changed. Wait until it has ended.",
+      "restore_person_in_line": "You have an inspection or a restore of another organisation that is working or waiting its turn. Nothing was changed. Wait until it has ended.",
+      "restore_line_full": "Too many inspections and restores are waiting on this server. Nothing was changed. Try again later.",
+      "backup_upload_running": "Another file of this organisation is being uploaded right now. Wait until it has arrived.",
+      "backup_upload_no_room": "The file needs {need} on the server's disk. {free} are free, and {floor} have to stay free for the database and the shop's files. Free at least {more}, or ask the administrator.",
+      "backup_upload_by_admin": "An uploaded backup is restored by the platform's administrator on request.",
+      "restore_safety_no_room": "A safety backup is taken before a restore, and it needs {need} on the server's disk. {free} are free, and {floor} have to stay free for the database. Nothing was changed. Free at least {more} and try again."
     },
     "col": {
       "started": "Started",
@@ -6119,7 +6391,9 @@
       "running": "running",
       "completed": "completed",
       "failed": "failed",
-      "rolled_back": "rolled back"
+      "incomplete": "not all files came",
+      "rolled_back": "rolled back",
+      "stopped": "stopped"
     },
     "variantName": {
       "data": "records only",
@@ -6131,7 +6405,18 @@
       "verifying": "Verifying",
       "done": "Done"
     },
-    "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here."
+    "crossOrgOperatorOnly": "This backup belongs to another organization. Only a system administrator can restore it here.",
+    "room": {
+      "short": "The disk has room for about {fits} nightly backups, and {keep} are set.",
+      "shortHint": "There are {nights} now. One night's backups take {night}. {free} are free, and {floor} have to stay free for the database, so that the shop can go on selling. When there is no room for the next backup, the oldest one is deleted; the last three nights always stay. A larger disk keeps more nights.",
+      "noneNight": "The nightly backup was not made: the disk has no room for it.",
+      "noneUpdate": "The server was not updated: the disk has no room for the new version and the backup that is made before it.",
+      "noneHint": "It needs {need}. {free} are free, and {floor} have to stay free for the database. The older backups that may be deleted are not enough: the last three nights always stay. Free at least {more} on the server's disk, or give it a larger one. It is then tried again by itself.",
+      "noneUpdateHint": "It needs {need}. {free} are free, and {floor} have to stay free for the database. The older backups that may be deleted are not enough: the last three nights always stay. Free at least {more} on the server's disk, or give it a larger one. The server is then updated by itself. Without a backup it is updated only by hand, by the server's administrator: lgr-server update apply with --no-backup.",
+      "reason": "No room on the disk: it needs {need}, {free} are free, and {floor} have to stay free for the database. Free at least {more}.",
+      "reasonPlain": "This server has not enough free disk space for this backup.",
+      "serverEnded": "The server ended while the backup was being made."
+    }
   },
   "fiscalYear": {
     "subtitle": "Accounting periods, and which of them are closed to further change",
@@ -6377,7 +6662,7 @@
         "done": "Done: the organization is written on the server now",
         "aborted": "Aborted: the organization stays on lgrai.app"
       },
-      "desktopsNote": "The shop's desktops still open lgrai.app, which shows the organization read-only: pair them with the server.",
+      "desktopsNote": "The shop's desktops follow to the server by themselves, within minutes once they are online. LGR Desktop starts again and stays on its Overview: press “Open LGR” there, unless it is set to open LGR when it starts. If one still says that the organization moved, pair it with the server by a code.",
       "started": "The move has started",
       "aborted": "The move was aborted",
       "done": "{name} is the organization's home now",
@@ -6423,7 +6708,7 @@
       "salesMore": "{numbers} and {more} more",
       "salesHold": "The move back cannot finish while they are missing on the server.",
       "salesToday": "What you can do today: cancel the move back with “{abort}” and keep working on the server.",
-      "desktopsNote": "The shop's desktops will say the organization moved: pair them with lgrai.app again.",
+      "desktopsNote": "The shop's desktops come back to lgrai.app by themselves, within minutes once they are online. The server tells them, so leave it on until they have. LGR Desktop starts again and stays on its Overview: press “Open LGR” there, unless it is set to open LGR when it starts. If one still says that the organization moved, pair it with lgrai.app by a code.",
       "live": "A move back to lgrai.app is under way: {state}",
       "done": "lgrai.app is the organization's home again"
     },
@@ -6543,12 +6828,41 @@
     "fenced": {
       "title": "What {name} did after it was replaced",
       "intro": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here, unchanged, for review. None of it is written into the organization.",
+      "introLeftOut": "The server came back after lgrai.app's copy became the organization's home. Every document it wrote after the cutoff arrived here, unchanged, for review. Some of its files did not. None of it is written into the organization.",
+      "introRunning": "What this server wrote after the cutoff is being brought into the books now; the count below says how much of it is done.",
+      "introRunningLeftOut": "What this server wrote after the cutoff is being brought into the books now; the count below says how much of it is done. Some of its files did not arrive.",
+      "arrivalNoRoom": "lgrai.app's disk has no room for the rest of it. Nothing is lost: it is on the server, which sends the rest by itself once there is room.",
       "state": {
         "receiving": "Arriving: {pct}%",
         "received": "Arrived {when}",
-        "refused": "Refused: it is not what the server said it sent. It is kept here and on the server."
+        "refused": "Refused: it is not what the server said it sent. It is kept here and on the server.",
+        "tooLarge": "Not taken: {size}"
       },
       "counts": "Documents: {documents} · deleted: {deleted} · files: {files}",
+      "tooLarge": "The server came back after lgrai.app's copy became the organization's home. What it sent is more than lgrai.app takes, so nothing of it was taken. Nothing is lost: it is on the server. Update that server and leave it on. It then sends all its documents again, with the newest files that fit, and they arrive here.",
+      "leftOut": "Files that did not fit: {n}, {size} in all. They stay on the server's disk, and the list names each one.",
+      "leftOutHow": "To bring a document of Files over once the import is done: open it in Files on that server, download it, and upload it in Files here; the file takes its place in the document. An attachment or an earlier version cannot be brought back by an upload: the list says where it lies on the server's disk. Keep the server until you have those you need.",
+      "leftOutList": "List of these files",
+      "leftOutColumns": {
+        "name": "File",
+        "kind": "Kind",
+        "size": "Size (bytes)",
+        "path": "Where it lies on the server",
+        "here": "On lgrai.app",
+        "how": "How to bring it over"
+      },
+      "leftOutHere": {
+        "this": "This version",
+        "older": "An older version",
+        "another": "Another version",
+        "none": "No"
+      },
+      "leftOutWay": {
+        "upload": "Download it in Files on the server and upload it in Files on lgrai.app",
+        "compare": "It was changed on lgrai.app too: compare the two first",
+        "disk": "Not by an upload: it lies on the server's disk, at this path",
+        "nothing": "Nothing to do"
+      },
       "missingFiles": "{n} files the server could not send",
       "everything": "The server's record of its changes was not complete, so it sent every document of the organization. A document deleted at the site may be missing from the deletions listed here: ask there what was deleted.",
       "collisions": "Numbers lgrai.app has since given to other documents: {n}. Each is resolved by a credit note and a new number, never by an edit.",
@@ -6563,38 +6877,96 @@
         "absent": "New",
         "same": "Already here",
         "same_id": "Already here, changed after the cutoff",
-        "collision": "Number taken by another document"
+        "collision": "Number taken by another document",
+        "deleted_here": "Deleted here since"
       },
-      "truncated": "Only the last 5,000 of {total} are listed here. The import goes through all of them.",
+      "truncated": "Of {total} sales, the last 5,000 are listed here, and every earlier one that was new on lgrai.app, whose number another document has, or that needs a person. The import goes through all of them.",
       "import": {
         "action": "Bring into the books",
         "title": "Bring what {name} did after the cutoff into the books",
         "intro": "lgrai.app goes through the export, document by document:",
         "kept": "a sale or document new here is kept exactly as the server wrote it, with its number and its times, and where it came from;",
         "booked": "lgrai.app books it as it would have: its stock, below zero if need be, its journal entry and its payments' entries;",
-        "left": "what lgrai.app already holds, a number it has since given to another document, a deletion, and anything it cannot book are left for a person, each with why.",
+        "left": "what lgrai.app already holds, what was deleted here since it took over, a number it has since given to another document, a deletion, and anything it cannot book are left for a person, each with why. A customer or a product deleted here comes back only when a sale of the server names it.",
         "confirm": "Bring it in",
         "started": "lgrai.app is bringing it into the books",
         "running": "Bringing it into the books…",
+        "progress": "Documents: {done} of {of}",
+        "files": "Unpacking the files: {done} of {of}",
+        "noRoom": "lgrai.app's disk has no room for the files. Nothing is lost: the import goes on by itself once there is room.",
+        "elsewhere": "The organization's data is not written on lgrai.app now: it is on the organization's own server, or a move or a restore holds it. So the import waits. Nothing is lost: it goes on by itself once the data is written on lgrai.app again.",
         "done": "In the books {when}",
-        "counts": "In the books: {imported} · left for a person: {skipped} · not booked: {failed}",
-        "label": "Import"
+        "counts": "Brought in: {broughtIn} · here already: {here} · for a person: {person} · not booked: {notBooked}",
+        "label": "Import",
+        "nobody": "Nothing to do for {nobody} more: lgrai.app makes them itself from the documents, or never had what was deleted."
       },
       "outcome": {
         "imported": "In the books",
         "skipped": "Left for a person",
-        "failed": "Not booked"
+        "failed": "Not booked",
+        "here": "Here already",
+        "partly": "In the books, not whole"
       },
       "reason": {
         "number_taken": "its number is taken here",
+        "sent_again": "the till sent this sale again since: it is in the books under the other number",
         "same_id": "changed here as well",
         "missing_reference": "it names what lgrai.app does not hold",
         "booking_failed": "it could not be booked",
         "unique_conflict": "it clashes with something here",
         "not_imported_kind": "brought in by a person",
-        "deletion": "a deletion is never applied"
+        "deletion": "a deletion is never applied",
+        "deleted_here": "lgrai.app had it when it took over, and it was deleted here since",
+        "maybe_deleted_here": "new from the server, or deleted here since: lgrai.app cannot tell which",
+        "brought_back": "brought in: it was deleted here, and a document of the server names it",
+        "without_file": "brought in without its file, which the server could not send",
+        "file_conflict": "another file stands in its place here",
+        "session_not_journaled": "brought in; its journal entry waits for a person",
+        "booked_in_part": "it is in the books: do not enter it again. Check its stock and its journal entry",
+        "stock_not_here": "its sale was here before, but this stock never arrived: check the quantity",
+        "sale_not_here": "the stock of a sale that is neither here nor in what the server sent",
+        "number_clash": "in the books beside the other document with its number",
+        "late_sales": "changed here as well, and late sales came into it: check its totals and its journal entry",
+        "in_doubt": "in the books; nobody knows whether its receipt printed: settle it",
+        "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here"
       },
-      "introImported": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here unchanged; what could be was brought into the books, and the rest is listed for a person."
+      "introImported": "The server came back after lgrai.app's copy became the organization's home. Everything it wrote after the cutoff arrived here unchanged; what could be was brought into the books, and the rest is listed for a person.",
+      "introImportedLeftOut": "The server came back after lgrai.app's copy became the organization's home. Every document it wrote after the cutoff arrived here unchanged, and some of its files did not. What could be was brought into the books, and the rest is listed for a person.",
+      "show": {
+        "person": "Needs a person: {n}",
+        "all": "All: {n}"
+      },
+      "othersTitle": "Other documents that need a look",
+      "kindLabel": "Kind",
+      "howMany": "How many",
+      "why": "Why",
+      "kindOther": "Other records ({kind})",
+      "kind": {
+        "contacts": "Contacts",
+        "products": "Products",
+        "productcategories": "Product categories",
+        "warehouses": "Warehouses",
+        "tags": "Tags",
+        "possessions": "Till sessions",
+        "invoices": "Sales and invoices",
+        "stockmovements": "Stock movements",
+        "docfiles": "Documents in Files",
+        "files": "Attached files",
+        "auditlogs": "Audit entries",
+        "journalentries": "Journal entries",
+        "orders": "Orders",
+        "reservations": "Reservations",
+        "cashorders": "Cash orders",
+        "paymentorders": "Payment orders",
+        "deliveries": "Deliveries",
+        "deliverycertificates": "Delivery certificates",
+        "inventorycounts": "Stock counts",
+        "productsuppliers": "Suppliers of products",
+        "pricelists": "Price lists",
+        "employees": "Employees",
+        "users": "Users",
+        "orgs": "The organization's settings"
+      }
     },
     "reconcile": {
       "running": "{name} lost the record of its changes on {since}. lgrai.app's copy of its records is being made equal to it again: what it deleted meanwhile is removed here too.",
@@ -6840,10 +7212,18 @@
       "reasonHeader": "Why",
       "reason": {
         "number_taken": "lgrai.app's copy gave this number to another document: a credit note and a re-issue resolve it",
+        "sent_again": "the till sent this sale again since: it is in the books under the other number",
         "missing_reference": "it names something neither copy holds",
+        "same_id": "this server already holds it, changed here",
+        "unique_conflict": "it clashes with a document this server holds",
         "kept_draft": "a draft: a person decides",
         "booking_failed": "it could not be booked",
-        "session_not_journaled": "the session's journal entry waits for its other sales"
+        "session_not_journaled": "the session's journal entry waits for its other sales",
+        "booked_in_part": "it is in the books: do not enter it again. Check its stock and its journal entry",
+        "number_clash": "in the books beside the other document with its number: a credit note and a re-issue resolve it",
+        "in_doubt": "in the books; nobody knows whether its receipt printed: settle it",
+        "return_not_booked": "in the books; its goods did not come back into the stock, as the sale it cancels has no dispatch here",
+        "late_sales": "changed here as well, and late sales came into it: check its totals and its journal entry"
       },
       "cloud": {
         "title": "Sales that lgrai.app's copy kept",
@@ -6864,6 +7244,7 @@
         },
         "reason": {
           "number_taken": "this server gave this number to another document: a credit note and a re-issue resolve it",
+          "sent_again": "the till sent this sale again since: it is in the books under the other number",
           "missing_reference": "it names something this server does not hold",
           "held_here": "this server already holds it",
           "same_id": "this server already holds it, changed here",
@@ -6896,6 +7277,16 @@
       "noAnswer": "no answer",
       "byUnknown": "an administrator",
       "moving": "A move or a restore holds the organization now. Nothing can be removed until that has ended.",
+      "sent": {
+        "no_room": "This server's disk has no room for the export of what the organization did here after that: it needs {size}. Nothing is lost, and lgrai.app does not have it yet. Make room on the disk; the server tries again every 10 minutes.",
+        "no_room_there": "lgrai.app's disk has no room for all of what the organization did here after that: {size}. Nothing is lost: it is kept on this server, which sends the rest by itself once there is room there. Leave this server on.",
+        "sending": "What the organization did here after that is on its way to lgrai.app: {size}.",
+        "sent": "What the organization did here after that is on lgrai.app, where a person brings it into the books: {size}.",
+        "refused": "lgrai.app did not take what the organization did here after that: {size}. It is kept on this server's disk.",
+        "leftOut": "Every document went. Files that did not fit: {n}, {size} in all. They stay on this server's disk.",
+        "leftOutYet": "Files that did not fit: {n}, {size} in all. They stay on this server's disk.",
+        "how": "To bring a document of Files over once the import on lgrai.app is done: open it in Files here, download it, and upload it in Files on lgrai.app; the file takes its place in the document. An attachment or an earlier version cannot be brought back by an upload: the list says where it lies on this server's disk. Keep this server until you have those you need."
+      },
       "fenced": "This server fenced the organization when lgrai.app's copy was promoted. An old copy left by a promotion cannot be removed on this page in this release.",
       "nothingHere": "Nothing of the organization is in this server's database.",
       "lastTitle": "The last removal",
@@ -6909,7 +7300,8 @@
         "nothing_here": "Nothing of the organization is in this server's database.",
         "already_requested": "A removal has already been asked for."
       }
-    }
+    },
+    "backupRoom": "Room for backups"
   },
   "desktops": {
     "title": "Desktops",
@@ -7609,6 +8001,7 @@
     "changes": "{n} to change",
     "tiersFollow": "In {n} articles the price slots that follow the purchase price move with it, as in the product form.",
     "newCategories": "Categories it creates ({n}):",
+    "deletedCategories": "Deleted categories the articles go into; they stay deleted ({n}):",
     "unknownColumns": "Columns it does not read: {list}",
     "field": {
       "quantity": "Quantity per warehouse"

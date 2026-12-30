@@ -1,3 +1,5 @@
+import { isDuplicate } from 'services/biz/duplicate-words'
+import { isInternalError } from '../lib/server-error.js'
 import { Elysia, t } from 'elysia'
 import { AuthService } from '../auth/auth.service.js'
 import {
@@ -207,6 +209,8 @@ export const authController = new Elysia({ prefix: '/auth' })
         }
         // #1628: the invitation's role could not be read, before anything was written: try again.
         if (err instanceof RoleCheckUnavailableError) throw err
+        // #1832: the machinery's words (the database's, a schema's) are never said to a stranger: the app's own handler.
+        if (isInternalError(err) || isDuplicate(err)) throw err
         set.status = 400
         return { message: err.message }
       }

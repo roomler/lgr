@@ -150,6 +150,9 @@ async function sessionsUnderZ(orgId: string, device: any): Promise<{ sessions: S
   }
 }
 
+/** #1751: how many of the warehouses a device stood in are kept. */
+const STAYS_KEPT = 20
+
 // ── Fiscal Devices ──
 
 export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/device' })
@@ -278,7 +281,15 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
       const closes = !!body.manufacturer && body.manufacturer !== existing.manufacturer && isDeviceConnected(id)
       // B51: a deactivation, a type off TCP or that close ends the server's hold: no start opens the device again.
       const endsHold = editEndsServerHold(existing, changes, closes)
-      const saved = await r.fiscalDevices.updateInOrg(id, orgId, changes as any, {}, endsHold ? { unset: ['serverHeldAt'] } : {})
+      // #1751: since when it is out of use, and where it stood before: a receipt a person printed on it by hand is asked about after.
+      const now = new Date()
+      const left = {
+        ...(body.isActive === false && existing.isActive !== false ? { deactivatedAt: now } : {}),
+        ...(body.warehouseId && existing.warehouseId && body.warehouseId !== String(existing.warehouseId)
+          ? { stoodIn: [...(existing.stoodIn ?? []), { warehouseId: existing.warehouseId, until: now }].slice(-STAYS_KEPT) } : {}),
+      }
+      const unset = [...(endsHold ? ['serverHeldAt'] : []), ...(body.isActive === true && existing.deactivatedAt ? ['deactivatedAt'] : [])]
+      const saved = await r.fiscalDevices.updateInOrg(id, orgId, { ...changes, ...left } as any, {}, unset.length ? { unset } : {})
 
       // A live connection still runs the driver of the OLD manufacturer — replace it.
       if (closes) {

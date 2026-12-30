@@ -20,13 +20,27 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { orgLocalParts, digestHourReached } from '../digest/digest-time.js'
 import { zoneOrBulgarian } from '../local-day.js'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
-import { buildBundle, bundleDir, pruneBundles, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
+import { readdir, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { pruneUploads } from './backup-uploads.js'
+import { buildBundle, bundleDir, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
+import { pruneBundles } from './backup-retention.js'
+import { isNoRoom, NoRoomError, roomForBackup, roomOfNights, whyItFailed, type BackupRoom } from './backup-room.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
 import { driveEnabled, pushToDestinations, type BackupDestinationResult } from './backup-destinations.service.js'
 
 /** A claim older than this with no `completedAt` is assumed dead and may be taken over. */
 export const STALE_CLAIM_MS = 60 * 60 * 1000
+
+/**
+ * The runs as they are told to a person: one that says `running` after {@link STALE_CLAIM_MS} ended with its server, and has no file
+ * (#1744). Only told, never written: a night's claim is taken over by the next try, and one that works on all the same says how it ended.
+ */
+export function toldRuns<T extends { status?: string; startedAt?: Date; reasonCode?: string }>(runs: T[], now = Date.now()): T[] {
+  return runs.map(r => (r.status === 'running' && now - new Date(r.startedAt ?? 0).getTime() > STALE_CLAIM_MS
+    ? { ...r, status: 'failed', reason: 'the server ended while this backup was made', reasonCode: 'server_ended' }
+    : r))
+}
 
 /**
  * The `claimKey` of the run that OWNS an org-day — the nightly one, and a forced re-run of
@@ -174,6 +188,24 @@ export function renderManifestEmail(m: BackupBundleManifest, bundleSha: string, 
   ].filter(Boolean).join('\n')
 }
 
+/** What a run has put into the folder so far, and what was there before it. */
+interface MadeSoFar { before: string[]; rows?: string; rowsProven?: boolean; files?: string; filesProven?: boolean }
+
+/**
+ * #1790: what a failed run leaves is no backup that a page offers, and retention would keep it in a good one's place. What did not read back
+ * goes; and where the disk had no room, so do the rows without their files, unless a night of that name stood there before.
+ * Where the files failed for another reason the rows stay: until the next try they are the newest there are.
+ */
+async function takeBack(orgId: string, made: MadeSoFar, noRoom: boolean): Promise<void> {
+  const gone = [
+    made.files && !made.filesProven ? made.files : '',
+    made.rows && (!made.rowsProven || (noRoom && !made.before.includes(basename(made.rows)))) ? made.rows : '',
+  ].filter(Boolean)
+  for (const path of gone) {
+    await rm(path, { force: true }).catch((e: any) => logger.warn({ orgId, file: path, err: e?.message }, 'What a failed backup left could not be removed'))
+  }
+}
+
 /**
  * Build one org's bundle for one org-local day, claiming it first.
  *
@@ -237,6 +269,11 @@ export async function runBackupForOrg(
      */
     offsite?: boolean
     /**
+     * #1790: whether older backups give way where the disk has no room for this one. Defaults to the night's own claim: what a person
+     * asked for costs nobody a night, it is refused in words.
+     */
+    olderGiveWay?: boolean
+    /**
      * Called with (percent, message, stage) so a `BackgroundTask` can show progress (FR-13.29). `message` is the
      * log line; `stage` is the same step as a code, for a screen to say in its own language (`BackupStage`).
      */
@@ -279,7 +316,19 @@ export async function runBackupForOrg(
   }
 
   const started = Date.now()
+  const made: MadeSoFar = { before: await readdir(bundleDir(orgId)).catch(() => /* its first backup */ []) }
+  let room: BackupRoom | undefined
   try {
+    // Before it is made, so that what a dead run left on the disk goes also where this one then finds no room (#1744).
+    await pruneUploads(orgId)
+    room = await roomForBackup(orgId, {
+      kind,
+      files: variant !== 'full' ? undefined : nodeRole() === 'master' ? 'org' : 'docs',
+      olderGiveWay: opts.olderGiveWay ?? claimKey === SCHEDULED_CLAIM,
+      beforeUpdate: opts.reason === 'pre-update',
+      making: { day: date, suffix: opts.filenameSuffix ?? '' },
+    })
+    const beforeWriting = room?.beforeWriting
     const coversTo = new Date()
     // FR-13.12 wants the covered WINDOW, not just its end. The previous completed run for
     // this org and kind is where this one picks up; the first ever run covers from the org's
@@ -297,8 +346,17 @@ export async function runBackupForOrg(
 
     progress(10, 'Exporting collections', 'exporting')
     const built = await buildBundle(orgId, {
-      kind, date, coversFrom, coversTo, filenameSuffix: opts.filenameSuffix, reason: opts.reason,
+      kind, date, coversFrom, coversTo, filenameSuffix: opts.filenameSuffix, reason: opts.reason, beforeWriting,
     })
+    made.rows = built.absolutePath
+    // Prove it before recording it. A bundle whose own manifest does not reproduce is not a
+    // backup, and finding that out at restore time is the whole failure this FR exists to
+    // prevent. Before the files are packed (#1790): nothing older has to give way for a night whose rows are not whole.
+    const verified = await verifyBundle(built.absolutePath, built.sha256)
+    if (!verified.ok) {
+      throw new Error(`bundle failed its own verification: ${verified.problems.slice(0, 3).join('; ')}`)
+    }
+    made.rowsProven = true
 
     // FR-13.29 — the `docs/` bytes, as a sidecar beside the rows rather than inside them.
     //
@@ -313,17 +371,12 @@ export async function runBackupForOrg(
       // A master packs its whole upload tree; the cloud, `docs/` (FR-13.29).
       files = await buildFilesSidecar(orgId, built.filename.replace(/\.ndjson\.zst$/, ''), {
         root: nodeRole() === 'master' ? 'org' : 'docs',
+        beforeWriting,
       })
+      made.files = files.absolutePath
     }
 
     progress(60, 'Verifying', 'verifying')
-    // Prove it before recording it. A bundle whose own manifest does not reproduce is not a
-    // backup, and finding that out at restore time is the whole failure this FR exists to
-    // prevent.
-    const verified = await verifyBundle(built.absolutePath, built.sha256)
-    if (!verified.ok) {
-      throw new Error(`bundle failed its own verification: ${verified.problems.slice(0, 3).join('; ')}`)
-    }
     // FR-20.21 — the files are read back too. On a master the sidecar is the only copy of the
     // uploads, and one nobody has read back is a hope, not a backup.
     if (files) {
@@ -332,6 +385,7 @@ export async function runBackupForOrg(
       if (!readBack.ok) {
         throw new Error(`files sidecar failed its own verification: ${readBack.problems.slice(0, 3).join('; ')}`)
       }
+      made.filesProven = true
     }
 
     // FR-13.48–13.59 — get it OFF this node, and only after it has proven itself.
@@ -366,15 +420,8 @@ export async function runBackupForOrg(
 
     // Prune AFTER the new bundle is written and verified, never before: the retention rule
     // must never be able to remove an old copy on a night that then fails to produce a new one.
-    const pruned = await pruneBundles(orgId, kind)
-    if (pruned.length) {
-      // The rows stay — they are the history and the audit trail — but they must stop
-      // claiming an artifact that is gone, or `/download` becomes a lie.
-      await BackupRun.updateMany(
-        { orgId, filename: { $in: pruned } },
-        { $set: { artifactPruned: true } },
-      ).exec()
-    }
+    await pruneBundles(orgId, kind)
+    const roomNow = await roomOfNights(orgId, kind, claimKey === SCHEDULED_CLAIM ? built.bytes + (files?.bytes ?? 0) : undefined)
 
     // ⚠ `$unset` when there is no sidecar, NOT `$set: undefined`. Mongoose strips an
     // `undefined` out of a `$set` rather than clearing the path, so a `data` run reusing a
@@ -383,9 +430,10 @@ export async function runBackupForOrg(
     // advertised a docs sidecar belonging to a different snapshot, and a `full` restore
     // driven off it paired mismatched artifacts with nothing to show the mismatch.
     await BackupRun.updateOne({ _id: claimId }, {
-      ...(files ? {} : {
-        $unset: { filesFilename: '', filesBytes: '', filesSha256: '', filesCount: '' },
-      }),
+      $unset: {
+        reason: '', reasonCode: '',
+        ...(files ? {} : { filesFilename: '', filesBytes: '', filesSha256: '', filesCount: '' }),
+      },
       $set: {
         status: 'completed',
         source: opts.source || 'scheduled',
@@ -411,6 +459,7 @@ export async function runBackupForOrg(
         destinations,
         completedAt: new Date(),
         durationMs: Date.now() - started,
+        ...(roomNow ? { room: roomNow } : {}),
       },
     }).exec()
 
@@ -444,8 +493,10 @@ export async function runBackupForOrg(
       emailed: mail.emailed, emailSkippedReason: mail.skippedReason, destinations,
       variant, filesFilename: files?.filename, filesBytes: files?.bytes, filesCount: files?.count,
     }
-  } catch (e: any) {
-    logger.error({ orgId, kind, date, err: e?.message }, 'Backup run failed')
+  } catch (thrown: any) {
+    await takeBack(orgId, made, isNoRoom(thrown))
+    const e = await whyItFailed(thrown, room)
+    logger.error({ orgId, kind, date, err: e?.message, ...(e instanceof NoRoomError ? e.room : {}) }, 'Backup run failed')
     // ⚠ `completedAt` stays NULL on failure, deliberately.
     //
     // Setting it marked the org-day done: `backupTick` skips any org whose row for today has
@@ -457,6 +508,8 @@ export async function runBackupForOrg(
     //
     // Leaving it null lets the next tick retry, bounded by `attempts` so a deterministic
     // failure cannot spin. The reason stays on the row for the digest to report.
+    const noRoom = e instanceof NoRoomError
+    const roomNow = noRoom ? await roomOfNights(orgId, kind) : undefined
     await BackupRun.updateOne({ _id: claimId }, {
       $set: {
         status: 'failed',
@@ -464,9 +517,14 @@ export async function runBackupForOrg(
         completedAt: null,
         failedAt: new Date(),
         durationMs: Date.now() - started,
+        ...(noRoom ? { reasonCode: 'no_room' } : {}),
+        // The numbers it was refused by, not those of a moment later.
+        ...(noRoom && roomNow ? { room: { ...roomNow, ...e.room } } : {}),
       },
-      // #1283: and it is none of the day's attempts: a window of handovers would otherwise use them up.
-      ...(e instanceof RunPausedError ? { $inc: { attempts: -1 } } : {}),
+      ...(noRoom ? {} : { $unset: { reasonCode: '' } }),
+      // #1283: and it is none of the day's attempts: a window of handovers would otherwise use them up. Nor is a night that was refused
+      // before anything was written (#1790): it is tried again until there is room, and made as soon as somebody frees some.
+      ...(e instanceof RunPausedError || (noRoom && e.before) ? { $inc: { attempts: -1 } } : {}),
     }).exec()
     return { status: 'failed', reason: e?.message || 'failed', runId: String(claimId) }
   }

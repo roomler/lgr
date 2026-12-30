@@ -24,7 +24,7 @@ export function averageAfter(found: Level, lines: Part[]): number {
 }
 
 /** When a movement was booked. An edit or a save of its document takes its prices again, later (`movement-prices.service`). */
-const bookedAt = (m: any): number => new Date((m.pricesFrom === 'booking' && m.pricesAt) || m.createdAt).getTime()
+export const bookedAt = (m: any): number => new Date((m.pricesFrom === 'booking' && m.pricesAt) || m.createdAt).getTime()
 
 /** Goods came into this warehouse from outside with it. */
 export const cameInto = (m: any, warehouseId: unknown): boolean => key(m?.toWarehouseId) === key(warehouseId) && !m.fromWarehouseId
@@ -54,7 +54,7 @@ export async function cameSince(orgId: string, warehouseId: unknown, from: Map<s
       { $or: [{ toWarehouseId: warehouseId }, { fromWarehouseId: warehouseId, reversalOf: { $ne: null } }] },
       { $or: [{ pricesAt: { $gte: first } }, { createdAt: { $gte: first } }] },
     ],
-  }, { type: 1, toWarehouseId: 1, reversalOf: 1, reversedBy: 1, pricesAt: 1, pricesFrom: 1, createdAt: 1, 'lines.productId': 1, 'lines.unitCost': 1, 'lines.resolvedUnitCost': 1, 'lines.documentCost': 1, 'lines.levelBefore': 1 }, session ? { session } : {}).lean()
+  }, { type: 1, invoiceId: 1, toWarehouseId: 1, reversalOf: 1, reversedBy: 1, pricesAt: 1, pricesFrom: 1, createdAt: 1, 'lines.productId': 1, 'lines.unitCost': 1, 'lines.resolvedUnitCost': 1, 'lines.documentCost': 1, 'lines.levelBefore': 1 }, session ? { session } : {}).lean()
   for (const m of found) for (const l of m.lines) {
     const id = key(l.productId), since = out.get(id)
     if (!since || bookedAt(m) < from.get(id)!) continue
@@ -66,12 +66,13 @@ export async function cameSince(orgId: string, warehouseId: unknown, from: Map<s
 
 /**
  * Goods that came in at a cost somebody stated. Not a sale taken back or a correction, which come in at the average; nor an
- * imported line that kept it; nor what was undone, or undoes.
+ * imported line that kept it; nor what was undone, or undoes. ⚠ A bill's says what it charges, and a receipt's by hand what a
+ * person typed, its average's figure or not.
  */
 function statesCost(m: any, l: any): boolean {
   const cost = Number(l.resolvedUnitCost ?? l.unitCost)
   if (!m.toWarehouseId || m.reversalOf || m.reversedBy || !(cost > 0) || !['receipt', 'transfer', 'production_in'].includes(m.type)) return false
-  return !(l.levelBefore && !l.documentCost && Math.abs(cost - Number(l.levelBefore.avgCost)) < EPS)
+  return !(l.levelBefore && !l.levelBefore.byHand && !l.documentCost && !m.invoiceId && Math.abs(cost - Number(l.levelBefore.avgCost)) < EPS)
 }
 
 /** The levels of these articles in a warehouse; 0 at 0 where there is none. */
@@ -83,7 +84,7 @@ export async function levelsOf(orgId: string, productIds: Iterable<string>, ware
   return out
 }
 
-export const setAverage = (orgId: string, productId: string, warehouseId: unknown, avgCost: number, session: ClientSession) =>
+export const setAverage = (orgId: string, productId: string, warehouseId: unknown, avgCost: number, session?: ClientSession) =>
   StockLevel.updateOne({ orgId, productId, warehouseId }, { $set: { avgCost } }, { session })
 
 /**

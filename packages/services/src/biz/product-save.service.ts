@@ -1,3 +1,4 @@
+import { upsertTags } from './tag.service.js'
 import type { IProduct } from 'dal'
 import { keepStoredCosts } from 'config/access'
 import { getRepos } from '../context.js'
@@ -16,12 +17,7 @@ import { grantOf, type AccessCaller } from './access/evaluate.js'
 
 /** The tags an article was saved with, into the org's product tag vocabulary (what the tag fields offer next). */
 export async function recordProductTags(orgId: string, tags: string[] | undefined): Promise<void> {
-  if (!tags?.length) return
-  const r = getRepos()
-  for (const value of tags) {
-    const existing = await r.tags.findOne({ orgId, type: 'product', value })
-    if (!existing) await r.tags.create({ orgId, type: 'product', value })
-  }
+  await upsertTags(orgId, 'product', tags)
 }
 
 export interface ProductUpdateOptions {

@@ -280,6 +280,10 @@ export async function register(
       await unhomeNewOrg(org._id).catch(() => undefined)
     }
     if (inviteClaimed) await inviteDao.releaseUse(String(invite!._id)).catch(() => undefined)
+    // #1832: two at once. The second meets the first's row, and is told as one who comes later is.
+    const taken = (err as { code?: unknown; keyPattern?: Record<string, unknown> })?.code === 11000 ? (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {} : {}
+    if (!user && org && 'username' in taken) throw new Error('This username is already taken in this organization')
+    if (!org && 'slug' in taken) throw new Error('Organization slug already taken')
     throw err
   }
 

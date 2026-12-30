@@ -748,8 +748,12 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
   first look, which fetches the offer, asks `update-context`, and a supervisor from before
   `update-gate` is asked for its whole `update-context` every time.
   ⚠ No backup, no switch: the version is tried again at a later chance, and downloaded again for it,
-  because the helper's next run removes every version the state does not keep (`prune`). The same
-  holds for a version not switched to because the gate closed. A backup that ends after the window
+  because what was unpacked for a switch that was not made is removed at once (`drop_not_switched`, #1799).
+  The same holds for a version not switched to because the gate closed. So that a full disk does not
+  cost a download at every try, the helper asks first (IPC `update-room`, the API's `POST /backup/room`):
+  is there room for the version, unpacked, and for that backup, down to half of what stays free for the
+  database? The API may let old nights give way for it. `update apply` asks the same before it copies
+  the bundle. An older supervisor or API does not know the question, and the helper goes on without it. A backup that ends after the window
   is one, and nothing says so: the attempt is recorded as `ok`, and where `UPDATE_WINDOW` is
   shorter than a download and a backup an update never lands while the status says only
   `installing` or `deferred`. `update apply` takes the backup too,
@@ -1830,7 +1834,8 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
   session is open, no fiscal device printing, no job running; and every member has set a local
   password for the server, or the admin names each one who may arrive without it.
 - **What never moves to a store's server** (FR-25 §3.11): a company's books (`not_books`, an org whose
-  `settings.accounting.books.mode` is `books`), and payroll and people's personal data in an org of any
+  `settings.accounting.books.mode` is `books`, or a store whose books another org keeps, `branch`, that still
+  holds any of them, #1718), and payroll and people's personal data in an org of any
   mode (`personal_data_stays`, #1387): a `PersonalDataKey` row, or any document of the models that seal a
   person's data (`personal-data/sealed-paths.ts`: employees, contracts, absences, payroll runs, payslips),
   sealed or not, and leave balances and timesheets too: one list, `PERSONAL_DATA_MODELS`. The server refuses

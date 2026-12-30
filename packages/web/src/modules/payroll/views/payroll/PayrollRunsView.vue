@@ -172,7 +172,7 @@ async function approve(id: string) {
     await fetchItems()
     showSuccess(t('common.completedSuccessfully'))
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    showError(e?.response?.data?.code === 'amounts_not_of_period' ? t('payroll.amountsNotOfPeriod') : e?.response?.data?.message || t('common.operationFailed'))
   }
 }
 

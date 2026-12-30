@@ -251,10 +251,11 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
           // Mend 5 (F1): `lastWordAt` with it, so *End this till's turn* (`till-turn-page.service.ts#turnEndable`) counts
           // its 15 minutes from the latest yes the till was told too, and an End that read the turn before this repeat
           // is refused (`turn_changed`: its write matches the `lastWordAt` it read).
+          // #1724: the yes is this question's now, so its number goes with it, a lower one too (the counter began again).
           // The way back's yes moved on meanwhile (its `started`): read again.
           const moved = await bounded(DesktopRollout.updateOne(
             { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': 'going_back', 'turn.sealed': true },
-            { $max: { 'turn.wayBackAt': new Date(now), 'turn.lastWordAt': new Date(now) }, $inc: { rev: 1 } },
+            { $max: { 'turn.wayBackAt': new Date(now), 'turn.lastWordAt': new Date(now) }, ...(input.seq === undefined ? {} : { $set: { 'turn.seq': input.seq } }), $inc: { rev: 1 } },
           ).maxTimeMS(cut(answerLeft)).exec())
           if (moved.matchedCount) return { answer: 'yes', turn: t.name, version: r.version, notMade: true }
           continue

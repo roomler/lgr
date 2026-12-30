@@ -5,18 +5,18 @@ import { publicUser, userDao, USER_PUBLIC_PROJECTION } from 'services/dao/user.d
 import { User } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { RoleRefusal, assertAssignable, assertNotLastAdministrator, assignRole, auditRoleGiven, namedRoleId, startingRoleFields, startingRoleOf, type StartingRole } from 'services/biz/access/role.service'
+import { RoleRefusal, assertAssignable, assertNotLastAdministrator, auditRoleGiven, namedRoleId, roleChange, roleChanged, startingRoleFields, startingRoleOf, writeRoleChange, type RoleChange, type StartingRole } from 'services/biz/access/role.service'
 
 import { allocateOperatorCode } from 'services/biz/sequence.service'
 import {
   IdentityError,
-  applyAdminIdentityEdit,
   createIdentity,
   discardIdentity,
   emailInUse,
   normalizeEmail,
   peopleSharedElsewhere,
   peopleWithProvenAddress,
+  planAdminIdentityEdit,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
 import { addExistingMember, personAddressOf, requestPasswordReset } from 'services/biz/identity/account.service'
@@ -24,10 +24,12 @@ import { adminResetRetryAfterSeconds, recordAdminReset } from 'services/biz/logi
 import { adminActivated } from 'services/biz/auth.service'
 import { isEmailAddress } from 'services/biz/invite-email.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
+import { inTransaction } from 'services/biz/transaction'
 
 /** An identity refusal as the HTTP answer: its status, and a code the UI can act on. */
 const refused = (err: unknown) =>
-  err instanceof IdentityError ? { status: err.status, body: { code: err.code, message: err.message } } : null
+  err instanceof IdentityError ? { status: err.status, body: { code: err.code, message: err.message } }
+    : err instanceof RoleRefusal ? { status: err.status, body: err.body } : null
 
 /**
  * FR-27.3 (#529): a body names the person's role by `roleId`, or by `roleKey` (a built-in role's template key, the same
@@ -258,9 +260,11 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       if (body.role !== undefined) return status(422, LEGACY_ROLE)
       // FR-27.3: the person's one role, by `roleId` or `roleKey`. role.service holds it to FR-27.8 (not your own,
       // nothing beyond your own, the Administrator's only an Administrator's, never the last Administrator's).
+      const actor = user as Parameters<typeof roleChange>[0]
+      let roleId: string | undefined
       try {
-        const roleId = await namedRoleId(orgId, body)
-        if (roleId) await assignRole(user as any, orgId, userId, roleId)
+        roleId = await namedRoleId(orgId, body)
+        if (roleId) await roleChange(actor, orgId, userId, roleId)
       } catch (e) {
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e
@@ -281,34 +285,46 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       // Switched on again: the date goes, so the next switching off is told from this one.
       if (body.isActive === true && existing.isActive === false) updateData.deactivatedAt = null
 
-      // ⚠ An admin may not change their OWN role (`assignRole` refuses it, `own_role`): the single-admin org would be
-      // one save away from having no admin at all. The role history (Appendix 29) is `assignRole`'s.
+      // ⚠ An admin may not change their OWN role (`roleChange` refuses it, `own_role`): the single-admin org would be
+      // one save away from having no admin at all. The role history (Appendix 29) is `roleChange`'s.
 
       // The person's own fields last, once every check above has passed: they may live on an
       // identity this org does not own (refused while the person is active in another org, except
       // the admin's own name on their own row: the session's person says who that is).
+      // ⚠ #1832: the role, the person and the membership are written together or not at all. Each was a write of its own,
+      // so a user name another member holds, refused last, left the new role, address, name and password behind. The
+      // refusals above are asked again inside: another save may have come between.
+      let updated: Awaited<ReturnType<typeof userDao.updateInOrg>> = null
+      let given: RoleChange | null = null
       try {
-        const applied = await applyAdminIdentityEdit(existing, orgId, {
+        const plan = await planAdminIdentityEdit(existing, orgId, {
           password: body.password,
           email: body.email,
           firstName: body.firstName,
           middleName: body.middleName,
           lastName: body.lastName,
         }, { iid: user.iid })
-        if (applied.passwordHash) updateData.password = applied.passwordHash
+        if (plan.applied.passwordHash) updateData.password = plan.applied.passwordHash
         if (existing.identityId) {
           // A linked membership carries the identity's (normalised) address, never a re-cased one.
           delete updateData.email
-          if (applied.email) updateData.email = applied.email
+          if (plan.applied.email) updateData.email = plan.applied.email
         }
+        updated = await inTransaction(async session => {
+          given = roleId ? await roleChange(actor, orgId, userId, roleId, session) : null
+          if (given) await writeRoleChange(orgId, given, session)
+          if (switchedOff) await assertNotLastAdministrator(orgId, userId, session)
+          await plan.write?.(session)
+          return userDao.updateInOrg(userId, orgId, updateData, session)
+        }, { attempts: 1 }) // a name that is taken stays taken
+        plan.written()
       } catch (err) {
         const r = refused(err)
         if (r) return status(r.status, r.body)
         throw err
       }
-
-      const updated = await userDao.updateInOrg(userId, orgId, updateData)
       if (!updated) return status(404, { message: 'User not found' })
+      if (given) roleChanged(actor, orgId, given)
       // #1411 (mend 2): the person goes live without a password their registrant chose; they choose theirs by the link.
       if (body.isActive === true && existing.isActive === false) await adminActivated(existing, orgId)
       // They may do nothing here any more: the sessions they hold end. A change of role is live (FR-27.5).

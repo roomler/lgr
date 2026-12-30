@@ -343,6 +343,7 @@ export async function mapInvoiceExtraction(
     billingAddress,
     // #484: what the commit writes about the counterparty, when this mapping wrote nothing.
     ...(discount && !discount.stated ? { guessedDiscount: { percent: discount.percent, amount: discount.gap } } : {}),
+    ...(contact?.guessed ? { contactGuess: contact.contactId } : {}),
     ...(contact?.fill ? { contactFill: contact.fill } : {}),
     ...(willCreate && contactSuggestion ? { newContact: { type: contactType, ...contactSuggestion } } : {}),
     lines,

@@ -429,7 +429,7 @@ export function holderOf(row: IFiscalPresence | null | undefined): { kind: 'user
 }
 
 /**
- * FR-20.136: what the stop of an API that was ended hard did not do, done by the API told to serve, before its word: the
+ * FR-20.136: what the stop of an API that was ended hard did not do, done by the API that serves next, before it does: the
  * devices of its bridges are marked as lost now, so that a sale waits for them (`fiscal/bridge-hold.ts`), then its rows go.
  * Lapsed ones too: the end of an API that hangs and the word after it may take longer than `DEAD_MS`. How many went.
  *

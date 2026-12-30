@@ -202,7 +202,6 @@ describe('no controller stores a body as the document unguarded', () => {
     'api/src/controllers/pos-payment-method.controller.ts',
     'api/src/invoicing/controllers/contact.controller.ts',
     // FR-32.21: the invoice controller's PUT hands its declared body to `services/biz/document#updateDocument`, which stores it.
-    'api/src/payroll/controllers/run.controller.ts',
     'api/src/warehouse/controllers/movement.controller.ts',
     'api/src/warehouse/controllers/operation-type.controller.ts',
     'api/src/warehouse/controllers/product-category.controller.ts',

@@ -31,7 +31,7 @@ import { buildSessionReport, formatSessionReport } from 'services/biz/cash-regis
 import { paymentReceiptDocument, paymentStornoDocument } from 'services/biz/cash-register/payment-receipt.service'
 import { receiptBody } from 'services/biz/cash-register/receipt-lines'
 import { stornoUnproved } from 'services/biz/cash-register/counting'
-import { deleteDocFiles, planDeleteDocFiles } from 'services/biz/files/doc-delete.service'
+import { deleteDocFiles, numberStaysTaken, planDeleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { commitDocFile } from 'services/biz/files/doc-pipeline.service'
 import { NOT_UNPROVED_STORNO } from 'services/biz/sale-counting'
 import { takeBudget, giveBackBudget, leftByRate } from 'services/biz/cash-register/refund-budget'
@@ -2790,7 +2790,8 @@ describe('a Files rollback asks what stands on the document first (ruling 4)', (
 
     const dry = await planDeleteDocFiles(w.orgId, [fileId], { rollback: true })
     expect(dry.plans[0].invoices[0].action).toBe('void')
-    expect(dry.plans[0].warnings).toEqual([])
+    // Nothing holds it back; that its number stays taken is said (#1818).
+    expect(dry.plans[0].warnings).toEqual([numberStaysTaken(dry.plans[0].invoices[0].number)])
 
     const done = await deleteDocFiles(w.orgId, String(w.user._id), [fileId], { rollback: true, execute: true })
     expect(done.voided).toHaveLength(1)

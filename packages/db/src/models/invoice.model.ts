@@ -145,6 +145,8 @@ export interface IInvoiceRegister {
   fiscalReceiptNumber?: string
   printedAt?: Date
   isFiscal?: boolean
+  /** #1712: a sale made while the shop's printer was away, its receipt owed. ⚠ It stays, whatever is tried later: the device may have printed one by hand, so whoever prints it is asked. */
+  printerAway?: boolean
   /** The receipt as a step that survives a crash (#155); see `POSTransaction.fiscal`. */
   fiscal?: {
     state: 'pending' | 'printed' | 'failed' | 'unknown' | 'none'
@@ -292,6 +294,12 @@ export interface IInvoice extends Document {
    * org does not round.
    */
   roundsLines?: boolean
+  /**
+   * #1789: an edit moved what this bill's goods cost (a discount, its rate or its currency) and they are not booked again
+   * yet: that edit's own key, written with it and taken off by the re-booking that finished. Still here, that one failed,
+   * and the next save books them. The server's alone, and in no answer (`select: false`).
+   */
+  recostDue?: string
   subtotal: number
   discountTotal: number
   taxTotal: number
@@ -569,6 +577,7 @@ const invoiceSchema = new Schema<IInvoice>(
       },
     ],
     roundsLines: Boolean,
+    recostDue: { type: String, select: false },
     subtotal: { type: Number, default: 0 },
     discountTotal: { type: Number, default: 0 },
     taxTotal: { type: Number, default: 0 },
@@ -747,6 +756,7 @@ const invoiceSchema = new Schema<IInvoice>(
           fiscalReceiptNumber: String,
           printedAt: Date,
           isFiscal: Boolean,
+          printerAway: Boolean,
           fiscal: {
             state: { type: String, enum: ['pending', 'printed', 'failed', 'unknown', 'none'] },
             mode: { type: String, enum: ['fiscal', 'text'] },
@@ -845,6 +855,8 @@ invoiceSchema.index(
   { unique: true, partialFilterExpression: { clientKey: { $type: 'string' } } },
 )
 invoiceSchema.index({ orgId: 1, contactId: 1 })
+// #1700: the sender's number of a document received, by which an import looks for it, with any zeros before it.
+invoiceSchema.index({ orgId: 1, reference: 1 })
 // FR-31.22: the top bar's jump to a document finds an issued one by the draft number it had (`document-lookup.service`).
 // Partial: only an issued document keeps one, and the lookup states the condition so the index serves it.
 invoiceSchema.index({ orgId: 1, draftNumber: 1 }, { partialFilterExpression: { draftNumber: { $exists: true } } })

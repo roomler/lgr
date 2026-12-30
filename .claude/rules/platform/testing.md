@@ -30,6 +30,9 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
 - ⚠ A model a test compiles for itself (a probe) leaves Mongoose's registry in its teardown (`mongoose.deleteModel`):
   a later file of the same process reads every registered model (#1443). The generation of what replicates reads only
   what `db/models` exports (`declaredModels`).
+- ⚠ A JSON text holds times, and a time holds short figures: `/8\.75/` matches `…:58.752Z` (#1787). Look for
+  `/(?<!\d\d:\d\d:|\d)8\.75/`; a lookbehind of `:` alone also hides `"price":8.75`. What a spy writes in the middle of
+  the code under test is awaited before the spied call answers: only begun, it races the code's next read.
 
 **E2E tests** (`packages/e2e/`):
 - Playwright against `http://localhost:4001`
@@ -60,6 +63,11 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
     (`getByRole('link', { name, exact: true })`, `tests/helpers/row-actions.ts#rowOf`), never `hasText`. What a spec
     issued stands after every draft the night left, past a page of them off page one: open the list with
     `?q=<number>`, or, in a walk, keep a few drafts (`tests/helpers/ux-budget.ts#fewDraftsAhead`).
+12. **Another person in one browser gets a page of their own**: close the first page, clear the cookies, open a new one,
+    then `loginForApp`. A page whose session is cleared under it is refused, marks its tab signed out
+    (`lgr_signed_out`), and that tab never takes the session `loginForApp` leaves in localStorage (#1723).
+13. **A field that opens with `autofocus` takes the focus a moment after it is drawn**: wait for it (`toBeFocused`)
+    before filling a field beside it, or what is typed lands in the first (`product-suppliers-recorded.spec.ts`, #1723).
 
 ## Post-Implementation Testing
 

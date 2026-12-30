@@ -7,6 +7,241 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## LGR Desktop opened again while its update installs (2026-12-28, FR-20.131, B58, #1752)
+
+**The requirement (FR-20.131, a third part):** LGR Desktop opened again, once or many times, at any moment of its own install ends as one
+till that sells and prints, on the new version or on the one before. The person sees that an update is made. An installer that hangs is
+ended after 2 minutes and a till opens, or the person is told what to do.
+
+- **The cause**, shown on the shop host and then with Tauri's own template around a stand-in: the installer closes the app, waits half a
+  second and copies the new file. A shell started in that half second runs from that file. The copy fails and the installer asks "Abort,
+  Retry, Ignore", which nobody answers; the shell waited for the installer. The silent installer of a crash loop's way back skipped the
+  file instead, and ended as if it had installed: the crash-looping version started again, and the way back was spent.
+- **The way back runs with a window** (`/P`, `rollback.rs#INSTALLER_ARGS`), as every update does, so that it asks and the keeper answers. The
+  version gone back to may be 0.1.18, whose installer has no guard of its own.
+- **The shell leaves** (`keeper.rs#leaves`), and a copy of it under another name stays: the keeper, with a small window in the four languages.
+  It answers that question with Retry, and does not end before a till runs. A file that another program holds
+  is tried again each second, and behind the word to the person every 10 seconds. The wait beside the installer (`await_installer`) is gone.
+- **The installer guards the file** (`windows/installer-hooks.nsh`): from before it closes the app until its last step nobody can start
+  it. That is what helps a till on 0.1.18, whose shell knows nothing of this. A file that something else holds for 15 seconds is left as it is, and the
+  version before opens again. By hand it asks before it closes the app, as before, and guards the file from there.
+- **A second start could end the first one**, in every release until this: it reached the first shell before `setup` had made its state, which
+  panicked inside a window procedure. The first was gone, the second had left for it, and no till ran. Found by pressing on through the
+  installer's restart of the app. What such a start brings waits for the state now (`main.rs#second_start`).
+- Two shells started within the same moment could both run, as the single-instance plugin looks for the first one's window before it is
+  made: they go one at a time now (`alone`).
+- **The others, by reading.** Windows Installer (the machine-wide package) asks whoever runs it with its window, and else moves a file in use aside: the open till sells on
+  with the version before until it is opened again. On macOS the app replaces itself, and a second opening shows the running one. On Linux
+  the package manager replaces the file under a running program. None needed a change.
+
+## A replaced server's documents always fit its export; what does not is said on both sides (2026-12-28, FR-20.84, #1690)
+
+**The requirement (FR-20.84):** the export of a replaced server always carries every document. The files that do not fit stay on the server, and
+their number and size are said once, on lgrai.app and on the server, and each of them is in a list to download there. An export lgrai.app does not take is said
+the same way, and is not sent again. The import of the largest export ends within minutes, and the page says how many of its documents are done. A full disk, on
+either side, refuses nothing and loses nothing: it is said on both pages, and tried again. The list says of each file what lgrai.app has of it (this version, an
+older one, another one, none), where it lies on the server, and how it is brought over. A power cut never leaves an empty or a cut file that passes for a whole one.
+
+- **Before.** An export over 4 GB was answered 422 `bad_size`: the server asked again every 10 seconds, for good, and no page said it. No server
+  was that large: an organisation's files are counted in megabytes a night, so this is for later years.
+- **Measured first**, a made export of 8 MB files, one run each, the process's memory at its highest and the import's time:
+
+  | Files | Before | After |
+  |---|---|---|
+  | 1 GB | 2,103 MB, 69 s | 611 MB, 19 s |
+  | 2 GB | 3,031 MB, 238 s | 547 MB, 33 s |
+
+  The import held every file at once, and read the whole export again for each kind of document. It reads the files one at a time now.
+- **The files are read once** (`fenced-files.ts`). Each pass of 45 s used to look for its files from the export's start. With 3.2 GB, which takes 65 s to read,
+  and 3,153 files left out, a pass did one document: days. Now the first pass that needs them puts the files into a folder beside the export, in one reading
+  no pass's time cuts, and every later pass takes them from there; the import's end removes the folder. An index of offsets was the other way: it needs a
+  second format of the export, or an unpacked copy a third larger, and then writes each file a second time. A file in the folder is moved to its place.
+  A kill during the reading leaves whole files, which the next reading keeps.
+- **A left-out file is brought over by hand**: opened in Files on the old server, downloaded, uploaded in Files on lgrai.app. That upload was "identical, nothing
+  to do", as the document there carries the file's checksum already, and the file stayed away. The same bytes now put a document's missing file back
+  (`doc-store.service.ts#putMissingBack`). The document is found by those bytes: `scan-4711.pdf` is "unknown" by its name and an invoice since OCR read it, so a
+  search by type and number made a second document of it. An attachment or an earlier version has no such way: the list says so, and where it lies.
+- **What lgrai.app has of a left-out file** is read from its disk, never from a row: a row can be ahead of its file. "Something lies at that path" had said Yes of a
+  document corrected on the server after the cutoff, whose old version was here. The list carries each file's sha256 (its row's, so no file is read for it) and
+  its document's id and version, and the document is looked up by its id: one that OCR moved to its day is not missing.
+- **The list is an Excel sheet** (`left-out-sheet.ts`), as every other list of LGR is. It was a CSV: on a Bulgarian PC whose list separator is a comma each row
+  stood in one column, and a file named `x,=1+1,.pdf` ran its formula.
+- **A power cut.** The files were renamed into the folder before their bytes were on the disk: 8 s after the unpacking a cut left 299 of 299 empty, marked whole, and
+  the import called them brought in. Each file is synced before it has its name, the folder before its mark, and a file's place before its row. Each is checked
+  against the size and hash the export says before it is put in its place; one that is not whole is unpacked again.
+  Measured on ext4 with 2,000 files of 310 KB: 12 s more, 6 ms a file, so about one minute more for 10,000. The disk copied right after the mark: 300 of 300 files whole.
+- **Room.** What an export carries (path, size, sha256) is kept beside it when it arrives, so the unpacking asks for the room of what is missing before it writes.
+  It used to fill the disk to its end every ten minutes, and other organizations' uploads were refused meanwhile.
+- **The server** puts the newest files into the export, up to 3 GB (`fencedLimits.files`), and all documents. When both are over 4 GB, no file goes.
+- **A server from before this** sends every file. Over the limit it is answered `refused`, at which its version (0.1.17 too, read in its tag) stops asking. The
+  Servers page says the size, and to update that server: it then makes the export again, and lgrai.app takes the smaller one in place of the
+  refused one, of which it held nothing. The first export stays on the server (`….zst.whole`).
+- **The check of a whole export** ran inside the last chunk's request. When that process died the export stayed at "arriving 100%" for good; the server's next ask starts the check again.
+- **Left from its review** (2026-12-29, #1766).
+  - Two uploads of one missing file at the same moment, the old bytes and a corrected version: the old one's rename came after the new one's write, and the
+    corrected version's row stood over the old bytes (13 of 25 tries). An upload puts its file only where none stands now, under a name nobody else has
+    until then (`doc-store.service.ts#placeNew`); what stands there goes among the earlier versions, and its rows follow. 800 of 800 tries agree. The same
+    ends an older loss: a second `scan.pdf` had been written over the first one's file, where OCR had given the first its type and found no day in it.
+  - A newer version of a document whose type OCR had read became a second document. The list of left-out files names it by id and sha256, so the upload is
+    the next version of that document (`newerFromItsServer`), and the list no longer tells a person to remove the older one.
+  - The bytes a full disk needs were those of the documents read until it was full. The export is read once more, only counting. A letter counts as its bytes.
+  - The server's page said "Every document went" also of an export on its way or refused.
+  - An organisation that moves to a server during such an import left the unpacked files on lgrai.app, and an English sentence on the page. The files go once
+    it has moved (not while it only moves), the page has words of its own, and the import is tried every 10 minutes (`import.error: 'elsewhere'`).
+  - The list on lgrai.app hashes the files it has, and was cut after 30 seconds. It has the 255 of the other long answers.
+
+Proven by `fenced-export.flow`, `fenced-import.flow`, `doc-store.flow`, `old-copy-routes.flow` and `unit/fenced-exports-page.test.ts`.
+
+## An import ends between two documents when its server stops (2026-12-28, FR-20.84, #1756)
+
+The import books a sale in one transaction, which also holds the number of the next stock movement. A server that stopped inside those 0.1 to 0.6 s left the
+transaction open in MongoDB until its limit of 60 s, and the shop's other sales waited 65 to 68 s (measured, 4 of 4).
+
+**The requirement (FR-20.84):** a server that stops finishes the document an import has in hand, begins no other, and lets the import go at once. The next
+process goes on after it, and each document comes in once. Nothing is said to have failed. Each reason on the server's page of what a re-seed kept is
+said in the person's language.
+
+- **The stop waits for the document in hand**, as it waits for an audit entry, inside the wait it has (25 s, 180 s on lgrai.app). There is no new step.
+  An import's end, its sessions' entries, is stopped between two sessions, and the files of an export between two files.
+- **Both imports**: of a replaced server's export, and of what a re-seed or lgrai.app's copy kept.
+- **Not covered**: a process that is killed, or a power cut. The transaction then stays open until MongoDB's limit, as before.
+- **The words**: `same_id` and `unique_conflict` stood in English in every language on the page of what a re-seed kept.
+
+Proven by `fenced-import.flow`, `kept-import.flow` and `unit/kept-cloud.test.ts`.
+
+## The import of a replaced server's export brings back nothing deleted here, and says whose business each document is (2026-12-28, FR-20.84, #1691, #1694)
+
+**The requirement (FR-20.84):** a document lgrai.app held at the promotion and deleted since is not inserted by the import: it is listed, with
+that reason, in four languages. A sale of the site is never taken for a deleted one. The result says four numbers apart (brought in, here
+already, for a person, not booked), and every sale that needs a person is in the page's list, wherever it stands in the export.
+
+- **What was deleted here.** The import inserted each document lgrai.app did not have, so a contact entered twice or a draft somebody had
+  deleted came back. The ticket named two mends, and lgrai.app's own list was taken: the promotion keeps the ids of what it held
+  (`promotion_held`, `move/promotion-held.service.ts`), written before the flip and declared whole by the flip itself (`OrgMove.held`), which
+  makes the list again when a page arrived meanwhile. The other, the server saying which documents its journal has above the cutoff, needs a
+  server newer than 0.1.17 and a whole journal, and an export of every document comes exactly when the journal is not.
+- **A sale of the site.** lgrai.app deletes only what is not final: a draft, a sale without its number or its УНП, a movement that moved
+  nothing. Each id is kept with whether it could still go then. What the site finished since comes in, whatever became of the unfinished one here.
+- **What such a sale names comes back for it.** A customer or an article deleted here, and named by a document of the site that comes in, is
+  brought in and said (`brought_back`). Without it the sale stayed behind as `missing_reference`.
+- **A promotion from before this, or whose list could not be made** (it never waits for the list): sales and applied movements come in with what
+  they name; everything else lgrai.app does not have is listed as new or deleted, it cannot tell which (`maybe_deleted_here`).
+- **"Nobody changed it" was never true of a sale the server had sent.** The import compared field for field, and lgrai.app derives an
+  invoice's running number for itself (`numberHead`, `numberSeq`, #929), which no export carries. It compares as a move back does (`homeLine`) now.
+  Stock movements and the kinds it does not bring in are compared too; they were never "here already" before.
+- **Nobody's** are stock of a sale that came in or is listed itself, entries of such documents, the stock's count and cost, the numbering, and a
+  deletion of what lgrai.app does not hold. Stock that never arrived, of a sale that was here before the import, looks the same and is a person's
+  (`stock_not_here`), for nothing makes it again.
+- **The list** holds the last 5,000 sales, the earlier ones that were new or colliding when the export arrived (`summary.earlier`), and each one
+  the import left, could not book or brought in beside another of its number. It opens on those that need a person, 25 a page. The other kinds
+  stand below by kind and reason, with the first 20 names of each.
+- **A pass cut in the middle, or two at once.** The import checked before it wrote, sale, stock and entries one after another, under a lease of two
+  minutes nobody prolonged. A pass killed while it confirmed a movement left the draft held for ten minutes, and the next one recorded that for
+  good; two processes booked the stock twice, and one could remove a sale whose goods the other had moved. A sale, its stock and the entries it owes
+  are one transaction now, and it first writes the import's row under the name of the process that holds it (`import.holder`): whoever lost the
+  import writes nothing. A document that is only inserted goes in with its row. An entry is owed in that transaction, as an issue's is (FR-29.15),
+  and made after it. A sale whose entry failed was listed as "Not booked", though it is in the books: it says so now (`booked_in_part`).
+- **A till session that was open when the server was lost** is here and changed on both sides, so the import leaves it. Its entry was counted among
+  those lgrai.app makes itself, which nobody did: it is a person's, and the session says how many late sales came into it (`late_sales`).
+- **A storno whose sale has no dispatch here** came in as "Brought in" and returned nothing, so the stock stayed short by the whole return. It still
+  comes in, for the customer holds it, and is a person's (`return_not_booked`). So is a receipt or a refund nobody knows printed or not (`in_doubt`).
+- **The numbers and the lists** have one answer (`fenced-judge.ts#sideOf`): the card said 0 for a person above a list of two.
+- **An export of every document took hours**: each batch of 200 read it from its start. A pass keeps where it stood (`import.at`) and works for 45 s;
+  what is here as the export has it is said 500 at a time. 219,201 documents,
+  200 of them new sales: 99 s in three passes, where the batches took 2 s each at first and 19 s after 60,000 sales, about 1,000 of them.
+
+Proven by `fenced-import.flow`, `fenced-export.flow`, `kept-import.flow`, `promote.flow` and `unit/fenced-exports-page.test.ts`. An import killed before each of
+its 315 writes and run on ended as one that was never cut, and so did 12 with two processes that kept taking it from each other.
+
+## A till's report never leaves the hub with an older word (2026-12-28, FR-20.131, B58, #1745)
+
+**The requirement (FR-20.131, its words on reports):** of two reports made or taken at the same time, the hub and the till keep the same one,
+the newer. A report that goes on failing is tried less and less often, within 5 minutes at most.
+
+What the review of #1741 left. None of the three changed when an update installs, only what the Desktops page said for a while.
+
+- **Two made at once:** `installing` drew its number outside the lock of the other reports. A window's report made in the same moments could be
+  noted after it with a lower number: the hub kept "nothing waits", and the till believed that the wait was heard. Every report is made in
+  `told.rs#compose` now. On an install that was then put off the page was without the wait until the next change or connection.
+- **Two taken at once:** the hub wrote a report's number first, and what it said in a second write. One that stood still between them
+  overwrote a newer one's wait, way back, version left and crash loop, with both answered 200. It is one write now (`takeReport`). This one is the hub's:
+  it helps every till, of every version, once the server runs it. 3,000 reports in the shapes of 0.1.16 to 0.1.18 and of this shell, one
+  after the other, leave the same row as before, field by field.
+- **One that goes on failing** while the socket is up went every 30 seconds, 2,880 a day with a line in the till's log each. It waits as long
+  again as they have failed, from 30 seconds to 5 minutes: about 290 a day. Something new is still said at once, and a new connection begins
+  anew. A crash loop's report, which stops a rollout, rides on the same reports: 5 minutes is what it can wait for a hub that takes them again.
+
+## That an update waits reaches the hub as it begins (2026-12-28, FR-20.131, B58, #1740)
+
+**The requirement (FR-20.131):** a wait of a fetched version that begins, names another version, is kept for the next start or ends is
+reported once, within a minute, with no new connection. A report that fails goes again with the next one, and holds neither the update
+nor the till.
+
+Found by a run of the lab with a till on lgrai.app's side: twelve minutes after the till was told to wait for its next start, the hub's row
+said nothing of it. A wait that begins brought no report: it went with the next one made for another reason, as a rule at the next restart
+of the till or of lgrai.app. The update itself was not touched.
+
+- **One way to report** (`main.rs#report_to_hub`) for the connection, for a change and for a word of the turn. What each said is noted in
+  `told.rs`, and the turn's reporter compares it with the till once a second.
+- **The same fault, mended with it:** `wayBackTo`, told only at a connection or beside something else; the till's window and until when it is
+  in use, told as they changed but once, so a report that failed was lost; the update report of a crash loop or a rollback, which the log
+  promised "with the next report" and only the next connection sent; and a wait that `installing` had taken back on an install that then did
+  not begin.
+- **A report of a change has a thread of its own**, one at a time. Before, a hub that hung held the reporter up to a minute, and with it the
+  look at the till's window and the words of the turn.
+- **Two at once** are numbered in the order they looked at the till, so the hub, which keeps the higher number, keeps the newer look.
+- At a start the window no longer brings a report of its own beside the connection's; without a connection it comes after 30 seconds.
+- The hub needed no change: the report has the fields it had. The list of serial ports is still read only when a report is made.
+
+## After a move, the Servers page says that the tills follow, and the setup page counts the ones that did (2026-12-28, FR-20.82, FR-20.80, #1738)
+
+**The requirement (FR-20.82, FR-20.80, their words):** under a finished move and a finished move back, lgrai.app says what a till does: it
+follows by itself, stands on its Overview until "Open LGR" is pressed, and is paired by a code only if it still says the organisation moved.
+
+- Both lines still said, in four languages, that the tills are paired by hand, as before P3-6b. Read on the evening of a move they send a
+  person to every till with a code nobody needs. The way back also says to leave the server on: it is the server that tells its tills.
+- The server's setup page said "Tills paired with this server: 3" with no till there, since the rows came with the organisation, and its
+  warning "No till is paired yet" never came. It counts the tills the server has heard from (`integration/setup-tills-heard.flow.test.ts`).
+
+## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
+
+**The requirement (FR-20.139):** a till's word that its way back was not made ends the yes it answers and no later one; a word that
+answers the yes that stands always ends it, also after the shell's report counter began again.
+
+A till's own turn keeps one name through several ways back. A press called off, then a second press or a failed check: a copy of the
+first `back_not_made`, held up on the line, came after the second yes was sealed. The hub ended that yes and let the till print, while
+its shell was about to close the port for the installer. Found by the verifier of B57 on the hub's real route; the chance was low, and
+no second till took the version by it.
+
+- The hub places the word by its report: late is one numbered below the second question of the yes that stands, and made before that
+  yes by the till's clock. It is acknowledged, and nothing is done. No shell changes.
+- The number alone was not enough. The shell keeps it in `turn-state.json`: on a disk that takes nothing the question and the word get
+  the same number, and without that file, or with an earlier one after a power cut, it is lower than a question already asked. Such
+  a word, taken as late, would leave a till that prints nothing, so in every doubt it counts.
+- A second question said again gives the yes its own number, a lower one too.
+- Held by `integration/till-turn-late-not-made.flow.test.ts`, and by a test of the shell's counter in `update.rs`.
+
+## The runbook of a shop's move, and a synthetic shop of its size (2026-12-27, FR-20 B19, #1050)
+
+- **`docs/guides/shop-rollout.md`**: the prerequisites, the setup day, the evening of the move, the first trading days and the way back at each
+  step. A step's hour is a booking; its "measured" cell stays empty until the rehearsal (`rehearsal-win11`, roomler/lgr-deploy) fills it.
+  `shop-rollout-staff-bg.md` is the one page the shop's staff reads.
+- **The preset `shop`** of `scripts/seed-fieldtest.ts` is the first shop as counted on 27 December 2026. Seven of ten of its rows were the
+  books', which `regal` has none of: `shop` writes 32,500 journal entries and 79,800 VAT rows straight to the database, each entry balanced.
+- An organisation with employees or payroll does not pass the move's check `personal_data_stays` (#1387). The runbook asks for it first,
+  since where the payroll lives instead takes days to change, not an evening.
+- **A backup opened on a spare PC** (2026-12-28): a linked server holds no organisation before the move, so its own backup is opened after
+  it (evening, step 10), and the setup day opens one downloaded from lgrai.app. The spare must have finished setup, since the person who may
+  restore is written only then; `lgr-server setup reset` gives it a page again. The rehearsal's piece `spare` walks it.
+- **What a linked server's setup page can do, and when** (2026-12-28): with no organisation it stays at step 2, so LAN access and the
+  backup folder are out of reach before the move, and Finish answers 409 `org_first`. The runbook opens the LAN on the setup day by
+  `LAN_INGRESS=on` in `config/api.env`: the server's health then names its LAN address, and at the flip lgrai.app re-points every till by
+  itself (FR-20.82). Finish is a step of the evening: until it the organisation's address answers `setup_incomplete`, and nobody may restore.
+- **What the second review changed** (2026-12-28): a till that followed stands on its Overview, since it restarts at the same version
+  (`reopen.rs`), so the step ends at "Open LGR", not at a window that opens. `no_till_open` is red all through the setup day, because the shop
+  sells. Steps 5 to 8 have one latest hour, 23:00, and then "Move back"; how long that takes is not measured, and the runbook says so. The
+  hours after 22:00 are the update window of the server and of Windows: both are looked at before closing.
+
 ## A Windows server that lost its fixed address says what brings it back (2026-12-27, FR-20.130, #1701)
 
 **The requirement (FR-20.130, a second part):** a Windows server whose fixed address another device had when the computer started says that
@@ -1454,7 +1689,7 @@ so nothing is re-enrolled. Global's half: `services/biz/desktop/repoint.service.
     - Frames: JSON control frames `tun-open`, `tun-credit`, `tun-cancel`, `tun-head`, `tun-error`,
       `tun-ws-open` and `tun-ws-close`; binary `LGRT` data frames of at most 64 KB.
     - Each stream gets a 256 KB credit window in each direction, used whole and never exceeded.
-    - An HTTP stream idle for 120 s is closed (504); WebSockets are not timed.
+    - An HTTP stream idle for 150 s (120 s until #1758) is closed (504); WebSockets are not timed.
     - A link drop fails its streams. A GET or HEAD with no answer yet is retried once, on the server's
       next socket.
     - Headers: request headers cross without hop-by-hop headers, `X-LGR-*`, forwarding headers or
@@ -1960,7 +2195,7 @@ org: the mirror stalled for good. Now (`services/biz/replication/reconcile.ts`, 
 A server that comes back after a promotion fences itself (above), then EXPORTS everything its
 journal captured above the cutoff and sends it to lgrai.app, where a person reviews it and brings it
 into the books through the audited import (second half, below). Nothing is imported on its own. `services/biz/move/fenced-export.service.ts`; the master's half is
-`move-worker.service.ts#exportFenced`.
+`fenced-send.ts#exportFenced`.
 - **What it holds** (`lgr-fenced/1`, one zstd stream):
   - every document behind a `repl_journal` row above `fenceCutoff`, as a move carries it
     (`moveProjection`);
@@ -4445,6 +4680,21 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
   writes down. The device of a bridge that registers in a drain (row 9) is left unprobed since B57 (#1662), and an Eltrade is asked
   for its status after it: by the same API when the handover is called off, else by the next one, where its bridge registers.
 
+## An API that starts by itself frees the devices of the one before (2026-12-27, FR-20.136, B50, #1281)
+
+An API told to serve frees the presence rows of one that was ended hard; one that started by itself after a crash freed none. While
+the dead row counted, 20 s from its last heartbeat, a sale waited on it. A start later than that (a hang, several crashes in a row, a
+power cut) refused the sale at once, though the till was 2 s away; in an organisation that sells with no printer connected it was
+booked without its receipt.
+
+- A master's API does the same at its own start now, before its port opens: the devices of a process that the system says is gone are
+  marked lost, and its rows go. The row of a process that still runs stays, with its device.
+- A printer the server held over TCP is marked lost there too, so a sale in the first second waits until the start has opened it. After
+  a graceful stop as well: until now such a sale was refused.
+- Held by tests that nothing held before: a serve that is refused leaves the row and the device as they were, the rows are gone at the
+  word, and an API ended between the freeing and its word costs no sale at the next one.
+- Proven by `integration/device-wait-handover.flow.test.ts`, with real API processes. No till with a real printer was behind it.
+
 ## A sale waits for its device after an API that was ended hard too (2026-12-27, FR-20.136, B50 step 3, #1281)
 
 A sale that reaches the next API before the till's printer does waits up to 5 s for it, when the API before was stopped: that one
@@ -4460,8 +4710,7 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - A row freed also lets another page take the device at once, which was refused until the row lapsed.
 - In an organisation that sells with no printer connected, a sale whose printer is not back in those 5 s is booked without a
   receipt, as after any stop. While the dead row stood it was refused.
-- Not changed: an API that starts by itself after a crash frees nothing. The row counts for 20 s, and a sale waits on it. A start
-  slower than that refuses the sale, with nothing written.
+- An API that started by itself after a crash still freed nothing: "An API that starts by itself frees the devices of the one before".
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
 
@@ -4600,4 +4849,50 @@ them reached the API. The page showed an error, and the cashier pressed again.
   A device read that never ended stopped all others: it is given up on after 45 seconds. A sign-in while a token was renewed sent the
   request as the other person: it is not sent. A sign-out is not sent again, so it ends in the 10 seconds it took before.
 - Tests: `unit/server-updating`, `unit/device-reads`, `idempotency-key-read.flow`, `ingress.rs` and `tunnel.rs`, `e2e/till-held-sale`, `e2e/pos-printer-gate`.
-- Not built here: a sale that outlives its page, and the devices of an API that was ended hard (steps 2 and 3).
+- Not built here: a sale that outlives its page (the next entry), and the devices of an API that was ended hard (step 3).
+
+## A sale whose answer has not come outlives its page (2026-12-27, FR-20.135, B50 step 2, #1281)
+
+The key and the basket of an unanswered sale were in the page's memory. Whoever reloaded, closed the window or restarted the till and rang
+the basket up again made a second sale with a second receipt.
+
+- **From the press until a final answer the sale is kept outside the page**: its key, its body, when it was pressed, and the ids of its org,
+  session and cashier. Behind a shop's server LGR Desktop keeps it on its disk (`kept_sale.rs`, one file a sale in `kept-sales` of the
+  shell's local directory, flushed before the sale is sent), at a path of its proxy that never goes to the server. A browser and a
+  desktop app of lgrai.app keep it in the page's storage.
+- **A page that starts with one** shows its basket held and says when it was sent; the next press sends the same key and body. If its
+  session is closed, or could not be read, it is a notice with "Complete Sale", which asks the server under that key. Another cashier is
+  told that there is one and cannot finish it. Another organisation is told nothing.
+- **Two windows**: both hold it, and the one that gets the answer frees the other (the browser's `storage` event).
+- **A full disk**: the page's storage, and if that is full too, the sale goes unkept, as all did before, and the question on leaving says the old words.
+- **An older shell** sends the page's question on to the server, whose answer is no list: the page's storage keeps the sale, by address.
+  An older page never asks a newer shell. What the page's storage holds is found after the shell is updated.
+- **An end is final** (review of step 2). A sale refused for good whose file LGR Desktop could not remove, because an antivirus held it, was offered by
+  the next page, and pressed there it was a second sale. The shell now tries for a third of a second, then writes the end beside the sale, and
+  every later read goes by that. The page keeps a mark of its own where the shell can do neither, and says it where that fails too.
+- **What cannot be told is said.** One unreadable file made the shell refuse all, and a shell slower than 2 seconds was taken for one that
+  keeps nothing: an empty till, without a word. Now the page says that a sale may have had no answer and where to look, asks on, and sends no
+  new sale until the shell has answered or the person has said that they looked. The bad file is put aside, not deleted.
+- **The customer left** (the hub's ruling, 2026-12-27). A button asks the server what became of the sale, by its key. Made: it is shown with its receipt's
+  state, and is reversed as any sale. Not made: the server writes the key on the session (`refusedSales`), so that a request that comes
+  late makes nothing, and the trail says it. No answer: nothing is let go. A sale in the middle of its booking is waited for, up to 10 seconds.
+- **A first answer of 500** that the sale's route did not give itself is no answer: it may come after the sale was written.
+- **A sale sent again after a re-seed** has the key of the archived one, and the import of the archive stopped at it for ever. It is that sale: the import
+  names it (`sent_again`) and goes on.
+- **Nothing throws it away but the answer.** It lies there in clear, for whoever has the till's Windows account: articles, quantities, prices, the
+  method, three ids. No name and no customer, for the till has none.
+- Known limit: a browser, and a desktop app of lgrai.app, write the page's storage to the disk within about a minute (measured in Chromium: gone at 45 seconds,
+  there at 65). A power cut or a killed app in that minute loses the kept sale; a reload or a closed window does not. LGR Desktop behind a shop's
+  server has it on the disk before the sale is sent.
+- Known limit: a sale the server can no longer answer for (the cashier's right taken away, the org moved) stays, held, until it can.
+- Tests: `unit/kept-sales`, `integration/cancel-sale`, `integration/kept-import`, `e2e/till-kept-sale`, `kept_sale.rs` and `proxy.rs`. No real till was restarted with one: the lane is owed.
+- **Left from its review** (2026-12-28, #1721). A sale written after its till was told "there is no such sale", by a request that died before its own look for
+  the refused key, stood, and a press from another window finished it with a receipt. Every later run asks for the key now (its retry before
+  it asks for the printer, its print, its session's close, a second cancel), and takes the sale away where a cancel had said that there is none. One
+  whose cancel found it stands. A server that died in the middle of a booking holds the till up to 2 minutes (its lease), up to 5 where the sale may have printed and waits for its device (`waitsForItsDevice`), and the words say 5, and
+  that a reload does not help. "Session is closed" has a code (`session_closed`) and stands in the page's language. A sale with no number yet says
+  that, not `~pending:`. With the disk and the page's storage both full, a sale nothing had kept could be named as one that could not be taken away:
+  the shell is asked to remove only what it may have. And the three rules no test held have one each in `e2e/till-kept-sale`.
+- The e2e of the second cashier was red on the night of 2026-12-28 (#1723), by the test and not the till: it cleared the session under the
+  first cashier's running page, whose tab then signed itself out for good. A person who signs out by the button and in by the form reaches
+  the till, also when a refusal of the first one's question comes after the second signed in (walked in a browser).

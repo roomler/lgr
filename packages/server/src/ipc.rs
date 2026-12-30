@@ -58,6 +58,11 @@ pub enum Request {
     /// FR-20.20 (plan step P1-8d): back up every org homed here now, through the API's control
     /// socket, and answer once it is done. The update helper asks before it switches versions.
     BackupNow,
+    /// #1799: whether the data's disk has room for a new version and the backup before it, asked by the
+    /// update helper before it downloads: what the version takes there at most while it is unpacked
+    /// (`peak`) and once it is (`stays`), both 0 when it goes to another disk. ⚠ A supervisor or an API from
+    /// before it answers an error, and the helper goes on as before.
+    UpdateRoom { peak: u64, stays: u64 },
     /// FR-20.18 (`setup reset`): stop everything and start again in this process, with the
     /// configuration as it is now, so a reopened setup gets its console. Answered before it happens.
     Reload,
@@ -261,6 +266,7 @@ mod tests {
     fn the_update_helpers_question_is_one_word() {
         assert_eq!(serde_json::to_string(&Request::UpdateContext).unwrap(), r#"{"cmd":"update-context"}"#);
         assert_eq!(serde_json::to_string(&Request::BackupNow).unwrap(), r#"{"cmd":"backup-now"}"#);
+        assert_eq!(serde_json::to_string(&Request::UpdateRoom { peak: 4, stays: 3 }).unwrap(), r#"{"cmd":"update-room","peak":4,"stays":3}"#);
         assert_eq!(serde_json::from_str::<Request>(r#"{"cmd":"update-context"}"#).unwrap(), Request::UpdateContext);
         // #1069: the gate alone. A supervisor from before it refuses the line as "not a request".
         assert_eq!(serde_json::to_string(&Request::UpdateGate).unwrap(), r#"{"cmd":"update-gate"}"#);

@@ -7,14 +7,31 @@
  *
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
-import { Invoice } from 'db/models'
+import { Invoice, POSSession } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
 import { attemptIs } from './held.js'
+import { notStarted } from './owed-z-sale.js'
 import type { RegisterPrinter } from './printer.js'
-import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
+import { RegisterRefusal, SESSION_CLOSING, rollBack, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
 export const NOTHING_SENT = 'The sale stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
+
+/** #1712: what stands on a sale made while the shop's printer was away, where the org sells without it. The till says it by `receiptCode`. */
+export const PRINTER_AWAY = 'The fiscal printer was not connected when the sale was made, so its receipt was not printed.'
+
+/**
+ * That sale, while its receipt is still not out. ⚠ The device may have printed one by hand meanwhile, so whoever prints it is asked first.
+ * ⚠ By its own field, never by the error's text: a later print that failed, a retry and a close each write another over that.
+ */
+export const madeWithPrinterAway = (doc: any): boolean =>
+  !!doc?.register?.printerAway && ['pending', 'failed'].includes(doc.register.fiscal?.state) && !doc.register.fiscal.attemptedAt
+
+/** #1712: a print of it asked for without that question answered: from a page left open, or by a program. Nothing is sent. */
+export const BY_HAND_NOT_ANSWERED = {
+  code: 'receipt_by_hand_not_answered',
+  message: 'The fiscal printer was not connected to LGR when this sale was made, so its receipt may have been printed by hand on the device. Nothing was printed now. Look for that receipt first. If there is none, load this page again and print it from there.',
+} as const
 
 /** Nothing of this sale was ever sent to a printer, and nothing has decided that it will not be. */
 export function neverSent(doc: any): boolean {
@@ -243,6 +260,29 @@ export async function keepUnnumbered(doc: any): Promise<never> {
   throw notNow({ code: 'number_not_drawn', message: 'Its number could not be allocated after 3 attempts.' })
 }
 
+/** What a new sale, or a storno, sent to a closed session hears: the till says it in its own language by the code (#1721). */
+export const SESSION_CLOSED = { code: 'session_closed', message: 'Session is closed' } as const
+
+/** What a request with such a key hears. ⚠ Final: a till ends the sale on it and offers it no more. */
+export const SALE_CANCELLED = {
+  code: 'sale_cancelled',
+  message: 'This sale was cancelled at the till because it had no answer. Nothing was rung up or printed. If the customer is still there, ring the basket up again as a new sale.',
+} as const
+
+/**
+ * The sale's half of `cancel-sale.ts`: a new one, just inserted, whose key was refused meanwhile goes, and says so. ⚠ Only under the lease it was
+ * inserted with. One that stood still here until its lease lapsed may have been taken over, and its till told that it stands.
+ * `later` (#1721): any other run of it, for the request that wrote it may have died before this look. Then only a cancel that told its till
+ * "there is no such sale" (`done`) takes it away: one that found it told that it stands.
+ */
+export async function giveWayToACancel(doc: any, later = false): Promise<void> {
+  if (!doc.clientKey || !doc.register?.sessionId) return
+  const refused = later ? { refusedSales: { $elemMatch: { key: doc.clientKey, done: { $exists: true } } } } : { 'refusedSales.key': doc.clientKey }
+  if (!await POSSession.exists({ _id: doc.register.sessionId, orgId: doc.orgId, ...refused }).exec()) return
+  await rollBack(doc, { leaseUntil: doc.leaseUntil })
+  throw new RegisterRefusal(409, { ...SALE_CANCELLED })
+}
+
 async function lapse(doc: any): Promise<void> {
   await Invoice.updateOne(
     { _id: doc._id, completedAt: { $exists: false }, 'register.fiscal.state': 'pending', 'register.fiscal.attemptedAt': null },
@@ -275,6 +315,7 @@ export function resumeKeyedSale(existing: any, hash: string, context: (sale: any
     // Somebody is at it now: its answer is waited for, like any document's.
     if (doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= Date.now()) return 'wait'
     const unsent = neverSent(doc)
+    if (unsent && notStarted(doc)) await giveWayToACancel(doc, true) // before its door says that it stands
     try {
       const c = await context(doc)
       if (unsent) await door(c)

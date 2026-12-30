@@ -42,6 +42,12 @@ export interface IFencedExport {
   /** The master that was replaced, and sent it. */
   nodeId: string
   state: FencedExportState
+  /** #1690: refused by its size alone, with nothing of it taken. A smaller one of the same promotion is taken in its place. */
+  tooLarge?: boolean
+  /** #1690: the disk had no room for its last piece, or for its check. Gone once it had. */
+  noRoom?: boolean
+  /** Whole, and being checked by one process until then. */
+  checkingUntil?: Date
   /** The whole bundle's size and sha256, as the master said with its first chunk. */
   size: number
   sha256: string
@@ -58,10 +64,15 @@ export interface IFencedExport {
     documents: number
     deleted: number
     files: number
+    /** #1690: the files that did not fit, and stay on the server. */
+    leftOut?: { files: number; bytes: number; root?: string }
     /** Documents per collection. */
     byColl: Record<string, number>
     /** The sales and invoices in it, by number: what the review lists and the import brings in. */
     legal: FencedLegalDoc[]
+    /** #1694: of the sales before those, the ones lgrai.app lacked, or whose number another document had, when the export arrived. */
+    earlier?: FencedLegalDoc[]
+    legalTruncated?: boolean
   }
   error?: string
   receivedAt?: Date
@@ -74,6 +85,12 @@ export interface IFencedExport {
     requestedBy: Types.ObjectId
     requestedAt: Date
     leaseUntil?: Date
+    /** Which run of the tick holds the lease: every write of the import asks for it in its own transaction. */
+    holder?: string
+    /** Where the last pass stood: its phase, and how many of that phase's documents are done. */
+    at?: { phase: number; n: number }
+    /** How many of the export's files the reading that puts them apart has gone through (#1690); null once they all are. */
+    apart?: number | null
     startedAt?: Date
     doneAt?: Date
     /** Per outcome and reason, how many documents. */
@@ -98,6 +115,9 @@ const fencedExportSchema = new Schema<IFencedExport>(
     head: Number,
     exportedAt: Date,
     everything: Boolean,
+    tooLarge: Boolean,
+    noRoom: Boolean,
+    checkingUntil: Date,
     summary: { type: Schema.Types.Mixed },
     error: { type: String, maxlength: 2000 },
     receivedAt: Date,
@@ -106,6 +126,9 @@ const fencedExportSchema = new Schema<IFencedExport>(
       requestedBy: Schema.Types.ObjectId,
       requestedAt: Date,
       leaseUntil: Date,
+      holder: String,
+      at: { type: new Schema({ phase: Number, n: Number }, { _id: false }), default: undefined },
+      apart: Number,
       startedAt: Date,
       doneAt: Date,
       counts: { type: Schema.Types.Mixed },

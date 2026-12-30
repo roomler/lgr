@@ -21,6 +21,15 @@ Every ⚠ and every never/always rule of this area's history, copied whole with 
 Why each one exists, and what was built around it: [`docs/history/files.md`](../../docs/history/files.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
 
+## Parts
+
+Backups and restores are in a part of their own, which loads when a session touches one of its files. **Working anywhere else (another
+folder, a worktree, a plan), open it by hand before you change what it covers.**
+
+| Part | What is in it | Loads with |
+|---|---|---|
+| [`files/backups.md`](files/backups.md) | the nightly backup and its mail, what a bundle carries, the backup screen, a restore and how it is read, followed and put back | `services/src/biz/backup/**`, `controllers/backup*`, the backup page, `scripts/backup*` |
+
 ## Stored file paths (FR-20.24, plan step P0b-8)
 
 - **Every reader goes through `resolveStored(stored, orgId)`** (release N, #177), which takes either form,
@@ -31,6 +40,29 @@ Why each one exists, and what was built around it: [`docs/history/files.md`](../
 - ⚠ **0003 reads the files**: run `bun run migrate` where the uploads volume is mounted (it refuses where the
   upload root is missing). It repoints a `File` row the inbox move left behind to its document, and LISTS rows
   with no bytes and no document, never deletes them.
+
+- ⚠ **No stored file is ever put over one that stands** (`files/place-file.ts`, #1766, #1797): it gets its place by a link, which fails where a file is, or
+  the next free name (`scan-2.pdf`), and its rows name what it got. Two papers often have one name, and a `rename` or a `Bun.write` onto it
+  left one paper under both rows. A name is not a paper: match by checksum or id, in an archive unit too, never by day and file name.
+- ⚠ **A move is a second name, then the rows, then the first name goes** (`doc-store.service.ts#moveToDateFolder`): a server that ends in between leaves a
+  row that opens its paper. Hold the file meanwhile (`files/settle-file.ts`: `hold`), call `settle` after your last write, then `letGo`: two processes can be
+  at one file. Write a path into a row by its old path **and its checksum**, never by the path alone (another paper can have it by now) and never by
+  `save()` of a document read before. Take a name away with `takeName`, never `unlink`: what lies there can be another's only name since you looked.
+
+- ⚠ **A removal takes the document's own file, by its checksum, never what lies at its path** (`files/doc-trash.ts#removeDocument`, #1812): giving back what was
+  booked takes long, and another paper can have the name by then. The name in the trash, the document's row, its upload's row, then the name it had.
+- ⚠ **Only a movement that a document's removal reversed is out of the way of its paper** (`doc-import/dedupe.ts#undoneByRemoval`, #1818), by the note of the
+  reversal, and only while everything that removal booked stands. `reversedBy` alone is not enough: a person's own revert is asked about. Before a paper is
+  booked again, its goods by any other movement are asked about (`hand-delivery.ts#goodsByOther`). Loosen neither: each keeps a paper from being booked twice.
+- ⚠ **That look begins before the paper, not at its removal**: goods that a document doubled are why somebody removes it. It takes bills, corrections, counts and
+  parts together, from a week before the paper or its first booking, and asks from half of the paper's articles on, in any quantity (a short delivery is entered
+  as it came: by the piece alone, one bolt too few booked 20 articles twice). A count's line is the difference, signed, never the count: one that found any of them
+  after the removal is asked about, whatever the quantity. Voided documents, sales and papers of another number are not.
+- ⚠ **A "replaced" file is ticked by itself only where a removal took the winner back** (`doc-pipeline.service.ts#replacedSince`): a bill or a till day is not looked for by its goods.
+- ⚠ **Never take a name that a row still has** (`settle-file.ts#leaveName`): two documents can be of equal bytes. `takeName` alone only for a name made just now.
+- ⚠ **The sweep of `.<id>.part` names deletes** (`files/private-names.ts`): only `isOwnName`, a day old by its change time (a second name has its paper's dates),
+  and only where a row opens the same bytes under a real name, read then and there. Each rule there has a test in `private-names.flow` that
+  fails without it; loosen none. A new thing that changes rows and files together goes into `isAtRest`.
 
 - ⚠ **Once 0003 has run, roll back only to a release that has #177's readers.**
 
@@ -269,6 +301,45 @@ lines. For the same reason the receipts are NOT imported as bills: the books' su
   the goods have moved every way they go, or the invoice is issued, a draft beside it is no half, and the document is whole. An `unfinished` document does
   not mark its file `superseded`, except a draft that another file made.
 
+## Two suppliers, one number (FR-20.133, #1700)
+
+- ⚠ **A document received is looked for by its number and its supplier** (`doc-import/dedupe.ts#senders`), never by the number alone:
+  bill, credit and debit note, delivery (`stokrazp:`). Notes of our own and what we issue go by the number. A new kind with a sender is
+  added there. ⚠ Neither guess is safe, so what cannot be told is asked (`asksWhose`): refused, named, and never `superseded`. ⚠ Two
+  company numbers are not two suppliers: a misread ЕИК makes a contact of its own. Names alike, or the same document, are asked.
+- ⚠ **A person corrects a booked document's supplier or number, and its paper comes again**: one number and one total (a delivery: day
+  and goods) are asked about, however sound both ЕИК are, and so is a number the document had before (`numberedBefore`, the trail).
+- ⚠ **The advice names „Allow duplicates" only under `SUPPLIER_UNSURE`** (the paper names somebody else, nothing else is alike), and where the earlier booking was taken back (`TAKEN_BACK`, `GOODS_UNSURE`, #1818), never
+  under `PAPER_UNSURE`: a second copy would be booked. What differs is said after it; a new word needs its row in `DIFFERS` (`docWarningText`).
+- ⚠ **A file that lost to a booking voided or changed since (`replacedSince`) is held back by the review page, not by the server** (`web/modules/files/held-back.ts`, #1828):
+  the server books it on a plain request. „Allow duplicates" is of one review: `openReview` clears it.
+- ⚠ **What `goodsByOther`'s query leaves out is only what the code would drop** (`NOT_MARKED_PLAINLY` against `MARKED`, #1828): ASCII signs before a mark, no `\b` and no
+  letter classes, which the database reads another way. `goods-by-other-query.flow` holds the two to one answer on random notes.
+- ⚠ **A stock marker no longer names one document, and its number begins longer ones**: read movements by it only through
+  `movementsMarked` (whole, no limit) and leave out another supplier's, as a new version in Files does (`ownMovements`).
+- ⚠ **A row of Files is compared with what it booked itself** (`committedIds`, `dedupe.ts#ownMovements`, #1713), never with everything that
+  carries its number: another delivery's goods left the stock (10, another 7, then 12: -5 for +2). One nobody can tell from it is in the
+  plan's `others`, not counted, and nothing is booked before a person says of each whose it is (`mine`, `theirs`).
+- ⚠ **A person moved the booking of a row to another supplier, and a corrected scan comes** (#1714): asked (`OWN_UNSURE`), whatever its goods
+  and total. That it was moved is what makes it a question (`movedSince`: `committedContactId`, and the trail). Never ask it of
+  every other supplier in the row: Files keeps one row for a number, and two suppliers share numbers every day.
+- ⚠ **A delivery entered by hand carries no mark of an import** (#1763): its number is read out of its reference or its note, as a person
+  writes it (`written-number.ts`), and whichever comes second is asked about: the paper (`HAND_UNSURE`), or the receipt as it is confirmed
+  (`hand-delivery.ts#bookedFromPaper`). ⚠ Never widen the reading without a case in `unit/written-number.test.ts` for what only looks
+  alike, and count again (`import-everyday-questions`). A number of up to three digits needs the day or the goods beside it; whose it is,
+  is judged by `senders` alone, so a paper whose supplier is not on file asks.
+- ⚠ **A row of Files can name a movement it did not make** (`DocFile.handIds`, a part of `committedIds`): the file is kept with it. Whatever takes
+  back what a row booked leaves those (`doc-delete`), and „let go" takes only the mark out of the note (`doc-keep.ts`), never the goods.
+  Only a row of Files can be kept so: the import dialog has none, and leads to Files.
+- ⚠ **A paper may have come in parts** (#1770): `handIds` is a list, and `sameBooking` compares the parts together, an article's lines summed. A person who
+  answered of one part only is asked of the others by the plan of the difference (`doc-keep.ts#partsByHand`), and nothing is booked before that. What they said
+  is no part stays with the row (`handApart`), so it is asked once. ⚠ Only a row that is kept with a receipt by hand asks so.
+- ⚠ **Zeros before a sender's number are nothing** (`bareNumber`: 1001 is 0000001001); in a number of ours they are part of it, and it
+  is never compared so. A received document's `invoiceNumber` may be of our own series: its sender's number is `reference`, and the
+  other one says something only with the paper's total.
+- ⚠ **Whatever issues a received draft asks again** (`persist.ts#convertDraftIn`, unless `looked`): its paper may be booked from
+  another copy, and a taken number says only that somebody has it.
+
 ## Google Drive: one owned root folder (2026-09-09; split 2026-09-15)
 
 ⚠ The SECTION sits above the org. Backups and archives rotate on completely
@@ -296,61 +367,3 @@ nightly run. Requires the Drive API enabled on the client's project.
 
 - Archives are never pruned from this tier, whatever `keep` says, and retention is
   skipped entirely under a lock (the delete would be refused anyway).
-
-## One mail for one backup (2026-12-27, #1684)
-
-- ⚠ **A run is tried again after a cut, so its mail has an id** (`backup-runner.service.ts#backupMailId`:
-  `backup:<org>:<date>:<kind>:<claimKey>[:<forcedKey>]`), given to `sendEmail` as `outboxId`. Nothing that may differ on
-  the second try belongs in it (the recipient, the bundle's checksum). `BackupRun.forcedKey` is new with each `force` and
-  stays through a takeover: a forced run has a mail of its own, and one that is cut keeps it.
-- ⚠ **Any scheduled job that mails gives an `outboxId` and an `orgId`.** On a master the outbox keeps one item per id; on
-  lgrai.app `email.service.ts#sendOnce` keeps a `RelayReceipt` of the node `global`, written before the send. An item
-  that failed for good is queued again under its id; a receipt goes when the provider refused the mail or was never
-  reached. ⚠ A send cut or unanswered may have gone: it is not sent again (`uncertain`; the run says
-  `emailed: false`, `mail_may_have_gone`).
-
-## The backup screen: the org's admin backs up, an operator restores (2026-11-15)
-
-- ⚠ **A bundle holds no one-time code or token** (#1411 mend 3): an org's administrator downloads it, and an activation
-  code in it let them prove a waiting member's address with a password of their own. `Code` (activation) and
-  `OAuthHandoff` are operational (`backup-bundle.service.ts#OPERATIONAL_COLLECTIONS`, never bundled or restored);
-  every invitation's code is withheld (`withoutInviteCodes`: a restored invitation admits nobody, the org invites
-  again); the mail log's bodies lose their one-time links (`withoutMailedLinks`; a mail sent since logs none,
-  `email.service.ts#withoutLink`). A new model holding a one-time secret is hashed and operational, or global;
-  `backup-identities.flow.test.ts` (probe A) tries every 43-character string of a built bundle as a code. Both
-  stand-ins are deterministic (`bundledRow`), because an org drop proves the bundle holds the live rows by comparing
-  each live row as the bundle holds it (`org-drop.service.ts#planOrgDrop`): a random stand-in reads as a changed row.
-- ⚠ **A bundle this server did not make restores no invitation** (#1411 mend 3, `restore-bounds.ts#UNTRUSTED_RESTORE_SKIPS`),
-  nor its join records. After a total loss of the database every bundle is such a bundle (`BackupRun` and `RestoreRun`
-  went with it): people prove their address by a reset, and the org invites again (`access.md`, #1411). Its inspection
-  and report name the people it adds (count; addresses in `admits.addresses`, shown only to a system administrator)
-  and the roles it adds (#1411 mend 4, `restore-bounds.ts#untrustedAdmits`).
-- ⚠ **A restored invitation never takes the bundle's stand-in as its code** (#1411 mend 4, probe F): any restore,
-  trusted or not, writes each with a fresh random code (`restore-bounds.ts#restoredInvites`; a live row keeps its own),
-  `inviteDao.findByCode` refuses a `withheld-` code, and the administrator's list never shows one. A fresh code rather
-  than a revoked row: the row's history, role and a server's join under it stay, read by `_id` and `proposalId`.
-
-- **A role-holder restores too** (owner, 2026-12-13, FR-13.26 P2): `backup.restore`, owner-granted (`access.md`),
-  admits to every §5.7 route beside the allow-list (`backup.controller#requireRestorer`), and `/runs` to pick a run.
-  ⚠ Its restore is BOUNDED (`restore-bounds.ts`, `bounded: true`): an uploaded bundle re-seals, so its checksums say
-  nothing of whose rows it holds; a role-holder's is refused for another org's bundle (remap or not), a row of another
-  org, a section that is not an org's data, and writes no person. An operator's stays unbounded.
-  Inside the org it writes business data only (2026-12-13): memberships, roles, invites, apps, every credential and the
-  audit log stay as they are live (`BOUNDED_RESTORE_KEEPS`), skipped and named in one warning. ⚠ A new model with an
-  `orgId` takes a side there or in `BOUNDED_RESTORE_DATA`, or `unit/restore-bounds-classes.test.ts` fails; when in
-  doubt it is kept, and unclassified it is kept.
-
-- ⚠ Anyone can found an org and be its admin, so an org admin's create is bounded where an
-  operator's is not: the `data` variant only (`full` answers 403), `offsite: false` and
-  `mail: false` on the run, one at a time (409 `backup_running`) and `BACKUP_MANUAL_PER_DAY` (3)
-  per org in 24 hours (429 `backup_daily_limit`). The count is over `claimKey` starting
-  `manual-`, so a master's `pre-update-…` bundles and the nights are not in it.
-
-- ⚠ **Why not off-site:** every destination counts its generations in ONE folder, so each press
-  would push a night out of Drive. The row's empty `destinations` is what the screen shows as
-  "no off-site copy".
-
-- `pruneBundles` keeps the bundles a person asked for in a class of their own
-  (`BACKUP_KEEP_MANUAL_PER_ORG`, 5). ⚠ `isManualBundle` reads the END of the filename
-  (`…-<date>-manual-<variant>-<HHMMSS>.ndjson.zst`): the slug comes first and is the org's own
-  text, so looking for `-manual-` anywhere would misfile an org named `acme-manual-co`.

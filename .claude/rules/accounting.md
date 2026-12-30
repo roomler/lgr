@@ -28,6 +28,12 @@ Every ⚠ and every never/always rule of this area's history, copied whole with 
 Why each one exists, and what was built around it: [`docs/history/accounting.md`](../../docs/history/accounting.md).
 `unit/claude-md.test.ts` fails when a ⚠ of that history is in neither this file nor `CLAUDE.md`.
 
+## Parts
+
+| Part | What is in it | Loads with |
+|---|---|---|
+| [`accounting/books-home.md`](accounting/books-home.md) | a split whose home is no store: a store's share kept by the home, the books taken out of a store, the switch and the way back; payroll in the split's home, and what a books org's test copy leaves out | the payroll import, `org-clone/policy.ts`, `link-books`, `books-out`, `books-proof`, `books-held` |
+
 ## Personal data is sealed (FR-25 §3.12)
 
 - ⚠ **Nothing decrypts by itself.** A repository returns ciphertext. A value comes out through
@@ -90,6 +96,19 @@ import-pure.
   rewrites ids and must not have to look inside. Totals stay in clear, as `ЗАП` carries them anyway.
   `items` stays empty on such a run.
 
+- ⚠ **A run's amounts belong to the period and the currency they were calculated for** (`PayrollRun.calculatedFor`, #1814).
+  `editPayrollRun` is the one way to change a run: another period or currency takes the amounts off and makes it a
+  draft. `approvePayroll` refuses a run whose `calculatedFor` is missing or another (400 `amounts_not_of_period`). A new
+  field a calculation reads from the run joins `basisOf`, or a run keeps amounts it no longer explains.
+
+- ⚠ **A calculation never reads the run's `periodCode`**: that is what the last calculation left. The month is that of
+  `period.from`. Only what reads a run that has its amounts asks `periodCodeOf`.
+
+- **What changes after a calculation without a word** (#1814, known): the people and their salary, deductions,
+  contracts, absences and reliefs, the organisation's rates and engine, a parameter's row. Calculate again takes them
+  in. ⚠ Approval does not compare them on purpose: a run of November is approved in December, and a leaver or a raise of
+  December would refuse it, and calculated again it would lose the leaver.
+
 - **Import** (§5.1): `scripts/import-payroll.ts` opens the sealed files in memory and posts to
   `POST payroll/import/{employees,contracts,months}`, which need `payroll.import` and `payroll.personal`.
   `dryRun` is the default of the routes too. A month is replaced whole, and answers in counts. A line is a
@@ -110,7 +129,7 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - ⚠ **A return with a `kind` belongs to its flow**: the generic `PUT`/`DELETE` on `tax-return` refuse it (409), or `accounting.write` could do what `accounting.file` guards.
 
-- ⚠ **Never `select: false` on a field a filed month needs.** The backup bundle reads every model through Mongoose (`tenantCollections()` → `.find({ orgId })`), so it would lose the field, and the VIES declarant's ЕГН with it. It is an ordinary field, left out of JSON by `withoutPersonalId`.
+- ⚠ **Never `select: false` on a field a filed month needs.** A backup bundle made before 2026-12-29 left such a field out (`backup-hidden-fields.flow.test.ts`), so it would lose the field, and the VIES declarant's ЕГН with it. It is an ordinary field, left out of JSON by `withoutPersonalId`.
 
 - ⚠ **`config/cp1251` is the one codec.** `fiscal/cp1251` re-exports it: `fiscal` depends on `services`, so `services` cannot import `fiscal`.
 
@@ -251,27 +270,6 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - **The command.** `scripts/compare-books-shadow.ts --org <store slug> --from YYYYMM [--to YYYYMM]`: read-only, counts
   only. Before `post-shadow-sales.ts --execute` has written a month, every books document of it is the books' alone.
-
-## Payroll into the split's home (2026-11-20, FR-25 P1)
-
-- ⚠ **A books org's test copy leaves its payroll out, and only then may it hold a key.** Every model the payroll keeps
-  is in `BOOKS_NEVER_CLONED` (people, contracts, absences, leave, runs, payslips, timesheets, elements), and
-  `refusedSourceModels` stops refusing a books org that holds a `PersonalDataKey`. Any other org holding one is still
-  refused, and so is a books org the day it stops keeping books. A new sealed model (`SEALED_PATHS`) joins that list,
-  or `org-clone.flow.test.ts` fails.
-
-- ⚠ **The copy leaves the books' lines of the audit trail out too (2026-11-29).** Everything an org that keeps books
-  writes to its trail under the `accounting` or `payroll` module (`policy.ts#BOOKS_AUDIT_MODULES`) is the books: an
-  entry corrected by hand names its amounts, a group's cost override the unit cost and the reason, a payroll reveal the
-  reason typed. Taken by module, so a new kind of entry there is left out by default. `org-clone.ts leaks` counts a copy
-  of one, and `org-clone.ts purge-books` takes out what an earlier sync copied (a sync never deletes): a dry run prints
-  the count, an execute takes one pair and that count (`--expect`), and touches only copies, never the test org's own.
-
-- ⚠ **A store of a split never takes payroll:** the import answers 409 `payroll_in_home`, on top of
-  `payroll_engine_not_set`. A store's share would declare part of the company.
-
-- **Who reads it is roles:** in the home, every member whose role holds `payroll-people` does, an Administrator
-  included. A person who should not gets a role without it.
 
 ## The payroll lists export, and a payslip prints (2026-11-23, #830)
 

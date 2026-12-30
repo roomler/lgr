@@ -44,6 +44,8 @@ before, and past them whatever thirty days of writes take. Size the data's disk 
   change, kept as long as the history. An ordinary shop day is in the order of ten megabytes; the
   day an org moves onto the server writes its whole data once more, and a change to every product
   of a large catalogue about a hundred megabytes;
+- the backups, which stand on the same disk: 14 nights, each about as large as the uploaded files and a tenth of the data. Fewer stay
+  where there is no room for them, never fewer than the newest three (see [Room for the backups](#room-for-the-backups));
 - and the floor below, which stays free.
 
 Below **the larger of 10 GiB and a tenth of the disk** free, the server stops keeping the thirty days:
@@ -51,6 +53,18 @@ the history is cut back to its newest 2 GiB as it is next written, and Settings 
 on the line under "Database history". It keeps them again once **the larger of 20 GiB and a fifth of
 the disk** is free (a GiB is 1024³ bytes: 10 GiB is about 10.7 GB). A cut gives no space back to the disk (the database reuses it): to keep the thirty
 days, free space or give the data a larger disk. Nothing is resized by hand.
+
+<a id="room-for-the-backups"></a>
+**Room for the backups.** A backup never takes the last **2 GiB** of the disk (a tenth of a disk under 20 GiB): they stay for the
+database, which stops when it finds none. When the next night does not fit, the oldest night goes. The backup page, Settings → This
+server and the daily mail say for how many nights there is room; when that is fewer than you want, free space or give the data a larger
+disk. When there is none for the next even so, the backup fails and says how much to free. `BACKUP_KEEP_PER_ORG`
+sets how many nights stay.
+
+**Room for an update.** A new version takes about 0.9 GB while it is installed, beside the two that are kept. The server asks for that room, and for the
+backup it takes first, before it downloads anything: it may go down to **1 GiB** free for it, and old nights give way as above. Where
+that is not enough, it is not updated, and the backup page, This server and the daily mail say how much to free; it then updates by itself. A server
+that has to be updated before there is room takes it by hand, without a backup: `lgr-server update apply … --no-backup` (below).
 
 The database always starts keeping the thirty days, at every start of the service and at every
 restart of the database (after a crash, or `lgr-server restart mongod`): a restart of the database

@@ -119,6 +119,12 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
+    <!-- #1793: a note that Pending Changes had brought back as an invoice, before it kept what a document is. -->
+    <v-alert v-if="keptFromNote" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="kept-from-note">
+      {{ $t('invoicing.keptFromNote') }}
+      <router-link :to="{ name: config.direction === 'incoming' ? 'invoicing.purchases.edit' : 'invoicing.sales.edit', params: { id: form.relatedInvoiceId } }">{{ $t('invoicing.keptFromNoteOpen') }}</router-link>
+    </v-alert>
+
     <!-- #1580: an imported bill, or a copy of one, whose document prints no price for some goods: what they will come in at. -->
     <v-alert v-if="unpriced && isDraftDoc" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="price-unstated">
       {{ $t('invoicing.priceUnstated', { items: unpriced }) }}
@@ -184,8 +190,8 @@
     >
       {{ receiptError || $t('cashRegister.receipt.deliveryMissing') }}
       <template #append>
-        <v-btn v-if="deliveryReceiptDue" size="small" variant="outlined" :loading="printingReceipt" data-testid="receipt-print" @click="printDeliveryReceipt">{{ $t('cashRegister.receipt.printIt') }}</v-btn>
-        <v-btn v-else-if="receiptTakesPayment" size="small" variant="outlined" data-testid="receipt-retry" @click="paymentDialog = true">{{ $t(payableDoc?.type === 'credit_note' ? 'cashRegister.receipt.takeRefund' : 'cashRegister.receipt.takePayment') }}</v-btn>
+        <v-btn v-if="deliveryReceiptDue" size="small" variant="outlined" :loading="printingReceipt" data-testid="receipt-print" @click="doc.onStored(printDeliveryReceipt)">{{ $t('cashRegister.receipt.printIt') }}</v-btn>
+        <v-btn v-else-if="receiptTakesPayment" size="small" variant="outlined" data-testid="receipt-retry" @click="doc.onStored(() => { paymentDialog = true })">{{ $t(payableDoc?.type === 'credit_note' ? 'cashRegister.receipt.takeRefund' : 'cashRegister.receipt.takePayment') }}</v-btn>
       </template>
     </v-alert>
 
@@ -755,6 +761,7 @@ const {
   payableDoc,
   onPaymentRecorded,
   isDraftDoc,
+  keptFromNote,
   confirmTransfers,
   issueWithoutTransfers,
   paymentConfirm,
@@ -809,7 +816,7 @@ const formatEmailedAt = computed(() =>
 
 function openEmailDialog() {
   if (isDraft.value) return
-  showEmailDialog.value = true
+  void doc.onStored(() => { showEmailDialog.value = true })
 }
 
 async function onSendEmail(payload: { to: string; subject?: string; message?: string }) {
@@ -896,7 +903,7 @@ const deliveriesAction = computed<FormAction | null>(() => {
     color: required ? 'warning' : '',
     variant: 'outlined',
     icon: required ? 'mdi-truck-alert-outline' : 'mdi-truck-delivery-outline',
-    handler: () => { deliveriesOpen.value = true },
+    handler: () => doc.onStored(() => { deliveriesOpen.value = true }),
     testId: 'document-deliveries',
     title: required ? t('orders.deliveries.requiredTooltip') : undefined,
     collapse: COLLAPSE.deliveries,

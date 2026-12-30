@@ -333,6 +333,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // #1286: the sale page's word about what it holds, said by whoever sells or reverses a sale (the storno's right).
   // It writes no document: the hub keeps it 90 s on the till's row.
   ['POST trade/pos/till-word', any('till.sell', 'sales-docs.edit')],
+  // FR-20.135: what became of a sale with no answer, and its key refused if there is none: whoever sells, in their own session.
+  ['POST trade/pos/session/:id/cancel-sale', any('till.sell')],
   // FR-20.129: the page that holds the device's port asks before it reloads, and gives the yes back: whoever may bridge it
   // (`fiscal-bridge.ts#bridgeRoleRefusal`). It prints nothing and writes nothing.
   ['POST fiscal/device/:id/page-reload', any('till.sell')],

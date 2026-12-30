@@ -218,7 +218,7 @@ describe('FR-27.11.C.5: a create\'s values give no cost figure to a role without
     expect(mine.changes.map((c: any) => c.field)).toContain('type')
     expect(mine.changes.map((c: any) => c.field)).not.toContain('lines')
     expect(mine.changes.map((c: any) => c.field)).not.toContain('totalAmount')
-    expect(JSON.stringify(mine.changes)).not.toMatch(/41\.5|\b83\b|unitCost|totalCost/)
+    expect(JSON.stringify(mine.changes)).not.toMatch(/(?<!\d\d:\d\d:|\d)41\.5|\b83\b|unitCost|totalCost/)
     const theirs = await asRead('stock_movement', id, ALL)
     expect(valuesOf(theirs)).toMatchObject({ totalAmount: 83, lines: [{ unitCost: 41.5, totalCost: 83 }] })
   })
@@ -239,7 +239,8 @@ describe('FR-27.11.C.5: a create\'s values give no cost figure to a role without
     const line = valuesOf(mine).lines[0]
     expect(line).toMatchObject({ quantity: 2, unitPrice: 15 })
     expect(line.priceExplanation.map((s: any) => s.type)).toEqual(['override'])
-    expect(JSON.stringify(mine.changes)).not.toMatch(/8\.75|Доставна/)
+    // The figure, not the seconds of the moment the bill was made (`…:58.752Z`, #1787).
+    expect(JSON.stringify(mine.changes)).not.toMatch(/(?<!\d\d:\d\d:|\d)8\.75|Доставна/)
     const theirs = await asRead('invoice', id, ALL)
     expect(valuesOf(theirs).lines[0].priceExplanation.map((s: any) => s.price)).toEqual([8.75, 15])
   })

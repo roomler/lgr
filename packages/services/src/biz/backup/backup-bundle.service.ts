@@ -23,21 +23,26 @@
  * every document, and compares against what the header claims. A restore can therefore prove
  * completeness instead of assuming it.
  *
- * **Compression** is zstd, level 19 for a full and 3 for a delta (FR-13.13), through the
- * ASYNCHRONOUS `zlib.zstdCompress`, so the work is done off the event loop (#694, see
- * `compress`). ⚠ If brotli is ever preferred here it MUST pin quality 5: the library default
+ * **Compression** is zstd, level 19 for a full and 3 for a delta (FR-13.13), as a STREAM
+ * (`whole-file.ts`), so the work is done off the event loop (#694) and in pieces (#1744). ⚠ If brotli is ever preferred here it MUST pin quality 5: the library default
  * of 11 costs 2,734 s to save 8 % over zstd-19's 37.5 s on this data, and reads as a hung job.
  */
 
-import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
+import { createHash, type Hash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { mkdir, open, readFile, rm, type FileHandle } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+import { type Duplex, Readable, Writable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { NODE_STATE_MODELS } from 'db/home/node-state'
 import { Identity, Org, User } from 'db/models'
 import { logger } from '../../logger/logger.js'
+import { manifestProblems } from './bundle-manifest.js'
+import { breather } from './restore-alive.js'
+import { writeZstdFile, zstdPacker, type BeforeWriting } from './whole-file.js'
 import {
   BUNDLE_FORMAT,
   type BackupBundleManifest,
@@ -99,6 +104,26 @@ export function tenantCollections(): string[] {
     .sort()
 }
 
+/** The paths a schema keeps out of every read (`select: false`), those of its lines too, as `lines.unitCost`. */
+function hiddenPaths(schema: mongoose.Schema, prefix = ''): string[] {
+  const out: string[] = []
+  schema.eachPath((path, type: any) => {
+    if (type.options?.select === false) out.push(prefix + path)
+    if (type.schema) out.push(...hiddenPaths(type.schema, `${prefix}${path}.`))
+  })
+  return out
+}
+
+/** What a bundle's read of a model has to name, or it quietly leaves it out: `backup-hidden-fields.flow.test.ts` lists each. */
+export function bundledHiddenPaths(modelName: string): string[] {
+  return hiddenPaths(mongoose.models[modelName].schema)
+}
+
+/** The org's rows of one model (those with these ids), whole, as a bundle carries them. ⚠ The one read for a bundle and for what is compared with it. */
+export function bundledRows(modelName: string, orgId: string, ids?: unknown[]) {
+  return mongoose.models[modelName].find({ orgId, ...(ids ? { _id: { $in: ids } } : {}) }).select(bundledHiddenPaths(modelName).map(p => `+${p}`).join(' ')).lean().cursor()
+}
+
 /**
  * The PEOPLE behind this org's memberships (multi-org sign-in), carried as one more section.
  *
@@ -113,37 +138,6 @@ export function tenantCollections(): string[] {
  * because the same person belongs to other orgs that the restore is not about.
  */
 export const PEOPLE_MODEL = 'Identity'
-
-/**
- * zstd, with the level the FR pins per kind, done OFF the event loop.
- *
- * ⚠ `zlib.zstdCompress`, never `zstdCompressSync`. Level 19 over a whole organisation is seconds
- * of work, and one synchronous call is seconds in which this process answers nothing: no request,
- * no WebSocket frame, no readiness probe (#694). A pod left the Service for as long as one
- * org's nightly bundle took to compress, and an offline master is ONE process, so there every
- * till waits.
- *
- * Measured in the production image under the pod's own limits (Bun 1.4.4, one CPU), on a 30 MB
- * bundle: the synchronous call silenced a 5 ms timer for 17.5 s. This one silenced it for 39 ms
- * at most, a sign-in's password check was still answered in a third of a second while it ran,
- * and it wrote the same bytes, so an artifact is what it always was.
- */
-async function compress(plain: Buffer, kind: 'full' | 'delta'): Promise<Buffer> {
-  const level = kind === 'full' ? 19 : 3
-  const z: any = zlib
-  if (typeof z.zstdCompress !== 'function') {
-    // Present in the one Bun this repo runs on (`.bun-version`). If a runtime ever lacks it,
-    // fail loudly rather than silently write a different format, or go back to blocking.
-    throw new Error('zlib.zstdCompress is unavailable in this runtime')
-  }
-  return new Promise<Buffer>((done, fail) => {
-    z.zstdCompress(
-      plain,
-      { params: { [z.constants.ZSTD_c_compressionLevel]: level } },
-      (err: Error | null, out: Buffer) => (err ? fail(err) : done(out)),
-    )
-  })
-}
 
 function decompress(buf: Buffer): Buffer {
   const z: any = zlib
@@ -207,8 +201,20 @@ export interface BuildBundleOptions {
    * an explicit manual re-run) need to distinguish themselves within a day.
    */
   filenameSuffix?: string
+  /**
+   * #1718: an absolute folder of the CALLER'S own to write into, in place of `<UPLOAD_DIR>/<orgId>/backups/`: for a
+   * script in a pod that has the uploads read-only. It must exist, and a bundle that is in it already is not replaced.
+   *
+   * ⚠ A script's option, never a request's: it is not held inside the org's folder, and nothing prunes it. While it runs
+   * the folder holds the org's data in the clear, so the caller makes it for itself alone (0700).
+   */
+  workDir?: string
+  /** zstd's level, where a bundle must be there soon rather than small (FR-13.13 names the kinds' own). */
+  level?: number
   /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
   reason?: 'pre-update'
+  /** #1790: asked before each piece is written, the rows' own that wait on the disk too (`backup-room.ts`). */
+  beforeWriting?: BeforeWriting
 }
 
 export interface BuiltBundle {
@@ -298,200 +304,173 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
   const org: any = await Org.findById(orgId, { slug: 1, name: 1 }).lean().exec()
   if (!org) throw new Error(`org ${orgId} not found`)
 
-  const sections: BackupCollectionSection[] = []
-  /** The plaintext, section by section. Index 0 is reserved for the header line. */
-  const parts: Buffer[] = [Buffer.alloc(0)]
-  let documentCount = 0
+  const dir = opts.workDir ?? (opts.subdir ? join(bundleDir(orgId), opts.subdir) : bundleDir(orgId))
+  if (!opts.workDir) await mkdir(dir, { recursive: true })
+  const spoolPath = join(dir, `.${crypto.randomUUID()}.rows`)
+  const spool = await open(spoolPath, 'wx+', 0o600)
+  // On Linux it has no name from here on, so a server that dies leaves none of the organisation's rows behind (#1729).
+  await rm(spoolPath, { force: true }).catch(() => { /* Windows: its name stays until the end */ })
 
-  /** Write one section from a cursor of lean documents. Nothing is written for an empty one. */
-  async function appendSection(modelName: string, cursor: AsyncIterable<unknown>): Promise<void> {
-    const model = mongoose.models[modelName]
-    // ⚠ A CURSOR, and `.lean()`, and per-line Buffers — each removes one full copy of the
-    // organisation from memory, and the three together are what keep this function viable at
-    // the §2.3 year-10 projection (737k documents, 1.76 GB of BSON).
-    //
-    //  - `.find().lean().exec()` materialised EVERY document of a collection at once. At
-    //    23,246 products that is the single largest allocation in the process.
-    //  - `.map(JSON.stringify).join('\n')` then built one JavaScript string per collection —
-    //    and V8 refuses a string over ~512 MB, so a large org would not have degraded, it
-    //    would have THROWN, on the night it crossed the line.
-    //  - `lines.join('\n')` at the end built a second copy of the entire bundle.
-    //
-    // Buffers are concatenated instead, and each section's sha256 is computed as the lines go
-    // past rather than over a retained copy. ⚠ The output bytes are byte-for-byte what the
-    // previous implementation produced — the section hashes in every existing bundle, and the
-    // tests asserting them, are the proof.
+  try {
+    const sections = await spoolRows(orgId, spool, opts.beforeWriting)
+    const documentCount = sections.reduce((n, s) => n + s.count, 0)
+
+    const manifest: BackupBundleManifest = {
+      format: BUNDLE_FORMAT,
+      orgId: String(orgId),
+      orgSlug: org.slug || '',
+      orgName: org.name || '',
+      kind,
+      date: opts.date,
+      startedAt,
+      createdAt: new Date().toISOString(),
+      ...(opts.reason ? { reason: opts.reason } : {}),
+      coversFrom: opts.coversFrom?.toISOString(),
+      coversTo: opts.coversTo?.toISOString(),
+      schemaVersion: BUNDLE_FORMAT,
+      // What produced it. A bundle newer than the running code must be refused on restore
+      // (FR-13.31), and that comparison needs this recorded at write time.
+      appImageTag: process.env.LGR_IMAGE_TAG || process.env.IMAGE_TAG || 'unknown',
+      documentCount,
+      collections: sections,
+    }
+    // The slug is org-controlled text and also lands in a path, so it is reduced to a safe
+    // alphabet rather than trusted. Retention sorts these names lexically, so the shape
+    // `lgr-<slug>-<kind>-<date>` must stay stable — only the characters are constrained.
+    const safeSlug = String(org.slug || orgId).replace(/[^A-Za-z0-9._-]/g, '-')
+    // The suffix is constrained to the same alphabet for the same reason the slug is: it ends
+    // up in a path, and `assertInsideBundleDir` below is the last line of defence, not the first.
+    const suffix = opts.filenameSuffix
+      ? `-${String(opts.filenameSuffix).replace(/[^A-Za-z0-9._-]/g, '-')}`
+      : ''
+    const filename = `lgr-${safeSlug}-${kind}-${opts.date}${suffix}.ndjson.zst`
+    const absolutePath = join(dir, filename)
+    if (!opts.workDir) assertInsideBundleDir(orgId, absolutePath)
+    const heads = [
+      Buffer.from(JSON.stringify({ format: BUNDLE_FORMAT, manifest }) + '\n', 'utf8'),
+      ...sections.map(s => Buffer.from(JSON.stringify({ $collection: s.name, count: s.count, sha256: s.sha256 }) + '\n', 'utf8')),
+    ]
+    const written = await writeZstdFile(absolutePath, bundlePieces(heads, sections, spool), {
+      level: opts.level ?? (kind === 'full' ? 19 : 3),
+      size: heads.reduce((n, h) => n + h.length, 0) + sections.reduce((n, s) => n + s.bytes, 0),
+      mode: opts.workDir || opts.subdir === 'safety' ? 0o600 : undefined,
+      mayReplace: !opts.workDir,
+      beforeWriting: opts.beforeWriting,
+    })
+
+    logger.info(
+      { orgId: String(orgId), kind, collections: sections.length, documentCount, bytes: written.bytes },
+      'Backup bundle written',
+    )
+
+    return {
+      filename,
+      path: opts.workDir ? absolutePath : join(String(orgId), 'backups', opts.subdir || '', filename),
+      absolutePath,
+      ...written,
+      manifest,
+    }
+  } finally {
+    await spool.close()
+    await rm(spoolPath, { force: true })
+  }
+}
+
+const PIECE_BYTES = 1024 * 1024
+/** The rows wait on the disk only for their header: quickly packed, they take about a tenth of their size. */
+const SPOOL_LEVEL = 1
+
+/**
+ * The organisation's rows as a bundle's lines, onto the disk, and the sections they are in. A bundle's first line says the checksum of
+ * each section, so it is written after the last row was read (#1744).
+ *
+ * ⚠ A cursor, `.lean()` and pieces of a megabyte: what is in memory does not grow with the organisation (§2.3 expects 737,000
+ * documents and 1.76 GB of BSON after ten years). Each section's sha256 is taken over its lines as they pass, their newlines too.
+ */
+async function spoolRows(orgId: string, spool: FileHandle, beforeWriting?: BeforeWriting): Promise<BackupCollectionSection[]> {
+  const sections: BackupCollectionSection[] = []
+  const breathe = breather()
+
+  /** One section from a cursor of lean documents. Nothing is written for an empty one. */
+  async function* rows(modelName: string, cursor: AsyncIterable<unknown>): AsyncGenerator<Buffer> {
     const hash = createHash('sha256')
-    const lines: Buffer[] = []
+    let lines: Buffer[] = []
+    let held = 0
     let count = 0
     let bytes = 0
-
     for await (const doc of cursor) {
       const line = Buffer.from(JSON.stringify(doc) + '\n', 'utf8')
       hash.update(line)
       lines.push(line)
+      held += line.length
       bytes += line.length
       count++
+      if (held >= PIECE_BYTES) {
+        yield Buffer.concat(lines)
+        lines = []
+        held = 0
+      }
+      await breathe()
     }
     if (!count) return
+    if (held) yield Buffer.concat(lines)
+    sections.push({ name: modelName, collection: mongoose.models[modelName].collection.name, count, bytes, sha256: hash.digest('hex') })
+  }
 
-    const section: BackupCollectionSection = {
-      name: modelName,
-      collection: model.collection.name,
-      count,
-      bytes,
-      sha256: hash.digest('hex'),
+  async function* all(): AsyncGenerator<Buffer> {
+    for (const modelName of tenantCollections()) {
+      const cursor = bundledRows(modelName, orgId)
+      yield* rows(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
     }
-    sections.push(section)
-    documentCount += count
-
-    parts.push(Buffer.from(
-      JSON.stringify({ $collection: modelName, count: section.count, sha256: section.sha256 }) + '\n',
-      'utf8',
-    ))
-    // ⚠ `Buffer.concat(lines)`, never `parts.push(...lines)`: spreading an array of hundreds
-    // of thousands of elements into a call overflows the stack.
-    parts.push(Buffer.concat(lines))
+    // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
+    // on the model, and a backup that quietly left it out would restore people who cannot sign in.
+    const people = (await User.distinct('identityId', { orgId, identityId: { $ne: null } }).exec()).filter(Boolean)
+    if (people.length) yield* rows(PEOPLE_MODEL, Identity.find({ _id: { $in: people } }).select('+password').sort({ _id: 1 }).lean().cursor())
   }
 
-  for (const modelName of tenantCollections()) {
-    const cursor = mongoose.models[modelName].find({ orgId }).lean().cursor()
-    await appendSection(modelName, modelName === 'Invite' ? withoutInviteCodes(cursor) : modelName === 'EmailLog' ? withoutMailedLinks(cursor) : cursor)
-  }
+  await pipeline(Readable.from(all()), zstdPacker(SPOOL_LEVEL), new Writable({
+    write(piece, _encoding, done) { Promise.resolve(beforeWriting?.(piece.length)).then(() => spool.appendFile(piece)).then(() => done(), done) },
+  }))
+  return sections
+}
 
-  // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`
-  // on the model, and a backup that quietly left it out would restore people who cannot sign in.
-  const people = (await User.distinct('identityId', { orgId, identityId: { $ne: null } }).exec()).filter(Boolean)
-  if (people.length) {
-    await appendSection(
-      PEOPLE_MODEL,
-      Identity.find({ _id: { $in: people } }).select('+password').sort({ _id: 1 }).lean().cursor(),
-    )
-  }
-
-  const manifest: BackupBundleManifest = {
-    format: BUNDLE_FORMAT,
-    orgId: String(orgId),
-    orgSlug: org.slug || '',
-    orgName: org.name || '',
-    kind,
-    date: opts.date,
-    startedAt,
-    createdAt: new Date().toISOString(),
-    ...(opts.reason ? { reason: opts.reason } : {}),
-    coversFrom: opts.coversFrom?.toISOString(),
-    coversTo: opts.coversTo?.toISOString(),
-    schemaVersion: BUNDLE_FORMAT,
-    // What produced it. A bundle newer than the running code must be refused on restore
-    // (FR-13.31), and that comparison needs this recorded at write time.
-    appImageTag: process.env.LGR_IMAGE_TAG || process.env.IMAGE_TAG || 'unknown',
-    documentCount,
-    collections: sections,
-  }
-  parts[0] = Buffer.from(JSON.stringify({ format: BUNDLE_FORMAT, manifest }) + '\n', 'utf8')
-
-  const plain = Buffer.concat(parts)
-  const artifact = await compress(plain, kind)
-
-  const dir = opts.subdir ? join(bundleDir(orgId), opts.subdir) : bundleDir(orgId)
-  await mkdir(dir, { recursive: true })
-  // The slug is org-controlled text and also lands in a path, so it is reduced to a safe
-  // alphabet rather than trusted. Retention sorts these names lexically, so the shape
-  // `lgr-<slug>-<kind>-<date>` must stay stable — only the characters are constrained.
-  const safeSlug = String(org.slug || orgId).replace(/[^A-Za-z0-9._-]/g, '-')
-  // The suffix is constrained to the same alphabet for the same reason the slug is: it ends
-  // up in a path, and `assertInsideBundleDir` below is the last line of defence, not the first.
-  const suffix = opts.filenameSuffix
-    ? `-${String(opts.filenameSuffix).replace(/[^A-Za-z0-9._-]/g, '-')}`
-    : ''
-  const filename = `lgr-${safeSlug}-${kind}-${opts.date}${suffix}.ndjson.zst`
-  const absolutePath = join(dir, filename)
-  assertInsideBundleDir(orgId, absolutePath)
-  await writeFile(absolutePath, artifact)
-
-  logger.info(
-    { orgId: String(orgId), kind, collections: sections.length, documentCount, bytes: artifact.length },
-    'Backup bundle written',
-  )
-
-  return {
-    filename,
-    path: join(String(orgId), 'backups', opts.subdir || '', filename),
-    absolutePath,
-    bytes: artifact.length,
-    sha256: sha256(artifact),
-    manifest,
+/** A bundle from its lines of its own (the header, then each section's) and the rows that wait on the disk, in one walk. */
+async function* bundlePieces(heads: Buffer[], sections: BackupCollectionSection[], spool: FileHandle): AsyncGenerator<Buffer> {
+  const z: any = zlib
+  const opened: Duplex = z.createZstdDecompress()
+  const filled = pipeline(Readable.from(filePieces(spool)), opened)
+  filled.catch(() => { /* the walk below hears it from `opened` */ })
+  try {
+    const plain = opened[Symbol.asyncIterator]()
+    let rest: Buffer = Buffer.alloc(0)
+    yield heads[0]!
+    for (const [i, section] of sections.entries()) {
+      yield heads[i + 1]!
+      for (let left = section.bytes; left > 0;) {
+        if (!rest.length) {
+          const next = await plain.next()
+          if (next.done) throw new Error('the rows of this backup are not whole on the disk')
+          rest = next.value
+        }
+        const piece = rest.subarray(0, left)
+        rest = rest.subarray(piece.length)
+        left -= piece.length
+        yield piece
+      }
+    }
+  } finally {
+    opened.destroy()
   }
 }
 
-/**
- * Is this the artifact of a bundle a person asked for? `POST /create` suffixes those
- * `manual-<variant>-<HHMMSS>`, straight after the date.
- *
- * ⚠ Read off the END of the name, never by looking for `-manual-` anywhere in it: the slug comes
- * first and is the org's own text, so an org called `acme-manual-co` would have had every one of
- * its nights counted as somebody's button press.
- */
-const MANUAL_BUNDLE_RE = /-\d{4}-\d{2}-\d{2}-manual-[a-z]+-\d{6}\.ndjson\.zst$/
-export const isManualBundle = (filename: string) => MANUAL_BUNDLE_RE.test(filename)
-
-/**
- * FR-13.8's rule, applied to Layer 2: keep N GENERATIONS, never delete by age.
- *
- * ⚠ `find -mtime +N -delete` — or its JavaScript equivalent — can delete the last good copy
- * after a run of failed nights, which is exactly the scenario a backup exists for. Counting
- * generations cannot: if only one bundle exists, it survives whatever its date.
- *
- * Artifacts are named `lgr-<slug>-<kind>-<YYYY-MM-DD>.ndjson.zst`, so within one org and kind
- * lexical order IS chronological. Pruning is per kind, so a run of deltas cannot evict fulls.
- *
- * The bundles a person asked for are a class of their own (`config.backup.keepManualPerOrg`): they
- * never count against the nights, and the nights never count against them.
- *
- * Returns the filenames removed, so the caller can mark their runs and the operator can see
- * it happened.
- */
-export async function pruneBundles(
-  orgId: string,
-  kind: 'full' | 'delta',
-  keep = config.backup.keepPerOrg,
-): Promise<string[]> {
-  const dir = bundleDir(orgId)
-  let entries: string[]
-  try {
-    entries = await readdir(dir)
-  } catch {
-    return []   // nothing written yet
+/** A file from its beginning, a piece at a time. */
+async function* filePieces(file: FileHandle): AsyncGenerator<Buffer> {
+  for (let at = 0; ;) {
+    const { bytesRead, buffer } = await file.read(Buffer.allocUnsafe(PIECE_BYTES), 0, PIECE_BYTES, at)
+    if (!bytesRead) return
+    yield buffer.subarray(0, bytesRead)
+    at += bytesRead
   }
-
-  const mine = entries
-    .filter(f => f.endsWith('.ndjson.zst') && f.includes(`-${kind}-`))
-    .sort()
-    .reverse()
-
-  // A bundle a person asked for (`POST /create`: `…-manual-<variant>-<time>`) is kept in a class of
-  // its own. ⚠ Counted together with the nights, every press of the button pushed a night out: an
-  // org admin making three a day would have cut fourteen nights of history to under four.
-  const manual = mine.filter(isManualBundle)
-  const nightly = mine.filter(f => !isManualBundle(f))
-  const victims = [
-    ...nightly.slice(Math.max(keep, 1)),
-    // Floored at 1 like the nights: the bundle this very run has just written must outlive its prune.
-    ...manual.slice(Math.max(config.backup.keepManualPerOrg, 1)),
-  ]
-  const removed: string[] = []
-  for (const f of victims) {
-    try {
-      await unlink(join(dir, f))
-      removed.push(f)
-    } catch (e: any) {
-      logger.warn({ orgId, file: f, err: e?.message }, 'Backup prune failed for one artifact')
-    }
-  }
-  if (removed.length) {
-    logger.info({ orgId, kind, kept: keep, removed: removed.length }, 'Pruned old backup bundles')
-  }
-  return removed
 }
 
 /**
@@ -521,11 +500,24 @@ export async function readBundlePlain(absolutePath: string): Promise<Buffer> {
   return decompress(await readFile(absolutePath))
 }
 
-/** Read a bundle's manifest without materialising its documents. */
+/** A bundle's manifest: its first line, and no more of the file is read than that takes. */
 export async function readBundleManifest(absolutePath: string): Promise<BackupBundleManifest> {
-  const plain = decompress(await readFile(absolutePath)).toString('utf8')
-  const nl = plain.indexOf('\n')
-  const header = JSON.parse(plain.slice(0, nl === -1 ? undefined : nl))
+  const z: any = zlib
+  const file = createReadStream(absolutePath)
+  const opened: Readable = file.pipe(z.createZstdDecompress())
+  file.on('error', e => opened.destroy(e))
+  const line: Buffer[] = []
+  try {
+    for await (const piece of opened as AsyncIterable<Buffer>) {
+      const end = piece.indexOf(0x0a)
+      line.push(end === -1 ? piece : piece.subarray(0, end))
+      if (end !== -1) break
+    }
+  } finally {
+    file.destroy()
+    opened.destroy()
+  }
+  const header = JSON.parse(Buffer.concat(line).toString('utf8'))
   if (header?.format !== BUNDLE_FORMAT) throw new Error(`not an ${BUNDLE_FORMAT} bundle`)
   return header.manifest
 }
@@ -538,10 +530,7 @@ export async function readBundleManifest(absolutePath: string): Promise<BackupBu
  * (FR-13.31), and `verify-backups.sh`'s Layer-1 equivalent is the same idea one layer down.
  */
 export async function verifyBundle(absolutePath: string, expectedBundleSha?: string): Promise<BackupVerifyResult> {
-  const raw = await readFile(absolutePath)
-  const problems: string[] = []
-
-  if (expectedBundleSha && sha256(raw) !== expectedBundleSha) {
+  if (expectedBundleSha && (await shaOfFile(absolutePath)) !== expectedBundleSha) {
     // Checked FIRST and reported alone: if the artifact changed, nothing inside it is evidence
     // of anything.
     return {
@@ -552,66 +541,100 @@ export async function verifyBundle(absolutePath: string, expectedBundleSha?: str
       problems: ['bundle sha256 does not match the recorded value'],
     }
   }
+  // ⚠ In parts (#1729): neither the artifact nor its plaintext is ever whole in memory, at the exact moment a process must
+  // not die of memory pressure: `runBackupForOrg` verifies every bundle it builds.
+  return verifyParts(createReadStream(absolutePath))
+}
 
-  const plain = decompress(raw)
+/** The SHA-256 of a file, read a piece at a time. */
+export async function shaOfFile(absolutePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const piece of createReadStream(absolutePath) as AsyncIterable<Buffer>) hash.update(piece)
+  return hash.digest('hex')
+}
 
-  // ⚠ Walked ONE LINE AT A TIME and hashed as it goes. Splitting the plaintext into an array
-  // of line strings and retaining each section's body — which is what this did — held a second
-  // full copy of the bundle in memory on top of the compressed and decompressed ones, at the
-  // exact moment a process must not die of memory pressure: `runBackupForOrg` verifies every
-  // bundle it builds, and a restore verifies before it writes anything (FR-13.31).
+/**
+ * #1718: {@link verifyBundle} for a script whose memory is small: the artifact is opened a chunk at a time, so neither
+ * its plaintext nor a second copy is ever whole in memory. `onDocument` is told each document's line and its model, in
+ * the one walk that verifies. ⚠ What it was told counts only once the answer is `ok`.
+ */
+export async function verifyBundleInParts(artifact: Buffer, onDocument?: (model: string, line: string) => void): Promise<BackupVerifyResult> {
+  return verifyParts(Readable.from([artifact]), onDocument)
+}
+
+async function verifyParts(artifact: Readable, onDocument?: (model: string, line: string) => void): Promise<BackupVerifyResult> {
+  const verifier = bundleVerifier(onDocument)
+  const breathe = breather()
+  const z: any = zlib
+  const opened = artifact.pipe(z.createZstdDecompress())
+  artifact.on('error', e => opened.destroy(e))
+  let rest: Buffer[] = []
+  for await (const chunk of opened as AsyncIterable<Buffer>) {
+    await breathe()
+    let start = 0
+    for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
+      const line = rest.length ? Buffer.concat([...rest, chunk.subarray(start, end)]).toString('utf8') : chunk.toString('utf8', start, end)
+      rest = []
+      start = end + 1
+      if (line && !verifier.line(line)) return verifier.finish()
+    }
+    // A copy: a line cut by the chunk's end must not hold the whole chunk.
+    if (start < chunk.length) rest.push(Buffer.from(chunk.subarray(start)))
+  }
+  if (rest.length) verifier.line(Buffer.concat(rest).toString('utf8'))
+  return verifier.finish()
+}
+
+/** The verification itself, fed one line at a time by whoever reads the bundle. `line` answers false when the rest says nothing. */
+function bundleVerifier(onDocument?: (model: string, line: string) => void) {
+  const problems: string[] = []
   const seen = new Map<string, { count: number; hash: ReturnType<typeof createHash> }>()
   let current: { count: number; hash: ReturnType<typeof createHash> } | null = null
+  let model = ''
   let manifest: BackupBundleManifest | undefined
+  let unknown: string | undefined
   let index = 0
 
-  for (const line of iterateBundleLines(plain)) {
+  function line(text: string): boolean {
     if (index++ === 0) {
-      const header = JSON.parse(line || '{}')
+      const header = JSON.parse(text || '{}')
       if (header?.format !== BUNDLE_FORMAT) {
-        return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: [`unknown format: ${header?.format}`] }
+        unknown = `unknown format: ${header?.format}`
+        return false
       }
       manifest = header.manifest
-      continue
+      return true
     }
-    if (line.startsWith('{"$collection":')) {
+    if (text.startsWith('{"$collection":')) {
       current = { count: 0, hash: createHash('sha256') }
-      seen.set(JSON.parse(line).$collection, current)
-      continue
+      model = JSON.parse(text).$collection
+      seen.set(model, current)
+      return true
     }
     if (!current) {
       problems.push(`document line ${index} precedes any collection marker`)
-      continue
+      return true
     }
     current.count++
     // The section body is the document lines INCLUDING their newlines — the same bytes
     // `buildBundle` hashed, which is why a bundle written by either implementation verifies.
-    current.hash.update(line)
+    current.hash.update(text)
     current.hash.update('\n')
+    onDocument?.(model, text)
+    return true
   }
 
-  if (!manifest) {
-    return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: ['the bundle has no header'] }
-  }
-
-  const collections = manifest.collections.map(c => {
-    const got = seen.get(c.name)
-    if (!got) {
-      problems.push(`${c.name}: declared in the manifest but absent from the bundle`)
-      return { name: c.name, expected: c.count, found: 0, shaOk: false }
+  function finish(): BackupVerifyResult {
+    if (unknown) return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: [unknown] }
+    if (!manifest) {
+      return { ok: false, bundleShaOk: true, collections: [], documentCount: 0, problems: ['the bundle has no header'] }
     }
-    const shaOk = got.hash.digest('hex') === c.sha256
-    if (got.count !== c.count) problems.push(`${c.name}: manifest says ${c.count}, bundle holds ${got.count}`)
-    if (!shaOk) problems.push(`${c.name}: section sha256 mismatch`)
-    return { name: c.name, expected: c.count, found: got.count, shaOk }
-  })
 
-  for (const name of seen.keys()) {
-    if (!manifest.collections.some(c => c.name === name)) {
-      problems.push(`${name}: present in the bundle but absent from the manifest`)
-    }
+    const { problems: found, collections } = manifestProblems(manifest, seen)
+    problems.push(...found)
+
+    const documentCount = [...seen.values()].reduce((n, s) => n + s.count, 0)
+    return { ok: problems.length === 0, bundleShaOk: true, collections, documentCount, problems, manifest }
   }
-
-  const documentCount = [...seen.values()].reduce((n, s) => n + s.count, 0)
-  return { ok: problems.length === 0, bundleShaOk: true, collections, documentCount, problems, manifest }
+  return { line, finish }
 }

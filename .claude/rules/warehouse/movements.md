@@ -188,7 +188,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 ## Reverting a movement (2026-12-07, #1086)
 
-- ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`).
+- ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`), the void of a
+  bill among them (#1822, `invoicing/stock-links.md`).
+- ⚠ **A receipt confirmed by hand keeps what it found** (`levelBefore`, #1827), marked `byHand`: a person stated its cost, also where that is
+  the average it found, which on an imported line says the opposite (`files/doc-average#statesCost`). One booked before kept nothing.
   Every other booking takes goods out at the average and must keep doing so: a dispatch or a write-off leaving at its
   line's price would move the average of what stays.
 - ⚠ **The claim is the lock.** The original's `reversedBy` is set by a conditional update on
@@ -211,8 +214,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A voided document is never simply left out of the holders** (#1618, `movement-holder.service#movementHolder`, the
   one answer for a revert, an edit and a change of party). One MADE FROM the movement (`stockSource.movementIds`) or
   that only asked for it (a transfer) moved nothing: voided, it holds the movement no more. One that BOOKED it has
-  undone it by its void's own movement, which carries the same `invoiceId` and no `reversalOf`: neither of the two is
-  ever reverted or edited (409 `movement_document_undone`), or the goods would move twice. A void whose deliveries
+  undone it by its void's own movement, which carries the same `invoiceId`: neither of the two is
+  ever reverted or edited (409 `movement_document_undone`, or, where the void marked them, #1822,
+  `revert_already_reverted` / `revert_is_reversal`), or the goods would move twice. A void whose deliveries
   still stand (FR-35 R5) holds until they are reversed (`movement_void_unfinished`). A new field of a document that
   names a movement is added there, with what its void does to the goods. The DELETE of a draft keeps its own list,
   voided documents included: it asks who names the draft, not who holds stock.
@@ -298,10 +302,24 @@ moment").
   (`movement-actions#movesParty`: `movements.edit-booked`, `movements.create` or `movements.edit`, the three the
   server's PUT takes for a `contactId` alone, else 403 `edit_booked_forbidden`; a transfer-only session its transfers).
   Once the field names another partner the bar offers „Запази контрагента" (`party-save`, Ctrl+S too), which sends
-  `PUT /warehouse/movement/:id` with `{ contactId }` ALONE: no lines, no revision, nothing booked again. A movement a
+  `PUT /warehouse/movement/:id` with `{ contactId, revision }` ALONE: no lines, nothing booked again. A movement a
   document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's
   save carries its party there (`document/movement-party.ts`). What the page holds of its read is
   `composables/movement-state.ts` (`movementStateOf`), moved out of the view to pay for this.
-- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
-  before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
+- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement first** (`fetchItem()` before `tryRestore()`,
+  #1808): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
   restored completed movement offered Save and Save and confirm with a full body.
+- ⚠ **A kept edit's save names the revision it was made at, never the one just read** (#1801): `getRecord` keeps the status,
+  the revision and whether it was being edited; `useBookedEdit#keptBack` puts them back. Read afresh, the revision let the
+  edit write over a colleague's without a word, and the page showed it read-only, as if stored. Changed since, or refused with
+  `movement_changed`, both are shown (`MovementKeptAlert`); only „go on with mine" takes the revision stored now.
+- ⚠ **Cancel of a booked edit calls the guard's `discard()` before it reads the movement again** (#1801): a load carries over
+  what was typed, so the cancelled figures stayed on the page, read-only.
+
+## A receipt by hand whose paper is booked (2026-12-28, FR-20.133, #1763)
+
+- ⚠ **Confirming a receipt can answer 409 `delivery_booked`**: Files has booked a paper whose number stands in its reference or note.
+  Nothing moved. A page confirms through `composables/confirm-delivery.ts`, which asks and sends `anotherDelivery: true` or deletes the
+  draft, never through `api/movements` itself. A script that confirms receipts by hand sends the word only where it knows.
+- ⚠ **The mark in the note of a movement that a file is kept with is the import's own** (`stokrazp:<number>`): such a movement refuses an
+  edit and a revert until the file is let go of in Files. What tells it from an import's is `DocFile.handIds`, not the note.

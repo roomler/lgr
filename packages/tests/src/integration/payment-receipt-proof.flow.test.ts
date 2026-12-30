@@ -17,6 +17,7 @@ import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
 import { createTestFiscalDevice, createTestWarehouse } from '../helpers/factories'
 import { TREMOL_CMD } from 'fiscal/tremol'
+import { tremolAck } from '../helpers/tremol-ack'
 import { decodeCp1251 } from 'fiscal/cp1251'
 
 /**
@@ -871,7 +872,7 @@ describe('a driver with no cancel (ruling 1)', () => {
       const cmd = f[3]
       sent.push({ cmd, text: decodeCp1251(f.subarray(4, f.length - 3)) })
       if (fail(cmd)) throw new Error('Tremol NAK: command rejected')
-      return Buffer.from([0x06])
+      return tremolAck(f)
     }, w.deviceId) as any)
     return sent
   }

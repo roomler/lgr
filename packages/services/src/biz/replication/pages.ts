@@ -23,6 +23,7 @@ import { mongoose } from 'db/connection'
 import { REPLICATION_META } from 'db/replication/meta.generated'
 import type { MetaEntry } from 'db/replication/generate'
 import { ENGINE_ID, capturedCollections, journalWhole } from './capture.js'
+import { bsonKeysTooHeavy } from '../../http/json-weight.js'
 import { homePart } from './project.js'
 
 type Binary = mongo.Binary
@@ -37,6 +38,8 @@ export const PAGE_DOCS = 1_000
 export const PAGE_BYTES = 4 * 1024 * 1024
 /** A page decodes to at most this: 4 MB, or one document of up to 16 MB, and the frame around it. */
 const PAGE_DECODED_MAX = 20 * 1024 * 1024
+/** What a page, or a document of it, may take in memory: what 20 MB of any documents of ours take is a half of it. */
+const PAGE_WEIGHT_MAX = 256 * 1024 * 1024
 /** The pages a master remembers building: enough for every page in flight when a link drops. */
 export const KEPT_PAGES = 32
 const JOURNAL = 'repl_journal'
@@ -130,7 +133,9 @@ export class PageFormatError extends Error {
 export function decodePage(bytes: Uint8Array): Page {
   let raw: Record<string, any>
   try {
-    raw = BSON.deserialize(zstdDecompressSync(bytes, { maxOutputLength: PAGE_DECODED_MAX }), { promoteValues: false })
+    const plain = zstdDecompressSync(bytes, { maxOutputLength: PAGE_DECODED_MAX })
+    if (bsonKeysTooHeavy(plain, PAGE_WEIGHT_MAX)) throw new Error('it holds more values than a page can')
+    raw = BSON.deserialize(plain, { promoteValues: false })
   } catch (e: any) {
     throw new PageFormatError(`not a page: ${e?.code ?? e?.message ?? e}`)
   }
@@ -166,7 +171,9 @@ export function decodePage(bytes: Uint8Array): Page {
 
 /** A row's document, its numbers kept as the types they were. */
 export function decodeDoc(b: Binary): Record<string, unknown> {
-  return BSON.deserialize(bytesOf(b), { promoteValues: false })
+  const bytes = bytesOf(b)
+  if (bsonKeysTooHeavy(bytes, PAGE_WEIGHT_MAX)) throw new PageFormatError('a document holds more values than a page can')
+  return BSON.deserialize(bytes, { promoteValues: false })
 }
 
 /**

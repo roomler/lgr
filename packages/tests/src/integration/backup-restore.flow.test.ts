@@ -20,6 +20,7 @@ import { backupController } from '../../../api/src/controllers/backup.controller
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { inspectBundle, applyRestore } from 'services/biz/backup/backup-restore.service'
 import { bundleDir } from 'services/biz/backup/backup-bundle.service'
+import { BUNDLE_LIMITS } from 'services/biz/backup/bundle-rows'
 import { orgDocsDir, restoreFilesSidecar } from 'services/biz/backup/backup-files.service'
 import type { Types } from 'mongoose'
 
@@ -179,12 +180,12 @@ describe('the sys-admin allow-list (FR-13.26, AC 14)', () => {
     expect(res.status).toBe(200)
     // `create` is the org admin's own; the limit rides along so the screen can say it.
     // `restore` (FR-13.26 P2): an Administrator does not restore by `all`; the owner gives `backup.restore` to a role.
-    expect(res.json).toEqual({ sysAdmin: false, configured: false, create: true, restore: false, createPerDay: config.backup.manualPerDay })
+    expect(res.json).toEqual({ sysAdmin: false, configured: false, create: true, restore: false, upload: false, createPerDay: config.backup.manualPerDay })
 
     config.backup.sysAdmins = [a.email]
     res = await call(`/org/${a.orgId}/backup/access`, { token: a.token })
     // No limit to tell an operator about: they have none.
-    expect(res.json).toEqual({ sysAdmin: true, configured: true, create: true, restore: true })
+    expect(res.json).toEqual({ sysAdmin: true, configured: true, create: true, restore: true, upload: true, uploadMaxBytes: config.backup.restoreMaxUploadBytes })
   })
 
   it('answers /access to nobody but an admin of that organisation', async () => {
@@ -237,6 +238,33 @@ describe('Inspect (FR-13.33, AC 15)', () => {
     const contacts = inspection.collections.find((c: any) => c.name === 'Contact')
     expect(contacts.inLive).toBe(0)
     expect(contacts.missing).toBe(1)
+  })
+})
+
+describe('a bundle that holds more than a restore reads (#1729)', () => {
+  it('is refused in words by the inspection and by the restore, and nothing is changed', async () => {
+    const a = await orgWithAdmin('no-room')
+    await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Остава' } as any)
+    const { run } = await bundleFor(a.orgId)
+    const source = { type: 'run' as const, runId: String(run._id) }
+    const inspection = await inspectBundle(a.orgId, source, actor(a))
+    const before = await snapshot(a.orgId)
+
+    const were = { ...BUNDLE_LIMITS }
+    BUNDLE_LIMITS.bytes = 100
+    try {
+      for (const refused of [
+        () => inspectBundle(a.orgId, source, actor(a)),
+        () => applyRestore(a.orgId, source, { mode: 'merge', inspectionId: String(inspection._id), actor: actor(a) }),
+      ]) {
+        const said = await refused().then(() => '', (e: any) => String(e?.message))
+        expect(said).toBe('this backup unpacks to more than 0 MB of records, the most a restore reads. Nothing was changed')
+      }
+    } finally {
+      Object.assign(BUNDLE_LIMITS, were)
+    }
+    expect(await snapshot(a.orgId)).toEqual(before)
+    expect(await RestoreRun.countDocuments({ orgId: a.orgId, status: 'failed' })).toBe(2)
   })
 })
 

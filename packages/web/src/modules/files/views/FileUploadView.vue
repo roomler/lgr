@@ -37,6 +37,7 @@
           class="mb-3"
           clearable
         />
+        <LongWait :busy="uploading" takes-turn />
         <div class="d-flex align-center">
           <span class="text-caption text-grey">{{ $t('files.upload.hint') }}</span>
           <v-spacer />
@@ -110,9 +111,16 @@
           <v-alert v-if="current._analysis?.staleBooking" type="info" density="compact" variant="tonal" class="mb-2">
             {{ $t('files.reconcile.staleHint') }}
           </v-alert>
-          <v-alert v-else-if="current._analysis?.duplicate" type="warning" density="compact" variant="tonal" class="mb-2">
+          <v-alert v-else-if="current._analysis?.duplicate && !questionOf(current._analysis)" type="warning" density="compact" variant="tonal" class="mb-2">
             {{ $t('files.reconcile.duplicate') }}
           </v-alert>
+          <!-- #1764: what the import would ask is said here, not only after „Commit". -->
+          <v-alert v-if="questionOf(current._analysis)" type="warning" density="compact" variant="tonal" class="mb-1" data-testid="analysis-question">
+            {{ warningText(questionOf(current._analysis)!, t) }}
+            <!-- What answers it is not on this page: „Allow duplicates" is on Documents. A delivery entered by hand is answered under this. -->
+            <div v-if="!current._analysis.duplicate.hand?.length"><router-link :to="{ name: 'files.documents' }" class="font-weight-medium">{{ $t('files.toAllowDuplicates') }}</router-link></div>
+          </v-alert>
+          <HandDeliveries :hand="current._analysis?.duplicate?.hand" :paper="paperQuantity(current._analysis?.mapped)" :answers="current._hand" :disabled="current._busy" @answer="current._hand = $event" />
           <v-alert v-if="current._analysis?.readFrom === 'scan' || current._analysis?.readFrom === 'unknown'" type="warning" density="compact" variant="tonal" class="mb-1">
             <DocReadFrom :from="current._analysis.readFrom" :prices="showsPrices" class="mr-1" />
             {{ $t(readFromHint(current._analysis.readFrom, showsPrices)) }}
@@ -121,7 +129,7 @@
             <DocArithmetic :mismatches="current._analysis.arithmetic" :stock="isStockDocument(current._analysis)" :no-total="scanWithoutTotal(current._analysis)" />
           </v-alert>
           <v-alert v-for="(w, i) in shownWarnings(current._analysis?.warnings, current._analysis?.arithmetic)" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ warningText(w, t) }}</v-alert>
-          <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
+          <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ warningText(current._analysis.error, t) }}</v-alert>
 
           <v-table density="compact" class="mt-2" :class="{ 'phone-lines': xs }">
             <thead><tr>
@@ -151,7 +159,8 @@
         <v-card-actions>
           <v-spacer />
           <v-btn variant="text" @click="analysisDialog = false">{{ $t('common.close') }}</v-btn>
-          <v-btn v-cap="'files.manage'" color="primary" :loading="current._busy" prepend-icon="mdi-database-check" @click="commit(current)">{{ $t('files.commit') }}</v-btn>
+          <v-btn v-if="current._analysis?.staleBooking" v-cap="'files.manage'" color="deep-purple" :loading="current._busy" prepend-icon="mdi-sync-alert" @click="reconcileInstead(current)">{{ $t('files.reconcile.action') }}</v-btn>
+          <v-btn v-else v-cap="'files.manage'" color="primary" :loading="current._busy" :disabled="!handAnswered(current._analysis?.duplicate?.hand, current._hand)" prepend-icon="mdi-database-check" @click="commit(current)">{{ $t('files.commit') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -166,6 +175,7 @@
             <v-chip size="small" color="info" label>{{ $t('files.reconcile.updates') }}: {{ current._reconcile?.updates || 0 }}</v-chip>
             <v-chip size="small" color="error" label>{{ $t('files.reconcile.deletes') }}: {{ current._reconcile?.deletes || 0 }}</v-chip>
           </div>
+          <reconcile-others :others="current._reconcile?.others" :unrecorded="current._reconcile?.unrecorded" :executed="current._reconcile?.executed" :disabled="current._busy" @answer="reconcile(current, false, !!current._reconcileTake, $event)" />
           <v-alert v-if="current._reconcile?.otherStore" type="error" density="compact" variant="tonal" data-testid="reconcile-other-store">
             {{ reconcileRefusedText(current._reconcile, t) }}
           </v-alert>
@@ -178,10 +188,10 @@
             </tr></thead>
             <tbody>
               <tr v-for="(d, i) in current._reconcile.deltas" :key="i">
-                <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
+                <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></td>
                 <td v-if="!xs" class="text-caption">{{ d.sku }}</td>
                 <td class="text-caption"><div v-if="xs" class="text-grey">{{ d.sku }}</div>{{ d.name }}
-                  <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                  <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ $t(`files.reconcile.${d.change}Change`) }}</v-chip></div>
                 </td>
                 <td class="text-right">{{ d.bookedNet }}</td>
                 <td class="text-right">{{ d.newNet }}</td>
@@ -193,7 +203,7 @@
             {{ $t('files.reconcile.unverified') }}
           </v-alert>
           <v-alert v-else-if="current._reconcile?.executed" type="success" density="compact" variant="tonal" class="mt-2">
-            {{ $t('files.reconcile.booked') }}: {{ (current._reconcile.bookedNow || []).join(', ') || '—' }}
+            {{ current._reconcile.bookedNow?.length ? `${$t('files.reconcile.booked')}: ${current._reconcile.bookedNow.join(', ')}` : $t('files.reconcile.settled') }}
           </v-alert>
           <v-alert v-if="current._reconcile?.warnings?.length" type="warning" density="compact" variant="tonal" class="mt-2">
             <div v-for="(w, i) in current._reconcile.warnings" :key="i">{{ warningText(w, t) }}</div>
@@ -201,18 +211,18 @@
           <v-checkbox
             v-if="current._reconcile?.statedCosts && !current._reconcile.executed"
             :model-value="!!current._reconcileTake" :label="$t('files.reconcile.takeCosts', { n: current._reconcile.statedCosts }, current._reconcile.statedCosts)" :disabled="current._busy"
-            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event)"
+            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event, current._reconcile.others)"
           />
         </v-card-text>
         <v-card-actions class="flex-wrap">
           <v-spacer />
           <v-btn variant="text" @click="reconcileDialog = false">{{ $t('common.close') }}</v-btn>
           <v-btn
-            v-if="!current._reconcile?.executed && current._reconcile?.deltas?.length"
-            v-cap="'files.manage'"
+            v-if="!current._reconcile?.executed && bookable(current._reconcile)"
+            v-cap="'files.manage'" :disabled="unanswered(current._reconcile)"
             color="deep-purple" :loading="current._busy" prepend-icon="mdi-database-sync"
-            @click="reconcile(current, true, !!current._reconcileTake)"
-          >{{ $t('files.reconcile.execute') }}</v-btn>
+            @click="reconcile(current, true, !!current._reconcileTake, current._reconcile.others)"
+          >{{ $t(current._reconcile?.deltas?.length ? 'files.reconcile.execute' : 'files.reconcile.settle') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -222,20 +232,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
+import LongWait from 'ui-shared/components/LongWait.vue'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
-import { kindText, notComparedText, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
+import ReconcileOthers from '../components/ReconcileOthers.vue'
+import HandDeliveries from '../components/HandDeliveries.vue'
+import { handAnswered, handBody, paperQuantity } from '../hand-deliveries'
+import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
+import { kindText, notComparedText, questionOf, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
+import { useBatchDay } from '../batch-day'
 import { useAppStore } from '../store/app.store'
 
 const { t } = useI18n()
@@ -305,7 +321,7 @@ const showsPrices = computed(() => analysisLines.value.some(l => l.price != null
 const unmatchedCount = computed(() => analysisLines.value.filter((l: any) => !l.matched).length)
 
 function outcomeColor(o: string) {
-  if (o === 'created') return 'success'
+  if (o === 'created' || o === 'restored') return 'success'
   if (o === 'duplicate') return 'grey'
   return 'warning' // overwrote vN
 }
@@ -349,6 +365,7 @@ async function analyze(item: any) {
     const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/analyze`)
     item._analysis = data
     item._takeStatedCosts = false
+    item._hand = {}
     item.status = 'analyzed'
     current.value = item
     analysisDialog.value = true
@@ -357,13 +374,25 @@ async function analyze(item: any) {
   } finally { item._busy = false }
 }
 
+async function reconcileInstead(item: any) { analysisDialog.value = false; await reconcile(item) }
+/** The person's word goes along: the costs that are not certain, and whether a delivery entered by hand is this one (#1763). */
+function commitBody(item: any): Record<string, unknown> | undefined {
+  const body = { ...(item._takeStatedCosts ? { takeStatedCosts: true } : {}), ...handBody(item._hand) }
+  return Object.keys(body).length ? body : undefined
+}
+
 async function commit(item: any) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, item._takeStatedCosts ? { takeStatedCosts: true } : undefined)
+    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, commitBody(item))
     if (data && data.ok === false) { showError(refusedText(data, t) || t('common.operationFailed')); return }
     item.status = 'committed'
     analysisDialog.value = false
+    if (data.kept) {
+      showSuccess(t(data.differs ? 'files.hand.keptDiffers' : 'files.hand.kept', { number: data.number }, 1))
+      if (data.differs) await reconcile(item)
+      return
+    }
     const done = t('files.committed', { n: data.issuedNumber || data.number || data.id })
     // #1602: booked, and to be seen: goods at a cost far from their average. It stays until it is closed.
     if (data.warnings?.length) {
@@ -376,10 +405,10 @@ async function commit(item: any) {
   } finally { item._busy = false }
 }
 
-async function reconcile(item: any, execute = false, take = false) {
+async function reconcile(item: any, execute = false, take = false, others?: OtherMovement[]) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=${execute}${take ? '&takeStatedCosts=true' : ''}`)
+    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=${execute}${take ? '&takeStatedCosts=true' : ''}${othersQuery(others)}`)
     item._reconcileTake = take
     item._reconcile = data
     current.value = item
@@ -388,33 +417,14 @@ async function reconcile(item: any, execute = false, take = false) {
       const notBooked = reconcileRefusedText(data, t)
       if (notBooked) showError(notBooked)
       else if (data.verified === false) showError(t('files.reconcile.unverified'))
-      else showSuccess(t('files.reconcile.done', { n: (data.bookedNow || []).length }))
+      else showSuccess(reconcileDone(data, t))
     }
   } catch (e: any) {
     showError(warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t))
   } finally { item._busy = false }
 }
 
-const docDate = ref('')
-
-/**
- * Pre-fill the day from the batch the user just picked.
- *
- * A PlusMinus PDF has no date in its filename, so with this box left empty a whole day lands in
- * `inbox` — which is exactly what happened to 2026-09-14's 45 PDFs. The spreadsheets in the same
- * folder DO carry it (`storeAvailability_20260914_223839.xlsx`), so read it from them and show it,
- * rather than making the operator retype what they just selected. Only when they all agree, and
- * never over a date the user has already typed.
- */
-watch(files, (picked) => {
-  if (docDate.value) return
-  const dates = new Set<string>()
-  for (const f of picked || []) {
-    const m = String((f as File).name || "").match(/_(d{4})(d{2})(d{2})_/)
-    if (m) dates.add(`${m[1]}-${m[2]}-${m[3]}`)
-  }
-  if (dates.size === 1) docDate.value = [...dates][0]
-})
+const docDate = useBatchDay(files)
 const lastDate = ref('')
 
 async function doUpload() {

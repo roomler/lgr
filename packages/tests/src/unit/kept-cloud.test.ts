@@ -113,3 +113,17 @@ describe('the sales lgrai.app\'s copy kept, on the server\'s status page (FR-20,
     }
   })
 })
+
+describe('the reasons on the server\'s own page of what a re-seed kept (#1756)', () => {
+  /** What the kept file's import says of a document it leaves for a person (`fenced-import.service.ts`, `kept-import.service.ts`). */
+  const REASONS = [
+    'same_id', 'unique_conflict', 'number_taken', 'sent_again', 'missing_reference', 'kept_draft', 'booking_failed', 'booked_in_part',
+    'session_not_journaled', 'number_clash', 'in_doubt', 'return_not_booked', 'late_sales',
+  ]
+  for (const [lang, cat] of Object.entries({ en, bg, de, mk })) {
+    it(`${lang}: each has words, in the language`, () => {
+      expect(REASONS.filter(r => !teOf(cat)(`serverStatus.kept.reason.${r}`))).toEqual([])
+      if (lang !== 'en') expect(REASONS.filter(r => at(cat, `serverStatus.kept.reason.${r}`) === at(en, `serverStatus.kept.reason.${r}`))).toEqual([])
+    })
+  }
+})

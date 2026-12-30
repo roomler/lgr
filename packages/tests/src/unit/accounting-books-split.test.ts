@@ -64,6 +64,14 @@ describe('who holds an entry', () => {
     expect(split[4].importKey.endsWith('#2')).toBe(true)
     expect(whole.every(p => p.ownerOrgId === undefined)).toBe(true)
   })
+
+  it('a home that is no store holds the share of a store it keeps, under that store\'s name (#1718)', () => {
+    const kept = [{ ...branches[0], orgId: 'moving', shareAtHome: true }, branches[1]]
+    const split = planMonth(month, kept, HOME)
+    expect(split.map(p => p.ownerOrgId)).toEqual([HOME, STORE, HOME, HOME, HOME])
+    expect(split.map(p => p.branchOrgId)).toEqual(['moving', STORE, undefined, undefined, undefined])
+    expect(split.map(p => p.importKey)).toEqual(planMonth(month, branches, HOME).map(p => p.importKey))
+  })
 })
 
 describe('which contact a partner analytic finds', () => {

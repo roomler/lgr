@@ -654,6 +654,10 @@
   content: "\F081F";
 }
 
+.mdi-folder-download::before {
+  content: "\F024D";
+}
+
 .mdi-folder-multiple::before {
   content: "\F0253";
 }

@@ -52,10 +52,12 @@
       <!-- #1553: nothing was ever sent of it, so nobody looks at the device: it has no receipt, and can have one while its session is open. -->
       <v-alert v-if="doc.row.fiscal.notSent" type="warning" variant="tonal" class="mb-4" data-testid="receipt-not-sent">
         {{ $t(doc.row.fiscal.printableBy ? 'cashRegister.receipt.notSent' : 'cashRegister.receipt.notSentClosed') }}
+        <SaleNumberDevice :device="doc.row.fiscal.numberOf" :printable="!!doc.row.fiscal.printableBy" />
         <div v-if="canPrintLater || canSayByHand" class="mt-2 d-flex flex-wrap ga-2">
           <v-btn v-if="canPrintLater" size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printingLater" data-testid="receipt-print-later" @click="printLater">{{ $t('cashRegister.receipt.printLater') }}</v-btn>
           <v-btn v-if="canSayByHand" size="small" variant="outlined" :disabled="printingLater" class="by-hand" data-testid="receipt-by-hand" @click="openByHand">{{ $t('cashRegister.byHand.button') }}</v-btn>
         </div>
+        <ByHandFirst ref="byHandFirst" />
       </v-alert>
       <!-- #1583: sent, and the printer did not print it: no printing later here, but a person may have printed it by hand. -->
       <v-alert v-else-if="doc.row.fiscal.failedReceipt && (!doc.row.fiscal.alsoPrinted || doc.row.fiscal.alsoPrinted.said)" type="warning" variant="tonal" class="mb-4" data-testid="receipt-failed">
@@ -180,6 +182,7 @@
               <div class="text-caption text-medium-emphasis">{{ $t('cashRegister.filters.fiscalState') }}</div>
               <!-- #1583: never "Printed" alone, which reads as LGR's. -->
               <div data-testid="journal-document-fiscal-state">{{ $t(doc.row.fiscal.byHand ? 'cashRegister.byHand.state' : `cashRegister.fiscalState.${doc.row.fiscal.state}`) }}</div>
+              <ByHandBack v-if="doc.row.fiscal.byHandBack && canSettle && !doc.row.fiscal.numberCited" :org-url="orgUrl" :id="id" @done="load" />
             </v-col>
             <v-col v-if="doc.row.reference" cols="12" sm="6" md="3"><div class="text-caption text-medium-emphasis">{{ $t('cashRegister.columns.reference') }}</div><div>{{ doc.row.reference }}</div></v-col>
             <!-- FR-23: the invoice a payment's receipt took money for, or the credit note a refund's storno gave it back on. -->
@@ -310,6 +313,9 @@ import ByHandDialog from './ByHandDialog.vue'
 import { httpClient } from '../../composables/useHttpClient'
 import { useCurrency } from '../../composables/useCurrency'
 import { useSnackbar } from '../../composables/useSnackbar'
+import ByHandFirst from './ByHandFirst.vue'
+import ByHandBack from './ByHandBack.vue'
+import SaleNumberDevice from './SaleNumberDevice.vue'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
 import { canStornoJournalRow } from '../../cash-register/storno'
 import { can } from 'config/access'
@@ -437,10 +443,12 @@ function onByHand() {
   void load()
 }
 const printingLater = ref(false)
+const byHandFirst = ref<InstanceType<typeof ByHandFirst>>()
 async function printLater() {
+  if (doc.value?.row.fiscal.printerAway && !(await byHandFirst.value?.ask())) return // #1712
   printingLater.value = true
   try {
-    const r = await printReceiptLater(props.orgUrl, props.id)
+    const r = await printReceiptLater(props.orgUrl, props.id, !!doc.value?.row.fiscal.printerAway)
     sayOfSettle(() => (r.printed ? showSuccess(t('cashRegister.receipt.printedLater')) : showSnackbar(saleReceiptMessage(t, r.document?.row?.fiscal, r.receiptError), 'error', 12000)))
   } catch (e: any) {
     const refusal = receiptRefusalMessage(t, e, t('common.operationFailed'))

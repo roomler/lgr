@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * `bun run scripts/seed-fieldtest.ts --org lgr-fieldtest-<name> [--seed 1] [--preset small|regal]
+ * `bun run scripts/seed-fieldtest.ts --org lgr-fieldtest-<name> [--seed 1] [--preset small|regal|shop]
  *    [--server <url>] [--replace] [--execute]` — the synthetic field-test org (FR-20.112, plan T-2).
  *
  * The one data source a throwaway instance gets (FR-20.113, AC 45): shaped and sized like regal-pz,
@@ -29,7 +29,10 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { connectDB, disconnectDB, mongoose } from '../packages/db/src/connection.js'
 import { requireUniqueIndexes } from './lib/require-indexes.js'
-import { Contact, Identity, Org, Product, ProductCategory, Sequence, Tag, User, Warehouse } from '../packages/db/src/models/index.js'
+import {
+  Account, Contact, FiscalPeriod, FiscalYear, Identity, JournalEntry, Org, Product, ProductCategory, Sequence, Tag, User,
+  VatRegisterEntry, Warehouse,
+} from '../packages/db/src/models/index.js'
 import { activateMembership, register } from '../packages/services/src/biz/auth.service.js'
 import { IdentityError } from '../packages/services/src/biz/identity/identity.service.js'
 import { isLinkedMaster } from '../packages/services/src/biz/node/link.js'
@@ -37,7 +40,7 @@ import { initServiceContext } from '../packages/services/src/context.js'
 import { createMongoRepositories } from '../packages/dal-mongo/src/index.js'
 import { assertScriptHome } from './lib/home-guard.js'
 import {
-  CATEGORIES, FIELDTEST_SLUG, PRESETS, contacts as genContacts, documents as genDocuments,
+  CATEGORIES, FIELDTEST_SLUG, PRESETS, booksEntries, contacts as genContacts, documents as genDocuments,
   products as genProducts, stream,
 } from './lib/fieldtest-data.ts'
 
@@ -189,8 +192,49 @@ for (let i = 0; i < contacts.length; i += 1000) {
     addresses: [{ type: 'billing', street: c.street, city: c.city, country: 'BG', isDefault: true }], isActive: true,
   })))
 }
+if (preset.books) await writeBooks(preset.books.entries, preset.books.vatRows)
 console.log(`Phase 1: org ${slug} (${orgId}), ${products.length} products, ${tagValues.length} tags, ${contacts.length} contacts`)
+if (preset.books) console.log(`Books: ${preset.books.entries} journal entries, ${preset.books.vatRows} VAT register rows`)
 await disconnectDB()
+
+/** The books' rows, straight to the database: they are there to be moved, counted and digested, and nothing posts them. */
+async function writeBooks(entries: number, vatRows: number): Promise<void> {
+  const start = new Date(Date.now() - 400 * 86_400_000)
+  const end = new Date(Date.now() + 400 * 86_400_000)
+  const year = await FiscalYear.create({ orgId, name: 'FT books', startDate: start, endDate: end, status: 'open' } as any)
+  const period = await FiscalPeriod.create({ orgId, fiscalYearId: year._id, name: 'FT books', number: 1, startDate: start, endDate: end, status: 'open' } as any)
+  const accounts = await Account.insertMany([
+    { orgId, code: 'FT-1', name: 'FT debit', type: 'asset', subType: 'current' },
+    { orgId, code: 'FT-2', name: 'FT credit', type: 'liability', subType: 'current' },
+  ] as any[])
+  const rows = booksEntries(seed, entries)
+  for (let i = 0; i < rows.length; i += 1000) {
+    await JournalEntry.insertMany(rows.slice(i, i + 1000).map(r => {
+      const total = r.cents.slice(0, 4).reduce((a, c) => a + c, 0) / 100
+      return {
+        orgId, entryNumber: r.number, date: new Date(Date.now() - r.daysAgo * 86_400_000), fiscalPeriodId: period._id,
+        description: `Field test entry ${r.number}`, type: 'standard', status: 'posted', totalDebit: total, totalCredit: total, createdBy: user._id,
+        lines: r.cents.map((c, n) => {
+          const [debit, credit] = n < 4 ? [c / 100, 0] : [0, c / 100]
+          return {
+            accountId: accounts[n < 4 ? 0 : 1]._id, description: `Field test line ${n + 1} of ${r.number}`,
+            debit, credit, currency: 'EUR', exchangeRate: 1, baseDebit: debit, baseCredit: credit,
+          }
+        }),
+      }
+    }) as any[])
+  }
+  for (let i = 0; i < vatRows; i += 2000) {
+    await VatRegisterEntry.insertMany(Array.from({ length: Math.min(2000, vatRows - i) }, (_, k) => {
+      const n = i + k
+      const date = new Date(Date.now() - (n % 365) * 86_400_000)
+      return {
+        orgId, period: date.toISOString().slice(0, 7), side: n % 2 ? 'sales' : 'purchase', ledger: 'books', rowNo: n + 1, docTypeCode: '01',
+        docNumber: String(9_000_000_000 + n), docDate: date, partnerName: 'Field test partner', description: 'Field test row',
+      }
+    }) as any[])
+  }
+}
 
 if (!args.server) {
   console.log('No --server: documents and files not created.')
@@ -304,27 +348,44 @@ async function flush(): Promise<void> {
   batch.length = 0
 }
 
+/**
+ * One file of the server's own rendering. It changes nothing there, so a request that was cut, or a renderer that was
+ * busy, is asked again: one cut PDF ended a whole seed of the preset `shop` after 19 minutes (2026-12-28).
+ */
+async function rendered(what: string, path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    let why: string
+    try {
+      const res = await fetch(`${base}/api${o}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(120_000) })
+      if (res.ok) return new Uint8Array(await res.arrayBuffer())
+      why = `→ ${res.status}`
+      if (res.status < 500) attempt = 3
+    } catch (e) {
+      why = `was cut: ${e instanceof Error ? e.message : String(e)}`
+    }
+    if (attempt >= 3) throw new Error(`${what} ${why}`)
+    console.log(`${what} ${why.slice(0, 120)}; asked again`)
+    await new Promise(resolve => setTimeout(resolve, 2_000))
+  }
+}
+
 for (let i = 0; i < preset.files; i++) {
   let bytes: Uint8Array
   let name: string
   let docDate: string
   if (i < pdfCount) {
     const inv = issued[i % issued.length]
-    const res = await fetch(`${base}/api${o}/invoicing/export/${inv.id}?format=pdf&locale=bg`, { headers: { authorization: `Bearer ${token}` } })
-    if (!res.ok) throw new Error(`invoice PDF → ${res.status}`)
-    bytes = new Uint8Array(await res.arrayBuffer())
+    bytes = await rendered('invoice PDF', `/invoicing/export/${inv.id}?format=pdf&locale=bg`)
     name = `lgr-invoice-${String(i + 1).padStart(5, '0')}.pdf`
     docDate = inv.issueDate
   } else {
     const endOffset = ((i - pdfCount) % span) + 1
     const end = day(endOffset)
-    const res = await fetch(`${base}/api${o}/invoicing/export/kind/outgoing`, {
+    bytes = await rendered('register export', '/invoicing/export/kind/outgoing', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ format: 'xlsx', mode: i % 2 ? 'compact' : 'detailed', startDate: day(endOffset + ((i * 7) % 14)), endDate: end, locale: 'bg' }),
     })
-    if (!res.ok) throw new Error(`register export → ${res.status}`)
-    bytes = new Uint8Array(await res.arrayBuffer())
     name = `lgr-register-${String(i + 1).padStart(5, '0')}.xlsx`
     docDate = end
   }

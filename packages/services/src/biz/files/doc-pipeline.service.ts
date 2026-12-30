@@ -1,3 +1,4 @@
+import { errorWords } from '../duplicate-words.js'
 import { DocFile, File as FileModel, Warehouse, Invoice, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
@@ -5,12 +6,17 @@ import { commitDocuments, userIdOf } from '../doc-import/commit.js'
 import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
 import { duplicateResultFor } from '../doc-import/duplicate-view.js'
 import { DRAFT_HERE } from '../doc-import/duplicate-view.js'
+import { REPLACED_SINCE, asksWhose, findMovementsOf } from '../doc-import/dedupe.js'
+import { importKey } from '../doc-import/import-claim.js'
+import { takenNumberOf } from '../doc-import/persist.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
-import type { ImportTarget, DocKind } from '../doc-import/types.js'
-import { DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
+import { standingOf } from '../doc-import/standing.js'
+import type { DocKind, DuplicateHit, ImportTarget } from '../doc-import/types.js'
+import { keepWithMovements, letGo } from './doc-keep.js'
+import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
 import { ocrDocument, isStaleBooking } from './doc-store.service.js'
 import { draftFromLayoutText } from '../doc-import/parse-table.js'
 import { findTillOverlap, loadCommittedTillDay, tillOverlapWarning, type TillDay } from '../doc-import/till-overlap.js'
@@ -136,7 +142,7 @@ async function resolveDefaultWarehouseId(orgId: string): Promise<string | undefi
 /** Build the engine AnalyzeItem for a DocFile — OCR-if-needed for PDFs, parse the sheet for xlsx,
  *  carry the filename-derived kind hint. Returns the (possibly re-read) extractedText inline. */
 async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promise<any> {
-  const item: any = { fileId: String(doc.fileId), filename: doc.originalName }
+  const item: any = { fileId: String(doc.fileId), filename: doc.originalName, booked: doc.committedIds }
   if (isXlsx(doc.originalName)) {
     const buf = Buffer.from(await Bun.file(resolveStored(doc.currentPath, orgId)).arrayBuffer())
     item.parsed = await parseSpreadsheet(buf as any)
@@ -219,12 +225,14 @@ export function arithmeticOf(doc: { extractedText?: string; status?: string }, a
 function docSummary(doc: any, target: ImportTarget | null, a: any) {
   const perLine: any[] = a?.diagnostics?.perLine || []
   const matched = perLine.filter((l: any) => l.matched).length
-  const warnings: string[] = a?.diagnostics?.warnings || []
   const error = a?.error
   const duplicate = !!a?.duplicate
   // A re-analyzed committed doc reuses its stale pre-commit analysis — never offer it again. A
   // superseded one is settled too: its content is already booked under the document that won.
   const alreadyCommitted = doc.status === 'committed' || doc.status === 'superseded'
+  // #1700: „duplicate" alone would answer what the review asks. ⚠ Whole: `duplicate-view#duplicateFor` cuts it for who may not read it.
+  const asked = !alreadyCommitted && asksWhose(a?.duplicate?.reason) ? [`${a.duplicate.reason} (${a.duplicate.number})`] : []
+  const warnings: string[] = [...asked, ...(a?.diagnostics?.warnings || [])]
   // Pair each diagnostic with the mapped line it produced. Index alignment is NOT safe: a movement
   // re-emits its lines as [...positive, ...negative] and an order-split invoice pushes several
   // lines for one diagnostic, so match on the source text and fall back to position.
@@ -277,6 +285,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
     matched, total: perLine.length, unmatched: perLine.length - matched,
     warnings, duplicate, committed: alreadyCommitted, uncertain: !!a?.uncertain, error,
     lines, hasBlocking, arithmetic, readFrom: from, noTotal,
+    // #1763: the deliveries entered by hand that the question is about, for a person to say which is this one.
+    ...(!alreadyCommitted && a?.duplicate?.hand?.length ? { hand: a.duplicate.hand } : {}),
     // #1602: lines whose stated cost is not certain and stands beside the average they keep: a person may take it.
     statedCosts: mappedLines.filter(l => l?.statedCost > 0).length,
     // Booked, but from DIFFERENT bytes than the ones on disk now. Not a duplicate to shrug at — a
@@ -290,6 +300,53 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
     recommended: !!a?.mapped && !error && !duplicate && !alreadyCommitted && !hasBlocking && !noTotal
       && perLine.length > 0 && matched === perLine.length,
   }
+}
+
+/**
+ * #1818: a document that lost to another one, where that one's booking was taken back since: it can be booked now, or a
+ * person is asked. ⚠ Asked live, not written by the removal: a document can have lost before #1818, or a person can have
+ * taken the other one back in Movements. Answers whether it is so, and says it on `doc`, which the caller saves or does not.
+ * ⚠ Ticked by itself only where a removal took the other one back (`replacedSince`). A sale whose number stays taken is not free.
+ */
+async function isFreeAgain(orgId: string, doc: any): Promise<boolean> {
+  const a = doc.analysis
+  if (doc.status !== 'superseded' || !a?.mapped) return false
+  const found = await standingOf(orgId, a.target, a.mapped, a.extraMovements, { fileId: String(doc.fileId ?? ''), booked: doc.committedIds })
+  if (found && !(found.is === 'unfinished' && asksWhose(found.hit.reason))) return false
+  if (await sayTaken(orgId, a.target, a)) return false
+  const duplicate = found?.hit ?? await replacedSince(orgId, doc, a.target, a) ?? null
+  doc.status = 'analyzed'
+  doc.analysis = { ...a, duplicate }
+  return true
+}
+
+/**
+ * #1818: a file that lost to another booking which is not in its way any more, and no removal of a document took that one back: a person
+ * voided it, or changed it. They may have entered its goods in another way, and a bill or a till day is not looked for by its goods: the
+ * file can be ticked, and is not ticked by itself. `a`: the analysis at hand; one that reads another document now lost to nothing.
+ */
+async function replacedSince(orgId: string, doc: any, target: ImportTarget, a: any): Promise<DuplicateHit | undefined> {
+  const was = doc.analysis
+  if (doc.status === 'committed' || !was?.mapped || importKey(was.target, was.mapped) !== importKey(target, a.mapped)) return undefined
+  if (String(was.duplicate?.reason ?? '').startsWith(REPLACED_SINCE)) return was.duplicate
+  if (doc.status !== 'superseded') return undefined
+  const undone = target === 'movement' ? (await findMovementsOf(orgId, [a.mapped, ...(a.extraMovements ?? [])])).undone : []
+  if (undone.some(m => !doc.supersededBy || m.movementNumber === doc.supersededBy)) return undefined
+  return { id: '', number: doc.supersededBy || doc.docNumber, status: 'voided', reason: REPLACED_SINCE }
+}
+
+/** #1818: says on `a` why a sale cannot be booked whose number a voided document keeps. Asked as it is shown, and never stored. */
+async function sayTaken(orgId: string, target: ImportTarget | null, a: any): Promise<boolean> {
+  const taken = target === 'sales_invoice' && !a?.error ? await takenNumberOf(orgId, a?.mapped) : null
+  if (taken) Object.assign(a, { error: taken }, String(a.duplicate?.reason).startsWith(REPLACED_SINCE) ? { duplicate: null } : {})
+  return !!taken
+}
+
+/** #1818: what its stored analysis does not say, and stands now. Answers whether it is free again (`isFreeAgain`). */
+async function sayNow(orgId: string, doc: any): Promise<boolean> {
+  if (doc.status === 'superseded') return isFreeAgain(orgId, doc)
+  if (doc.status !== 'committed') await sayTaken(orgId, doc.analysis?.target, doc.analysis)
+  return false
 }
 
 /** OCR-if-needed → analyze via the engine → persist the mapped form + diff on the DocFile. */
@@ -307,12 +364,14 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
   if (!ctx.warehouseId) ctx.warehouseId = await resolveDefaultWarehouseId(orgId)
 
   const [analyzed] = await analyzeDocuments(orgId, target, [item], ctx)
+  analyzed.duplicate ??= await replacedSince(orgId, doc, target, analyzed)
   doc.analysis = analysisRecord(target, analyzed, (item.draft || item.deterministic) ? 'parsed' : 'llm') as any
   doc.status = 'analyzed'
   await doc.save()
+  await sayTaken(orgId, target, analyzed)
   createAuditEntry({ orgId, userId, action: 'analyze', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'docKind', oldValue: null, newValue: analyzed.docKind }, { field: 'lines', oldValue: null, newValue: (analyzed.diagnostics?.perLine || []).length }] })
   const from = readFrom(doc, item.draft || item.deterministic ? 'parsed' : 'llm')
-  return { target, analyzed, readFrom: from, noTotal: noTotalOf(from, analyzed) }
+  return { target, analyzed, readFrom: from, noTotal: noTotalOf(from, analyzed), staleBooking: isStaleBooking(doc) && target === 'movement' }
 }
 
 /**
@@ -343,6 +402,7 @@ export async function storedAnalyses(
   if (filter.docType) q.docType = filter.docType
   if (filter.status) q.status = filter.status
   const docs = inProcessingOrder(await DocFile.find(q))
+  for (const doc of docs) await sayNow(orgId, doc)
 
   // What the committed ones booked, resolved in two queries rather than one per document.
   const ids = docs.flatMap((d: any) => (d.committedIds || []).map(String))
@@ -396,12 +456,14 @@ export async function analyzeDocFilesBatch(
       // Reuse a prior analysis unless forced — skips the ~50s sidecar draft. The stored target is
       // what it was analyzed AS, which for a store_operations export is not derivable from docType.
       if (!opts.force && doc.status !== 'uploaded' && (doc.analysis as any)?.mapped) {
+        if (await sayNow(orgId, doc)) await DocFile.updateOne({ orgId, _id: doc._id, status: 'superseded' }, { $set: { status: 'analyzed', 'analysis.duplicate': doc.analysis.duplicate }, $unset: { supersededBy: 1 } })
         return { ...docSummary(doc, (doc.analysis as any).target || declared, doc.analysis), reused: true }
       }
       const item = await buildAnalyzeItem(orgId, userId, doc)
       target = targetForItem(declared, item)
       const ctx: AnalyzeContext = defaultWh ? { warehouseId: defaultWh } : {}
       const [a] = await analyzeDocuments(orgId, target, [item], ctx)
+      a.duplicate ??= await replacedSince(orgId, doc, target, a)
       const record = analysisRecord(target, a, (item.draft || item.deterministic) ? 'parsed' : 'llm')
       // Never walk a COMMITTED document back to 'analyzed': it is already booked, and showing it
       // as pending invites a second commit. Re-analysis refreshes the analysis, not the state.
@@ -413,9 +475,10 @@ export async function analyzeDocFilesBatch(
       createAuditEntry({ orgId, userId, action: 'analyze', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'docKind', oldValue: null, newValue: a.docKind }, { field: 'lines', oldValue: null, newValue: (a.diagnostics?.perLine || []).length }] })
       // draftSource lives on the persisted record, so a FRESH analysis reported it as undefined
       // while a reused one carried it — the same document, two different answers.
+      if (doc.status !== 'committed') await sayTaken(orgId, target, a)
       return docSummary(doc, target, { ...a, draftSource: record.draftSource })
     } catch (e: any) {
-      return docSummary(doc, target, { error: String(e?.message || e) })
+      return docSummary(doc, target, { error: errorWords(e) })
     } finally {
       onProgress?.(++done, total, doc.docNumber)
     }
@@ -453,10 +516,10 @@ export async function analyzeDocFilesBatch(
 }
 
 /** The engine CommitItem for a DocFile's stored analysis. */
-function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }) {
+function commitItemFor(doc: any, opts: CommitDocOptions) {
   const a: any = doc.analysis
   return {
-    fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
+    fileId: String(doc.fileId), booked: doc.committedIds, another: opts.another, mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
     options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false, takeStatedCosts: opts.takeStatedCosts ?? false },
   }
 }
@@ -473,13 +536,20 @@ async function stampCommitted(orgId: string, userId: string, doc: any, result: a
     committedChecksum: doc.currentChecksum, committedVersion: doc.version,
   }
   const ids = ((result.ids?.length ? result.ids : [result.id]) as (string | undefined)[]).filter(Boolean) as string[]
-  if (ids.length) set.committedIds = ids
+  let party: unknown
+  if (ids.length) {
+    set.committedIds = ids
+    // #1714: whom it named, before any person changes it.
+    const booked: any = target === 'movement' ? await StockMovement.findOne({ orgId, _id: ids[0] }, { contactId: 1 }).lean() : await Invoice.findOne({ orgId, _id: ids[0] }, { contactId: 1 }).lean()
+    party = booked?.contactId
+    if (party) set.committedContactId = party
+  }
   if (newMarkers.length) set.markers = Array.from(new Set([...(doc.markers || []), ...newMarkers]))
   // Products this import created — recorded so a later removal reverses exactly those, never a
   // name-match guess (see doc-delete.service).
   if (result.createdProductIds?.length) set.createdProductIds = Array.from(new Set([...(doc.createdProductIds || []).map(String), ...result.createdProductIds]))
   createAuditEntry({ orgId, userId, action: 'commit', module: 'files', entityType: 'DocFile', entityId: String(doc._id), entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'id', oldValue: null, newValue: result.id }, { field: 'number', oldValue: null, newValue: result.issuedNumber || result.number }] })
-  await DocFile.updateOne({ orgId, _id: doc._id }, { $set: set })
+  await DocFile.updateOne({ orgId, _id: doc._id }, { $set: set, $unset: { supersededBy: 1, ...(ids.length && !party ? { committedContactId: 1 } : {}) } })
 }
 
 /**
@@ -501,7 +571,12 @@ async function stampSuperseded(orgId: string, userId: string, doc: any, result: 
   await DocFile.updateOne({ orgId, _id: doc._id }, { $set: { status: 'superseded' as const, supersededBy: result.number ?? null } })
 }
 
-export interface CommitDocOptions { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }
+export interface CommitDocOptions {
+  convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean
+  /** #1763: a person's answers about the deliveries entered by hand, by id: `same` is this one, or its parts together (#1770), and nothing is booked; `another` are not. */
+  same?: string | string[]
+  another?: string[]
+}
 
 /**
  * #1563: what is in the system is this very file's own, and the server stopped before the file was stamped: the file
@@ -515,6 +590,8 @@ async function ownBooking(orgId: string, doc: any, result: any): Promise<boolean
 /** Commit a document's stored analysis via the engine (book stock / issue doc) and stamp it. It is claimed (`withDocClaim`). */
 async function commitClaimed(orgId: string, by: string | ImportActor, doc: any, opts: CommitDocOptions, claim: DocClaim) {
   const a: any = doc.analysis, userId = userIdOf(by)
+  const same = [opts.same ?? []].flat()
+  if (same.length) return keepWithMovements(orgId, userId, doc, same, opts.another ?? [], claim)
   let [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)], undefined, claim.hold)
   const own = await ownBooking(orgId, doc, result)
   if (own && !result!.unfinished) {
@@ -541,6 +618,15 @@ export async function commitDocFile(orgId: string, by: string | ImportActor, doc
   }
 }
 
+/** #1763: the paper is no longer kept with the delivery entered by hand. Null: the organisation has no such document. */
+export async function letGoDocFile(orgId: string, userId: string, docFileId: string) {
+  if (!/^[0-9a-f]{24}$/i.test(docFileId) || !await DocFile.exists({ orgId, _id: docFileId })) return null
+  return withDocClaim(orgId, docFileId, (doc, claim) => letGo(orgId, userId, doc, claim)).catch((e) => {
+    if (e instanceof DocFileBusyError || e instanceof DocClaimLostError) return { ok: false as const, code: e.code, error: e.message }
+    throw e
+  })
+}
+
 /**
  * Batch OCR — extract text for every selected PDF that has none yet, in the canonical order.
  * Analyze does this on demand anyway; this exists so the step can be run (and watched) on its own.
@@ -560,7 +646,7 @@ export async function ocrDocFilesBatch(
       const r = await ocrDocument(orgId, userId, String(doc._id))
       return { docFileId: String(doc._id), docNumber: doc.docNumber, ok: true, chars: (r.docFile.extractedText || '').length, docDate: r.docFile.docDate, docType: r.docFile.docType }
     } catch (e: any) {
-      return { docFileId: String(doc._id), docNumber: doc.docNumber, ok: false, error: String(e?.message || e) }
+      return { docFileId: String(doc._id), docNumber: doc.docNumber, ok: false, error: errorWords(e) }
     } finally {
       onProgress?.(++done, total, doc.docNumber)
     }
@@ -577,7 +663,7 @@ export async function ocrDocFilesBatch(
 export async function commitDocFilesBatch(
   orgId: string, by: string | ImportActor, docFileIds: string[],
   /** `takeStatedCosts`: the documents whose costs that are not certain a person took (#1602). */
-  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: string[] } = {},
+  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: string[]; hand?: Array<{ docFileId: string; movementId: string; same: boolean }> } = {},
   onProgress?: (done: number, total: number, label: string) => void,
 ) {
   const userId = userIdOf(by)
@@ -616,11 +702,12 @@ export async function commitDocFilesBatch(
         }
       }
       if (!a?.mapped) return { docFileId: id, docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }
-      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id) }, claim)
-      return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
+      const answers = (opts.hand ?? []).filter(h => h.docFileId === id)
+      const result: any = await commitClaimed(orgId, by, doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(id), same: answers.filter(h => h.same).map(h => h.movementId), another: answers.filter(h => !h.same).map(h => h.movementId) }, claim)
+      return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.kept ? { kept: true, differs: result.differs } : {}), ...(result?.code && !result.refused ? { code: result.code } : {}), ...(result?.hand ? { hand: result.hand } : {}), ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
       }))
     } catch (e: any) {
-      results.push({ docFileId: id, docNumber: listed?.docNumber, ok: false, ...(e instanceof DocFileBusyError ? { code: e.code } : {}), error: String(e?.message || e) })
+      results.push({ docFileId: id, docNumber: listed?.docNumber, ok: false, ...(e instanceof DocFileBusyError ? { code: e.code } : {}), error: errorWords(e) })
     } finally {
       onProgress?.(++done, total, listed?.docNumber || id)
     }

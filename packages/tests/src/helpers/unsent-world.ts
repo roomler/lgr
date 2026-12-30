@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { Invoice } from 'db/models'
+import { Invoice, POSSession, StockLevel } from 'db/models'
 import type { TillWorld } from './till-world'
 
 /** #1553: till sales nothing was ever sent of to the printer, in both states a crash leaves, and what a person does about them. */
@@ -9,6 +9,28 @@ export const read = (id: unknown): Promise<any> => Invoice.findById(id).lean().e
 export const printed = (w: TillWorld) => w.sim!.receipts.filter(r => !r.voided).length
 export const opens = (w: TillWorld) => w.sim!.executed.filter(c => c.cmd === 0x90).length
 export const print = (w: TillWorld, id: string, as?: string) => w.call('POST', `/cash-register/documents/${id}/print-receipt`, undefined, undefined, as)
+/** #1712: the same by whoever said first that the device printed none by hand. */
+export const printNoneByHand = (w: TillWorld, id: string) => w.call('POST', `/cash-register/documents/${id}/print-receipt`, { noReceiptByHand: true })
+
+/**
+ * #1712: LGR has printed a fiscal receipt in this shop before: a sale of an earlier session, closed since. The till's own session,
+ * its stock and the paper of the simulated device are as they were.
+ */
+export async function printedBefore(w: TillWorld): Promise<string> {
+  const session: any = await POSSession.findById(w.sessionId).lean().exec()
+  const levels: any[] = await StockLevel.find({ orgId: w.oid }).lean().exec()
+  const id = String((await w.sell(1, {}, 'of-an-earlier-session')).json.transaction._id)
+  const earlier = { ...session, _id: new Invoice.base.Types.ObjectId(), sessionNumber: `${session.sessionNumber}-0`, status: 'closed' }
+  delete earlier.clientKey
+  await POSSession.collection.insertOne(earlier)
+  await POSSession.collection.replaceOne({ _id: session._id }, session)
+  for (const level of levels) await StockLevel.collection.replaceOne({ _id: level._id }, level)
+  await Invoice.updateOne({ _id: id }, { $set: { 'register.sessionId': earlier._id } })
+  expect((await read(id)).register.fiscal.state).toBe('printed')
+  w.sim!.executed.length = 0
+  w.sim!.receipts.length = 0
+  return id
+}
 
 /** A sale of 12 whose process ended before the write `where` names. Its lease lapsed, unless `live`. */
 export async function dead(w: TillWorld, o: { where?: (u: any) => boolean; live?: boolean; office?: boolean; key?: string } = {}): Promise<string> {

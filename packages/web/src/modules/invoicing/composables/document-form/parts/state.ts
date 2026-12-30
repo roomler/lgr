@@ -20,15 +20,23 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaymentMethods } from 'ui-shared/composables/usePaymentMethods'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import type { StoredDocument } from '../document-payload'
+import type { InvoiceDiscount } from '../note-discount'
 import { useInvoiceLineColumns, type LineColumnControls } from 'ui-shared/composables/useInvoiceLineColumns'
 import { useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { listProducts } from '../../../api/products'
+import { getDocument } from '../../../api/documents'
 import { useProductUnits } from 'ui-shared/composables/useProductUnits'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { rememberedSetting } from 'ui-shared/composables/useUserDefaults'
 import { billUpdateMemory, billUpdateOffered, foreignBillCurrencyOf, isReceiptLinked } from '../bill-update-offer'
 import type { DocumentTypeConfig } from '../types'
+import { newDocumentKey } from '../useDocumentRouteKey'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import type { CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
+
+/** #1815: a payment, a receipt of it or a due date moves an issued document among these, and nobody edited it. */
+const ISSUED_STATUSES = ['sent', 'received', 'partially_paid', 'paid', 'overdue']
 
 export type Line = Record<string, any>
 
@@ -54,6 +62,10 @@ export interface DocFormReactive {
   lines: Line[]
   /** #1537: the rule of the invoice a new note corrects (`config/line-rounding`); null on any other document. */
   sourceRoundsLines: boolean | null
+  /** The discount of the whole document, in its currency (#1784). */
+  documentDiscount: number
+  /** The discount of the invoice a note corrects, which the note takes a share of (#1789); null where it has none. */
+  invoiceDiscount: InvoiceDiscount | null
 }
 
 export function emptyBillingAddress() {
@@ -78,6 +90,8 @@ export function useFormState(config: DocumentTypeConfig) {
   )
 
   const isEdit = computed(() => !!route.params.id)
+  /** #1808: `load.ts#loadDocument`, which is built after the guard that asks for it. */
+  const reader = { load: async (): Promise<unknown> => undefined, keptBack: () => {} }
 
   // ── refs / collections ──
   const formRef = ref<any>()
@@ -242,6 +256,8 @@ export function useFormState(config: DocumentTypeConfig) {
     tags: [],
     lines: [emptyLine()],
     sourceRoundsLines: null,
+    documentDiscount: 0,
+    invoiceDiscount: null,
   })
 
   /**
@@ -251,6 +267,9 @@ export function useFormState(config: DocumentTypeConfig) {
   const roundsLines = computed(() => (isEdit.value
     ? documentRoundsLines(invoiceData.value)
     : form.sourceRoundsLines ?? lineRoundingOf(appStore.currentOrg)))
+
+  /** The document as it was read, on an edit: what a discounted one's totals are while nobody changed it (#1784). */
+  const storedDocument = computed<StoredDocument | null>(() => (isEdit.value ? invoiceData.value : null))
 
   // ── the article's codes for their two line columns (`line-product-codes.ts`): read only while one is shown ──
   const lineCodes = useLineProductCodes({
@@ -284,32 +303,7 @@ export function useFormState(config: DocumentTypeConfig) {
     },
   })
 
-  // ── pending changes ──
-  const { markSaved, markLoaded, isDirty: formDiffersFromStored, tryRestore } = usePendingChanges({
-    appId: 'invoicing',
-    entityType: config.pendingEntityType,
-    icon: config.pendingIcon,
-    getFormData: () => ({ ...form, lines: [...form.lines] }),
-    getPreviewFields: () => [
-      { label: t('common.date'), value: form.issueDate || '' },
-      { label: t('common.currency'), value: form.currency || '' },
-    ],
-    setFormData: (data) => {
-      Object.assign(form, data)
-      // A draft from before a typed price was pinned: its trail says the person set this price.
-      for (const l of form.lines) if (l.priceExplanation?.some((s: any) => s.type === 'override')) l.pricePinned = true
-    },
-    isEdit: () => isEdit.value,
-    entityId: () => route.params.id as string,
-  })
-
-  const rules = { required: (v: string) => !!v || t('validation.required') }
-
-  function orgUrl() {
-    return `/org/${appStore.currentOrg?.id}`
-  }
-
-  // ── the print notes, and whether the form differs from what is stored ──
+  // ── the print notes ──
   /**
    * Free text printed under the number block. Kept outside `form` (it is edited from the
    * export panel, not from the field grid) but stored with the document all the same, so a
@@ -325,6 +319,46 @@ export function useFormState(config: DocumentTypeConfig) {
    * invoice's header note has no place on them.
    */
   const companionNote = ref('')
+
+  // ── pending changes ──
+  const { markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
+    appId: 'invoicing',
+    entityType: config.pendingEntityType,
+    icon: config.pendingIcon,
+    // #1801: the two print notes with them. They live outside `form`, and what was typed there was neither asked about nor kept.
+    getFormData: () => ({ ...form, lines: [...form.lines], printNote: printNote.value, companionNote: companionNote.value }),
+    // What tells it from another of its kind: its number, its party, its first article.
+    getPreviewFields: () => [
+      { label: t('invoicing.invoiceNumber'), value: invoiceNumber.value },
+      { label: t(config.partyLabelKey), value: selectedContact.value?.companyName || '' },
+      { label: t('common.description'), value: firstLineText(form.lines) },
+    ],
+    setFormData: ({ printNote: printed, companionNote: companion, ...data }) => {
+      Object.assign(form, data)
+      // Not in an entry from before #1801: the document's own then stay as they were read.
+      if (printed !== undefined) printNote.value = printed
+      if (companion !== undefined) companionNote.value = companion
+      // A draft from before a typed price was pinned: its trail says the person set this price.
+      for (const l of form.lines) if (l.priceExplanation?.some((s: any) => s.type === 'override')) l.pricePinned = true
+    },
+    isEdit: () => isEdit.value,
+    entityId: () => route.params.id as string,
+    // #1808: a kept edit goes over the document as it is now, and says when somebody changed or issued it since.
+    record: { load: () => reader.load(), read: async () => (await getDocument(String(route.params.id))).invoice,
+      heldAs: { supplierInvoiceNumber: 'reference', documentDiscount: 'discountTotal', validUntil: 'dueDate', invoiceDiscount: null, sourceRoundsLines: null },
+      statusOf: status => (ISSUED_STATUSES.includes(status) ? 'issued' : status),
+      keptBack: () => reader.keptBack() },
+    // #1801: another type, or made from something else, is another new document: its form takes this one's place.
+    opensAnother: (to, from) => !to.params.id && !from.params.id && newDocumentKey(to.query) !== newDocumentKey(from.query),
+  })
+
+  const rules = { required: (v: string) => !!v || t('validation.required') }
+
+  function orgUrl() {
+    return `/org/${appStore.currentOrg?.id}`
+  }
+
+  // ── what the prints gave it, and whether the form differs from what is stored ──
   /**
    * The numbers the two companion documents were given at their first print (`certificateNumber`, `ppProtocolNumber`):
    * the Print dialog shows each under its box, since every reprint keeps it. Empty: not printed yet. Read on load, and
@@ -340,27 +374,8 @@ export function useFormState(config: DocumentTypeConfig) {
   /** FR-35: a save was refused because a delivery changed the document meanwhile (409 `document_changed`): offer a reload. */
   const documentChanged = ref(false)
 
-  /** Bumped when the form takes a fresh clean state, so `isDirtyNow` reads it again. */
-  const cleanTick = ref(0)
-  /** The print notes as stored: they live outside `form`, which the pending-changes snapshot covers. */
-  const storedNotes = { printNote: '', companionNote: '' }
   /** The form differs from what is stored — always, for a document not saved yet. */
-  const isDirtyNow = computed(() => {
-    void cleanTick.value
-    if (!isEdit.value) return true
-    return formDiffersFromStored()
-      || printNote.value !== storedNotes.printNote
-      || companionNote.value !== storedNotes.companionNote
-  })
-  /**
-   * What the form shows now is what is stored (it was just loaded); an edit from here is unsaved. The form's own fields
-   * took their clean state in `markLoaded`; the print notes, which live outside it, take theirs here.
-   */
-  function noteLoaded() {
-    storedNotes.printNote = printNote.value
-    storedNotes.companionNote = companionNote.value
-    cleanTick.value++
-  }
+  const isDirtyNow = computed(() => !isEdit.value || unsaved.value)
 
   return {
     config, t, locale, route, router, appStore, showSuccess, showError, showSnackbar, feedback, formatCurrency,
@@ -374,9 +389,9 @@ export function useFormState(config: DocumentTypeConfig) {
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
-    emptyLine, form, roundsLines, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
+    emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
-    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, mayWrite, noteRead, reader,
   }
 }
 

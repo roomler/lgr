@@ -7,11 +7,12 @@
         <span class="text-overline text-medium-emphasis">{{ $t('invoicing.documentType') }}</span>
         <v-btn-toggle
           v-if="!isEdit"
-          v-model="docTypeKey"
+          :model-value="docTypeKey"
           mandatory
           density="comfortable"
           variant="outlined"
           divided
+          @update:model-value="pickType"
         >
           <v-btn v-for="t in TYPES" :key="t" :value="t" size="small">{{ $t(`invoicing.docType.${t}`) }}</v-btn>
         </v-btn-toggle>
@@ -21,7 +22,7 @@
       </div>
     </v-container>
     <!-- Re-key on type switch: the form fully re-initialises with the new config
-         (fields, number peek, payload rules). Only possible pre-save, so nothing is lost.
+         (fields, number peek, payload rules). Only possible pre-save; what was typed is asked about (`pickType`).
          FR-22.16: and on a different document — Vue Router reuses this view when only the
          route's id or query changes — but not when a new document the form just saved moves
          onto its own edit route (`adopt`). -->
@@ -35,6 +36,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DocumentForm from '../components/document-form/DocumentForm.vue'
 import { DOCUMENT_CONFIGS } from '../composables/document-form/configs'
 import { useDocumentRouteKey } from '../composables/document-form/useDocumentRouteKey'
+import { newDocumentType } from '../composables/document-form/kept-type'
 import { handOverDocument, takeHandedDocument } from '../composables/document-form/document-preread'
 import { getDocument } from '../api/documents'
 
@@ -51,7 +53,8 @@ const docTypeKey = ref<SalesDocType>('invoice')
 const ready = ref(false)
 
 function typeFromQuery(): SalesDocType {
-  const q = String(route.query.type || '')
+  // #1793: a kept document is what its entry says, though its address may not.
+  const q = newDocumentType(route.query, 'outgoing')
   return (TYPES as string[]).includes(q) ? (q as SalesDocType) : 'invoice'
 }
 
@@ -88,6 +91,14 @@ async function resolveType() {
     docTypeKey.value = typeFromQuery()
   }
   ready.value = true
+}
+
+/**
+ * The type buttons over a new document. The address moves first and the form follows it (the watch on the type below), so
+ * the open form asks about what was typed in it, as on any leave (#1801): another type is another document.
+ */
+function pickType(type: SalesDocType) {
+  void router.replace({ query: { ...route.query, type: type === 'invoice' ? undefined : type } })
 }
 
 onMounted(resolveType)

@@ -8,6 +8,7 @@ import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { orgYearNow, createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
+import { stopInTheHandOf } from '../helpers/stop-mid-import'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { AuditLog, FencedImportItem, Invoice, Journal, JournalEntry, NodeState, OrgHome, POSSession, Sequence, StockLevel, StockMovement } from 'db/models'
@@ -211,7 +212,8 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     // ── the page's account of it ──
     const [run] = await keptOf(w.orgId)
     expect(run).toMatchObject({ moveId: w.moveId, done: true, import: { state: 'done' } })
-    expect(run.left.map((l: any) => l.reason).sort()).toEqual(['kept_draft', 'kept_draft', 'missing_reference'])
+    expect(run.left.map((l: any) => l.reason).sort()).toEqual(['kept_draft', 'kept_draft', 'missing_reference', 'number_clash'])
+    expect(run.import.tally).toMatchObject({ person: run.left.length, notBooked: 0 })
     expect(await AuditLog.exists({ orgId: w.oid, entityType: 'org_move', action: 'import', entityId: new mongoose.Types.ObjectId(w.moveId) })).toBeTruthy()
   }, 120_000)
 
@@ -259,6 +261,27 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     expect(await StockMovement.exists({ _id: ownReceipt })).toBeNull()
   }, 120_000)
 
+  it('⚠ a sale its till sent again after the re-seed is that sale: named, not booked twice, and the import goes on (FR-20.135)', async () => {
+    const [same, other] = ['a'.repeat(32), 'b'.repeat(32)]
+    const [sentAgain, clash, only] = [oid(), oid(), oid()]
+    let ref: any
+    const sale = (r: any, _id: any, num: string, clientKey?: string, requestHash = 'h') => ({
+      _id, orgId: r.orgId, type: 'cash_sale', direction: 'outgoing', invoiceNumber: `CS-${year}-${num}`, status: 'paid', issueDate: r.at, currency: 'EUR', exchangeRate: 1, subtotal: 10, taxTotal: 2, total: 12,
+      ...(clientKey ? { clientKey, requestHash } : {}), lines: [line(r.bolt._id, r.wh._id, 1)], payments: [{ _id: oid(), method: 'cash', amount: 12, date: r.at }],
+      register: { origin: 'pos', warehouseId: r.wh._id, fiscal: { mode: 'fiscal', state: 'printed' } }, completedAt: r.at,
+    })
+    const w = await world('active', (r) => { ref = r; return { invoices: [sale(r, sentAgain, '00011', same), sale(r, clash, '00012', other), sale(r, only, '00013')] } })
+    await db().collection('invoices').insertMany([sale(ref, oid(), '00021', same), sale(ref, oid(), '00022', other, 'another')])
+    await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
+    await keptImportTick()
+    const [row] = await keptOf(w.orgId)
+    expect(row.import.state).toBe('done')
+    const left = (id: any) => row.left.find((l: any) => l.docKey === String(id))
+    expect([left(sentAgain)?.reason, left(sentAgain)?.detail]).toEqual(['sent_again', expect.stringContaining(`CS-${year}-00021`)])
+    expect([left(clash)?.reason, left(clash)?.detail]).toEqual(['unique_conflict', expect.stringContaining(`CS-${year}-00022`)])
+    expect((await db().collection('invoices').find({ _id: { $in: [sentAgain, clash, only] } }).toArray()).map((d: any) => String(d._id))).toEqual([String(only)])
+  }, 60_000)
+
   it('repeats nothing when a crash cuts it short, and is asked for once', async () => {
     const w = await world()
     await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
@@ -278,7 +301,7 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
   it('B: a crash right after a kept sale went in leaves its series above its number once the run finishes', async () => {
     const w = await world()
     await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
-    // The process dies right after INV-52, the highest number kept, went in: before its series, its stock and its entries.
+    // The process dies right after INV-52, the highest number kept, was written: with its stock and its entries, or not at all.
     const restore = cutAfterInsert(w.ids.paid52)
     try {
       expect(await keptImportTick()).toBe(0)
@@ -295,6 +318,27 @@ describe('what a re-seed kept, brought into the books on the server (FR-20.71, P
     expect(Number(((await Sequence.findOne({ orgId: w.oid, prefix: 'SALES_DOC', year }).lean()) as any)?.lastNumber)).toBeGreaterThanOrEqual(52)
     const next = await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')
     expect(Number(next.split('-').pop())).toBeGreaterThan(52)
+  }, 120_000)
+
+  it('a server that stops finishes the kept sale in hand, begins no other, and its next process brings the rest in once (#1756)', async () => {
+    const w = await world()
+    await requestKeptImport(w.orgId, w.moveId, { id: String(w.admin._id) })
+    const rows = async () => (await FencedImportItem.find({ exportId: new mongoose.Types.ObjectId(w.moveId), coll: 'invoices' }, { docKey: 1 }).lean()).map(r => String(r.docKey))
+    const state = async () => ((await NodeState.findById(`kept-import:${w.moveId}`).lean()) as any).value
+    const stop = stopInTheHandOf(w.ids.invoice50, async () => ({ rows: await rows(), booked: await StockMovement.countDocuments({ orgId: w.oid, invoiceId: w.ids.invoice50 }), lease: (await state()).leaseUntil }))
+    try {
+      const run = keptImportTick()
+      const atExit = await stop.ended
+      expect(atExit).toEqual({ rows: [String(w.ids.invoice50)], booked: 1, lease: null })
+      expect(await run).toBe(0)
+      expect(await rows()).toEqual(atExit.rows)
+      const st = await state()
+      expect([st.state, st.error, st.leaseUntil]).toEqual(['running', undefined, null])
+    } finally {
+      stop.forget()
+    }
+    await runToEnd(w.moveId)
+    for (const id of [w.ids.invoice50, w.ids.cashSale, w.ids.paid52]) expect(await StockMovement.countDocuments({ orgId: w.oid, invoiceId: id })).toBe(1)
   }, 120_000)
 
   it('only for a re-seed that finished, of a kept copy of this org on this server', async () => {
@@ -693,14 +737,14 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     const w = await cloudWorld()
     const run = await queueCloudKeptRun(w.orgId, { id: String(w.admin._id) })
     const st = async () => ((await NodeState.findById(`kept-import:${run.runId}`).lean()) as any)?.value
-    // The process dies right after INV-52, the highest number answered, went in: before its series, its stock and its entries.
+    // The process dies right after INV-52, the highest number answered, was written: with its stock and its entries, or not at all.
     const restore = cutAfterInsert(w.ids.inv52)
     try {
       expect(await keptImportTick(new Date(), cloudAt(w.orgId))).toBe(0)
     } finally {
       restore()
     }
-    expect([(await st()).state, Boolean(await Invoice.exists({ _id: w.ids.inv52 })), await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.inv52 })]).toEqual(['running', true, null])
+    expect([(await st()).state, Boolean(await Invoice.exists({ _id: w.ids.inv52 })), await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.inv52 })]).toEqual(['running', false, null])
     // The next tick finishes it, and books it once: one movement, its entry and its payment's, the shelf as after one run.
     const done = await runCloudToEnd(run.runId, cloudAt(w.orgId))
     expect(done.counts).toEqual({ imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 })
@@ -770,7 +814,7 @@ describe('the sales lgrai.app\'s copy kept, brought into the books on the server
     const waiting = await st()
     expect([waiting.state, waiting.code ?? null, waiting.endedAt ?? null, waiting.leaseUntil, waiting.answeredAt instanceof Date]).toEqual(['running', null, null, null, true])
     expect(String(waiting.error)).toContain('lgrai.app answered this run before')
-    expect([Boolean(await Invoice.exists({ _id: w.ids.inv52 })), await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.inv52 })]).toEqual([true, null])
+    expect([Boolean(await Invoice.exists({ _id: w.ids.inv52 })), await StockMovement.exists({ orgId: w.oid, invoiceId: w.ids.inv52 })]).toEqual([false, null])
     // Once the route answers, the next tick finishes the run: the sale booked once, with its entry, and the series above its number.
     const done = await runCloudToEnd(run.runId, cloudAt(w.orgId))
     expect([done.state, done.counts]).toEqual(['done', { imported: 5, 'skipped:held_here': 1, 'skipped:missing_reference': 1 }])

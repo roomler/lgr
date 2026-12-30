@@ -1,7 +1,7 @@
 import { documentRoundsLines, lineRoundingOf, ruleOfTotal } from 'config/line-rounding'
 import { computePosTotals, fullPrecision, roundMoney } from 'config/pos-totals'
 import { Invoice, Org } from 'db/models'
-import { invoiceTotalsOf, type AmountLine } from './document-amounts.js'
+import { invoiceTotalsOf, wholeOf, type AmountLine, type AmountsBody } from './document-amounts.js'
 
 /**
  * #1537: whether a document being made rounds each line to the cent before it sums them (`config/line-rounding`). The
@@ -19,17 +19,18 @@ async function ruleFor(orgId: string, relatedInvoiceId: unknown): Promise<boolea
   return documentRoundsLines(await Invoice.findOne({ _id: relatedInvoiceId, orgId }, { roundsLines: 1 }).lean().exec())
 }
 
-interface NewDocument { relatedInvoiceId?: unknown; total?: number; lines?: AmountLine[] }
+interface NewDocument extends AmountsBody { relatedInvoiceId?: unknown }
 
 /*
  * ⚠ Only where the rule is to round does the sent total decide anything: a total that happens to be the rounded one
  * must not round a document of an org that does not (17.8952 at 20 %: a screen's 21.48 is still stored as 21.47).
  */
 
-/** An invoice, a quote, a note or a bill: a total of neither rule is the paper's an importer sends, and stands. */
+/** An invoice, a quote, a note or a bill: a total of neither rule is the paper's an importer sends, and stands.
+ * A discount of the whole document is in its total, and belongs to neither rule (#1784). */
 export async function newDocumentRounds(orgId: string, body: NewDocument): Promise<boolean> {
   if (!(await ruleFor(orgId, body.relatedInvoiceId))) return false
-  return ruleOfTotal(true, body.total, r => invoiceTotalsOf(body.lines ?? [], r).total, false)
+  return ruleOfTotal(true, body.total, r => invoiceTotalsOf(body.lines ?? [], r, wholeOf(body, r)).total, false)
 }
 
 /** A cash sale, at the till or in the back office: its total is checked against the rule's right after. */

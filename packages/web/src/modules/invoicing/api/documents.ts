@@ -176,6 +176,12 @@ export async function listDocuments(params: DocumentListParams, signal?: AbortSi
   return data
 }
 
+/** The notes of one type that correct an invoice, whole, whatever their status (#1789). */
+export async function listNotesOf(relatedInvoiceId: string, type: string, direction: DocumentDirection): Promise<{ invoices: InvoiceDocument[] }> {
+  const { data } = await httpClient.get(orgPath(BASE), { params: { relatedInvoiceId, type, direction, size: 0 } })
+  return data
+}
+
 /** The number a new document would take, the counter untouched (`status: 'draft'`: its draft number). */
 export async function peekNextDocumentNumber(params: { type?: string; direction?: string; status?: string; issueDate?: string }): Promise<{ next: string; counter: number; prefix: string }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`), { params })

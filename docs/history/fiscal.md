@@ -502,7 +502,7 @@ stay in `web/src/modules/invoicing/pos/`, the routes are in `web/src/modules/inv
   - **While a sale is on its way** (`selling`) a move is refused: no Leave button, a message that it is
     printing, and it closes by itself. The person sees how it ended.
   - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
-    sends them to CR Sales first. It never says "not sold yet". ⚠ The idempotency key dies with the view, so
+    sends them to CR Sales first. It never says "not sold yet". The idempotency key died with the view (until FR-20.135), so
     someone who leaves and rings the same basket again books a second sale (reproduced): that is what the
     question is for.
   - ⚠ **The basket holds still from the moment it is sent until a real answer.** A retry is the same sale
@@ -1864,3 +1864,116 @@ page stayed one release behind, then two. Now that page loads the build served, 
   page that comes (`pos/missed-scans.ts`). Both pages notice it, the one that comes from its first line (`web/index.html`), since a
   scan can also fall between that page's first line and its till. The articles are not put into the new cart: a scan whose answer had
   not come when the page went cannot be, and a cart that holds some of what was scanned is worse than one that holds none of it.
+
+## A printer's late answer is not the next command's (2026-12-27, #1664)
+
+A till gives a command up after its budget (30 s for a Tremol). A printer that answered later said it while the next command waited, and the Tremol,
+Datecs and Daisy drivers took it as that one's: on the double a Z that the printer had refused was recorded as printed. #1662's review found it;
+it needs an answer later than the budget with a document right behind it, and no shop has reported one.
+
+- **Whose answer it is** is read from the answer: a Tremol's data frame names its number and command, its ACK frame its number, a Datecs's and a
+  Daisy's frame both. Another's is dropped, and the wait goes on inside the same budget. An Eltrade's driver always asked this.
+- **The number has to be proven first.** Built at first to trust it from the first command; the review's double of a Tremol that gives no number back then
+  waited out its budget on every command, the printed slip recorded as failed. Nothing shows that a real one gives it back: the protocol says so of
+  the ACK frame alone. So it counts once the device gave two commands their own number, no wrong one between, on this connection, its ACK frames and
+  its frames with data apart. Until then an answer is taken as before, behind a silence too. Two, since a device that always says one number is right
+  once by chance.
+- **Before the proof** two frames are dropped all the same: one that names a command given up in the last 2 minutes (a late answer is itself the number
+  given back), and one with data that names the command answered just before, whose ACK frame came first. The price, on a device that says one number
+  for ever and whose very first command is silent under that number: one command in doubt (two through a page or a new shell, where the server judges too).
+- **A wrong number on one command.** The review's double was right on all but its CLOSE: a right answer between two wrong ones began the count of misses
+  again, so every sale waited out its budget and its printed receipt was in doubt. So a number that counts is another command's only while one given up is
+  remembered, or where it says the last answer again; else the answer is taken, and the number has to be proven anew. On a device that is right this changes
+  nothing, by the review's 12000 commands. One that says the LAST command's number to a command stays in doubt there.
+- **What was dropped is in the server's log**, by number and command: the page and the shell drop an answer before the server sees it, and a check of a
+  device's numbers from the log found nothing wrong with a device that was.
+- **What names nobody** is read as before, but not within 2 minutes behind a command that was given up on a device whose numbers count: then the
+  document is in doubt. Two commands in a row that heard only what was dropped end the proof, so a till comes back by itself.
+- **The port is emptied** behind a command that was given up: by the shell before the next frame, by the page as before (it opens the port anew), and on
+  the server's own connection what comes between two commands is dropped.
+- **An old shell with the new server** hands the late answer over and keeps the command's own in its port, so each answer after it would be one
+  behind. The driver leaves that command in doubt, then asks the status through the shell's other reader, which reads the port empty (4 s, once).
+  A new shell or page with an older server drops the late answer itself.
+- **A new connection goes on from the number that was given up**, for 2 minutes: an ACK names no command, and the numbers start at 1 on each
+  connection. In every other case the bytes on the wire, their numbers and the budgets are what they were.
+- **The page** also handed over what it had heard when its stream ended under a command. A Tremol's driver reads an empty answer as accepted, so that is
+  now an error.
+- **Not covered**: a late answer to a server that started again, or to the other pod, right behind a given-up command: it knows neither the command
+  nor the proof, and takes the answer as before. A new shell and the page still know the command and drop it first, unless
+  the new connection has come to the same number, which an ACK frame cannot tell apart; behind an old shell and on the server's own connection
+  a cashier meets what was there before: the late answer is read as the next command's. No real Tremol has been read against this (the check for regal-sf is a person's).
+- Tests: `unit/fiscal-late-answers.test.ts` (the table, an old shell, the server's connection, the page), `fiscal-dropped-answers.flow.test.ts` (the log), and
+  `framing.rs`, `bridge.rs`.
+
+## A sale made while the printer is away is owed its receipt (2026-12-28, #1712)
+
+An org may sell without its printer (`requireConnectedDevice` off). One that has a printer and sold while it was away for more than 5 seconds got a
+sale booked as one that prints nothing (`none`): a green card, "no fiscal device is connected to this till", on no list, and 409 to whoever asked for
+its receipt. Found in the review of #1711.
+
+- **It is owed its receipt now** (`services/biz/cash-register/printer-away.ts`): written `pending` on the warehouse's active device and ended `failed` in
+  its own request, with nothing sent and no УНП. What #1553 and #1583 built takes it from there with no word changed: the till's list, the close, the journal, the
+  digest, one print while its session is open (on the trail as `print_receipt`), or a person's word that they printed it by hand.
+- **Only where LGR has printed before** (ruled 2026-12-28, after the review of #1732): with no fiscal receipt of LGR's on any device of the warehouse, ever, the sale is booked
+  as before (`none`). One shop's device was connected once and prints by hand ever since: its cashiers would have read "no receipt" of every sale that has one. Read from the documents by the
+  sessions' index, so a replaced or moved device counts. No УНП counter in the org answers it in 1.5 ms; a closed session is read once per process.
+- **Said to be printed by hand of the wrong sale**, that is taken back at the settle door (`by-hand-back.ts`, `by_hand_taken_back` on the trail). The storno of a sale so marked still needs its
+  device: it reverses a fiscal receipt (Н-18, #281).
+- **A device replaced or put out of use** no longer holds such a sale: the one that stands there now prints it (`waitsFor`), and the automatic close is not left to a person for it. Cash on delivery is
+  refused where the device that is away takes none.
+- **Nothing prints it by itself**, and before it prints a person is asked whether the device printed one by hand: a fiscal device works without LGR,
+  and one shop did print there by hand (#1266). The question is asked only of a sale made with the printer away, at every press, by the sale's own field (`register.printerAway`); the server refuses a print without the answer and keeps it on the trail. A retry by key finishes the sale and prints nothing.
+- **Several devices in the warehouse:** the sale names none, for nobody knows which one comes back, and it takes the number of the one that prints it. Said to be
+  printed by hand before that, it takes the number of the device the person names (#1742, below).
+- **The card** says it in the page's language by `receiptCode: 'printer_away'`; the list above the catalogue shows the last three of these sales and the rest by a press. Any other sale without a receipt always stands there.
+- **A back-office sale that joins a drawer** is owed one only if it asked for its receipt: there the person chooses.
+- **The first fiscal device** registered in an org with the setting off asks whether sales without it stay allowed (`PrinterGateQuestion.vue`).
+  Whoever may not change the org's settings reads who can. Nothing changes until somebody answers.
+- **Not touched:** an org with the setting on (its sale is refused with nothing written), one with no active device in the session's warehouse (still `none`), and
+  the sales booked before this change.
+- Tests: `integration/sale-printer-away.flow.test.ts`, `e2e/till-printer-away.spec.ts`.
+
+### What its second review left (2026-12-28, #1742)
+
+All of an org with the setting off, in a warehouse where LGR has printed. An org with the setting on, and one where LGR never printed, behave as before.
+
+- **A bank transfer from the office** that asked for its receipt is owed none (`away-receipt.ts`): no device prints one of it, so it stood on the till's list until the close, and
+  each press failed, the first after drawing a УНП. With the printer connected it is refused before it is written, as before.
+- **Cash on delivery from the office** on a device that takes none is a 422 in words, and the transfers it asked for are cancelled with it. It was a 500: the refusal was thrown outside the
+  `try` that answers one.
+- **Printed by hand on which device** (`by-hand-device.ts`): a replaced device, or two in one warehouse. The sale took the УНП of the device it named, or none at all, and its storno was refused, or
+  printed on whichever was connected. The dialog asks where there is more than one (`fiscal.slipDevices`: the sale's own and those active in its warehouse), and the server refuses the mark without
+  the answer (422 `by_hand_which_device`). The number off the slip is held against that device's last one, and the trail says old to new.
+- **`readWithNone`** remembers no closed session with a fiscal document LGR began to print: one settled "printed" after the close was not seen by the process until it restarted.
+- **A mark on a second device leaves the session's automatic close to a person** (`device_ambiguous`): that device owes a Z too. Before, the session closed on the first one.
+- **Left as it is:** a sale marked before its device was replaced, whose mark is taken back after, keeps the old device's УНП and prints nowhere else.
+- Tests: `integration/sale-printer-away-leftovers.flow.test.ts`, `e2e/printed-by-hand.spec.ts` (the question, and the mark taken back).
+
+### The device that printed it by hand has left since (2026-12-28, #1751)
+
+- **The fault.** Two devices at the sale, one of them printed it by hand and was put out of use, or moved to another warehouse, before anybody said so. The dialog named
+  the other one alone, the server refused the true one, and whoever pressed on gave the sale the wrong УНП for good.
+- **Now** the list holds every device that may have printed it (`by-hand-device.ts#slipDevicesOf`): the sale's own, those in use in its warehouse, those put out of use there or moved
+  away since the sale, and, for a sale that names none, one put out of use before it too. The ones in use stand first. Of each other one it says since when it is not active,
+  or in which warehouse it is, in the list, under it once chosen, and in the last question.
+- **A wrong one is hard to choose:** the dialog says that the slip shows the device's number, and to choose none when that number is not in the list. For a sale that names no device one
+  alone is not taken for the answer, by the page or by the server. Where fewer than two can have stood there at the sale, one has left with nothing on record: the
+  organization's other devices are offered too.
+- **What is on record:** the device page's *Active* switch writes `deactivatedAt` now (only the removal did) and takes it off again, and a move to another warehouse keeps where the device
+  stood and until when (`FiscalDevice.stoodIn`, the last 20). A move made before this has no such record.
+- **The sale whose mark was taken back after its device was replaced** still keeps that device's УНП. Its page says so now: which device, where it is, that an administrator can put it back in
+  use, or, if it is gone and there is no paper, that a storno prints nothing and the sale is made again. Whether such a sale may take the new device's УНП is not decided.
+- Tests: `integration/by-hand-device-left.flow.test.ts`, `e2e/printed-by-hand.spec.ts`.
+
+## A draft is no delivery in the SUPTO tables (2026-12-29, #1775)
+
+Tables 18.6 (deliveries), 18.7 (their lines) and 18.8 (movements of stock) read every movement of the period, whatever its status. A receipt somebody was
+still writing stood there as goods delivered, and 18.8's turnover did not agree with the stock beside it. Found by reading: on that day every
+movement of both live shops was completed.
+
+- **Now** a draft is in none of the three, and 18.8 counts only what was booked: no draft, no cancelled one, and no record-only one, as before (FR-21.4).
+- **What Annex 29 says** (Н-18, the text in force since 1 January 2026): the columns of each table, and nothing of a delivery that was not finished or was undone. Point 12, which
+  keeps a cancelled sale, speaks of sales alone. So a cancelled receipt still stands in 18.6, with its status, and in 18.7, until the owner rules.
+- **For an org whose movements are all completed nothing changed**: compared with the program before, over two shops of 3,700 movements each, every part of the three workbooks was equal.
+- **Not done:** 18.8 shows the stock as it is when the table is made. Annex 29 asks for the quantity and value at the start and at the end of the period.
+- Tests: `integration/supto-booked-movements.flow.test.ts`.

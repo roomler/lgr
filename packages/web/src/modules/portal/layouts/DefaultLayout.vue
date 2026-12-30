@@ -88,7 +88,7 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { portalPagesFor } from 'ui-shared/nav/page-registry'
 import { appHomeHref, goTo } from 'ui-shared/nav/navigate'
-import { pendingRestoreUrl } from 'ui-shared/nav/open-page'
+import { openKept } from 'ui-shared/nav/open-page'
 import { useRecordViewKey } from 'ui-shared/nav/record-view-key'
 import { usePendingChangesStore } from 'ui-shared/stores/pending-changes.store'
 import type { AppInfo } from 'ui-shell/components/types'
@@ -118,13 +118,7 @@ const recordViewKey = useRecordViewKey()
 
 function handleRestore(entry: PendingChangeEntry) {
   pendingChangesOpen.value = false
-  if (entry.appId === 'portal' && entry.routeName) {
-    router.push({ name: entry.routeName, params: entry.routeParams, query: { restore: entry.id } })
-  } else {
-    // FR-24.7: the entry's path may be relative to its app or full.
-    const url = pendingRestoreUrl(entry)
-    if (url) goTo(url)
-  }
+  openKept(entry, router)
 }
 
 onMounted(async () => {

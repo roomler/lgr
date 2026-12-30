@@ -19,6 +19,8 @@
  * reference number, silently, the day this shipped.
  */
 
+import { duplicateFields, duplicateWords, isDuplicate } from 'services/biz/duplicate-words'
+
 /** The JavaScript runtime's own errors: a bug in our code, never a sentence for a person. */
 const RUNTIME_ERRORS = new Set([
   'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError', 'URIError', 'EvalError', 'AggregateError',
@@ -52,20 +54,6 @@ export const INTERNAL_MESSAGE = 'Internal server error'
 /** A short reference for one failed request, quoted in the answer and in the log line. */
 export function errorRef(): string {
   return crypto.randomUUID().replace(/-/g, '').slice(0, 10)
-}
-
-/** A duplicate key, from the driver or from a bulk write that carries one. */
-function isDuplicateKey(err: any): boolean {
-  if (err?.code === 11000 || err?.code === 11001) return true
-  if (err?.writeErrors?.[0]?.code === 11000) return true
-  return /\bE11000\b/.test(String(err?.message ?? ''))
-}
-
-/** The fields a duplicate key collided on, without the org every unique index starts with. */
-function duplicateFields(err: any): string[] {
-  const keys = err?.keyPattern ?? err?.keyValue ?? err?.writeErrors?.[0]?.err?.keyPattern
-  if (!keys || typeof keys !== 'object') return []
-  return Object.keys(keys).filter(k => k !== 'orgId')
 }
 
 /** Mongoose's schema rejection: one entry per field it refused. */
@@ -150,17 +138,21 @@ export function isDatabaseError(err: unknown, depth = 0): boolean {
 }
 
 /**
+ * #1832: what a 500 about a duplicate key carries beside its sentence, so that the app says it in the reader's language
+ * (`refusal-words.ts`). ⚠ Its status stays 500: who sends again on one goes on doing so.
+ */
+export function duplicateCode(err: unknown): { code: 'duplicate_record'; fields: string[] } | null {
+  return isDuplicate(err) ? { code: 'duplicate_record', fields: duplicateFields(err) } : null
+}
+
+/**
  * The message a 500 carries. A schema rejection and a duplicate key are said plainly (a person
  * can act on them); the server's own words pass as they are; anything else internal is the
  * generic message with the reference.
  */
 export function serverErrorMessage(err: unknown, ref: string): string {
   if (isSchemaRejection(err)) return schemaMessage(err)
-  if (isDuplicateKey(err)) {
-    const fields = duplicateFields(err)
-    const which = fields.length ? fields.map(f => `"${f}"`).join(' and ') : 'value'
-    return `Not saved: another record already has the same ${which}`
-  }
+  if (isDuplicate(err)) return duplicateWords(err)
   if (isInternalError(err)) return `${INTERNAL_MESSAGE} (ref ${ref})`
   const message = (err as Error).message
   return message ? message : `${INTERNAL_MESSAGE} (ref ${ref})`

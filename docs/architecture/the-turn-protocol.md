@@ -159,9 +159,13 @@ inside a receipt. After `no_turn` there is no notice and no *Not now*: LGR Deskt
 one that has its answer installs then. After three that were too slow on this machine no start tries that version, since each cost its
 whole wait.
 
-**A shell opened again while that installer runs** (its turn kept at `installing`, begun by a start, and the version before still
-running) opens neither window nor bridge, by any door, until the installer has ended, 2 minutes from the installer's start at most. Then
-the till opens. Its bridge refuses every command with `till_updating` as long as the installer runs, and the Overview says so.
+**A shell opened again while an installer of LGR's own runs** (one kept as `candidate_` or `last-good_`, of another version than its own)
+leaves at once, before it counts as a start or opens anything (#1752): it runs from the very file the installer has to replace. What
+stays is **the keeper**, a copy of the shell's program under another name, started with each installer. It shows that an update is made,
+presses Retry when the installer could not write the file, and starts a till where none is there 10 seconds after the installer ended.
+**An installer still at work after 2 minutes is ended.** The app's file is then the version before, or the new one with its Windows
+signature proven, or the version before is put back; and the till opens. Where another program holds the file, the keeper tries each
+second for 30 seconds, then tells the person and tries on, every 10 seconds, until a till runs. Its turn's word is decided as ever (section 6): no installer runs.
 
 **After `cloud_at_start`** the shell asks again after 4 hours, or at once on an admin's `desktop:update`: only a start or a newer
 version changes that answer.
@@ -353,7 +357,11 @@ goes on refusing, its page says why, and an administrator ends the turn. In this
 
 The hub, at `going_back` of that turn: the turn and its refusal end, the tills that wait are told, the rollout of Y stays as it was,
 and the Desktops page says that this till's way back was not made, and why, until it runs another version or *Release again*
-(`acted: true`). At any other step, or of a turn it ended: `ack: true`, `acted: false`. After *Release again* the page says it no more. What brought it does not try again by
+(`acted: true`). At any other step, or of a turn it ended: `ack: true`, `acted: false`. So is a copy that comes late, in the NEXT way
+back of the same turn (the till's own turn keeps its name through several, #1724): its report's `seq` is below that of the second
+question whose yes stands (the latest one answered yes), and by its `clientTime`, less the skew the hub keeps of the till's clock, it was
+made before that yes. In every doubt the word counts: a number that is equal (a disk that takes nothing), lower but made after the yes
+(the counter began again) or not there, and a time more than a day back (the clock was set back). After *Release again* the page says it no more. What brought it does not try again by
 itself: an administrator's ask ends as `cannot` with the reason, the failed check gets `back_not_due`. A person may press again. The
 check of a till that was asked inside it still passes it.
 
@@ -881,6 +889,14 @@ minutes); a turn's notice never replaces an admin's request still being delivere
   `null` when nothing waits. The Desktops page marks a till after a day, and gives the advice after three. `startInstall: true`
   (FR-20.131) beside them: that version is kept and the till's next start installs it. On the cloud such a till is said to wait for a
   restart, from its first report; only a till that says it is ever advised to restart.
+- **When a till reports** (#1740): as its presence socket authenticates; at once, and every 15 seconds until it is acknowledged, for a
+  word, a verdict or an answer to an administrator; and once, within seconds and with no new connection, when what its last report said
+  is no longer so: the window, `updateWait` (it begins, names another version, gets `startInstall`, or ends), `busySecs` as above, and
+  `wayBackTo`. A report that failed goes again after 30 seconds while the socket is up, and with the next connection else. While they go on
+  failing each waits as long again as they have failed, 5 minutes at most, and a new connection begins at 30 seconds (#1745). While a turn
+  is in hand only the window and `busySecs` bring one: `installing` says itself that nothing waits, and a version that did not install
+  after all is said again once the turn is out of hand. Of what the hub has, nothing is sent by a timer. The hub writes all that the latest
+  report says in one write with its number, so an older one that comes or stalls takes nothing back.
 - **A command the bridge refuses while updating:** `{ "type": "fiscal:response:error", "commandId", "error":
   "till_updating" }`. The hub reads `error` as text only, and says this one in words, as the till's update, with no advice
   about the printer's line (#1540).
@@ -948,6 +964,7 @@ again (#1434 mend 3).
 | A kept word said again (`give_back` on the bridges too, #1540) | every 15 s | the shell |
 | With no install begun, the printer opened by itself, from its second question sent (#1540) | 105 s, by the uptime | the shell |
 | An ask older than a yes, by its `seq`, ends nothing (#1540) | 2 min from that yes | the hub |
+| A `back_not_made` numbered below its yes and older than this by the till's clock is no late copy: that clock was set back (#1724) | 24 h | the hub |
 | A sealed yes's refusal, after its turn is taken back (#1540) | until the till is heard | the hub |
 | A refusal's `retryAfterSec` | 60 s | the hub's answer |
 | `busy` | 10 s, or 0 | the hub's answer |
@@ -967,6 +984,14 @@ again (#1434 mend 3).
 
 ## Known limits
 
+- **A way back not made, said by a till whose report counter and clock are both wrong** (#1724): the file with the counter lost or an
+  earlier one back, and the clock behind by more than the time since the yes and less than a day (set back, or always behind with no
+  skew kept). Its `back_not_made` reads as a late copy, and the hub goes on refusing the till's printer. The way out: *Go back* pressed
+  at that till again. Or an administrator: *End this till's turn* (after 15 min without a word) and then the release of its devices;
+  ⚠ the End alone does not free the printer.
+- **Two late messages at once can still let a till print before its way back** (#1724): the kept skew is itself late (a held-up report
+  taken as the newest, or a heartbeat 10 s late), or an earlier second question comes late, and then a late `back_not_made`. No second
+  till takes the version by it.
 - **An open receipt known only to another process of the cloud** (FR-20.131). At a start no bridge is open, so no process holds the
   till's device, and the process that is asked answers by its own count. A receipt that the other process saw cut off is not seen,
   unless a page's word says that its sale or storno is in hand (90 seconds). The install closes no port on it: it is left
@@ -974,8 +999,9 @@ again (#1434 mend 3).
 - **At a start nothing is known to have worked "minutes before"** (FR-20.131): the version installed there is held against no
   snapshot, so a bridge that does not come up is `held`, never `failed`. The rollout holds and the shell offers "Go back"; the till does
   not go back by itself.
-- **An installer that hangs for more than 2 minutes** (FR-20.131): the till opened again beside it opens, prints nothing until it is gone,
-  and is closed by it if it goes on after all. A restart of the computer ends it.
+- **An installer that hangs** (FR-20.131, #1752) keeps the till shut for 2 minutes. If then the keeper can neither end it nor start a till, it
+  says so and tries on. What helps where nothing else does: restart the computer and install again (a torn file is not put right by a
+  restart, which ends the keeper too). An installer a person started by hand has no keeper.
 - **A till that misses every start gets no update while new versions come faster than three starts** (FR-20.131): the starts
   that missed are counted for one version, and a newer one begins the count afresh. The third start on one version ends it.
 - **A till whose shell is never heard again after its yes stays refused on its devices** (#1540) until an admin releases
@@ -1047,7 +1073,7 @@ again (#1434 mend 3).
 - **What B57 still adds to the printer's proof** (#1288): the shell's own `printerAnswered` and `updateCheck`, judged on every
   device the till carries (a shell from before FR-20.128 says neither). The hub's own status read after every registration, through the
   counted printer, is built for an Eltrade alone (FR-20.128): a Tremol, a Datecs and a Daisy get #1526's ask after an update and no
-  other, until #1651, since a late answer of theirs is read as the next command's.
+  other, until #1651 on real devices: a late answer of theirs was read as the next command's until #1664.
 - **The hub's marks on a command** (`fiscal:command`; `fiscal/hub-read.ts#hubMarks`): `probe: true` = no person asked for it, so its
   silence never counts towards `back`; `prints: true` beside it = it belongs to a document (an automatic close with its Z, an owed Z
   printed once the device is back), so it is the till's use as any document's command is. No mark = a person's press. A shell that

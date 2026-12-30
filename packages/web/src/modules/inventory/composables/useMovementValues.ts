@@ -24,6 +24,10 @@ export function useMovementValues(org: () => Parameters<typeof lineRoundingOf>[0
   return {
     lineValue: (l: ValuedLine) => valueBy(l, rounds.value),
     computedTotal: computed(() => totalBy(lines(), rounds.value)),
+    /** The lines with an article, as a save sends them. */
+    linesToSend: () => (lines() as readonly (ValuedLine & Parameters<typeof costToSend>[0] & { productId?: string | null })[])
+      .filter(l => l.productId)
+      .map(l => ({ productId: l.productId as string, quantity: l.quantity as number, ...costToSend(l), totalCost: valueBy(l, rounds.value) })),
     noteLoaded: (note: { lines?: readonly ValuedLine[]; totalAmount?: number }) => {
       stored.value = ruleOfTotal(lineRoundingOf(org()), note.totalAmount, r => totalBy(note.lines ?? [], r), false)
     },

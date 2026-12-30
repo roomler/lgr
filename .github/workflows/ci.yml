@@ -74,20 +74,56 @@ jobs:
   #   percentile). The aggregate job runs only where there are several shards.
   # - A job whose exact tree already passed does not do its work again (.github/actions/same-tree):
   #   master's run after a merge onto an unmoved master is the pull request's run, file for file.
+  #
+  # With several shards that question is asked once, here, for all of them (#1733): asked in each
+  # shard, one that got no answer would run beside others that had skipped. The answer is the run
+  # that passed; empty means every shard runs, which is also what a failure of this job leaves.
+  # ⚠ A shard's own marker could never answer it: green, it speaks for its files alone. The one
+  # looked for is left by `test`, after every shard and the count of the files (#1733).
+  suite-proven:
+    name: same tree (ubuntu)
+    # Master's first run of a commit, the only one that may skip: so no pull request waits for this.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.run_attempt == 1 && !contains(vars.LGR_LINUX_RUNNER, 'self-hosted') }}
+    # The runner the shards would get: its image is a part of what has to be the same.
+    runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 3
+    continue-on-error: true
+    outputs:
+      run: ${{ steps.same.outputs.proof }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Has this exact tree already passed the whole suite?
+        id: same
+        uses: ./.github/actions/same-tree
+        with:
+          lane: suite
+          whole-run: 'true'
+          switch: ${{ vars.LGR_CI_SAME_TREE }}
+
   test-shard:
     name: ${{ strategy.job-total == 1 && 'test (ubuntu)' || format('test (ubuntu, shard {0}/{1})', matrix.shard, strategy.job-total) }}
+    needs: suite-proven
+    # Skipped only where `suite-proven` names a run. ⚠ GitHub then lists this job once, under the
+    # expression above as it is written; nothing reads that name, and `test` says what it stands on.
+    if: ${{ !cancelled() && needs.suite-proven.outputs.run == '' }}
     # The routing the header describes, for the suite's role. This expression is repeated on every
     # Linux job, with the role that job needs (unit/ci-runner-roles.test.ts).
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && vars.LGR_SUITE_RUNNER || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
-    # A shard takes a few minutes. A hang should not hold a runner for half an hour.
+    # A shard takes about 9 minutes, 11 on a slow runner (#1722). The limit is what ends a hang: a
+    # suite that comes near it gets another shard, never a longer limit.
     timeout-minutes: 20
     strategy:
       # Every shard reports, so one failure does not hide another.
       fail-fast: false
       matrix:
         # ONE job on mars, where an 8-CPU runner takes the whole suite in ~4 min and a second shard
-        # would only wait for the other runner; THREE on hosted 4-CPU runners, ~2-3 min each.
-        shard: ${{ fromJSON(!github.event.pull_request.head.repo.fork && contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && '[1]' || '[1, 2, 3]') }}
+        # would only wait for the other runner. FIVE on hosted runners, which have 2 CPUs since the
+        # repository is private: the suite is ~44 min of such a runner (2026-12-27), and one runner
+        # is up to 25 % slower than another. With three the longest took 14 to 19 min, and four
+        # would pass 13 every other run. A shard more costs about a billed minute a run: its setup
+        # (~30 s) and the rounding up. The number stands only here; `test` counts files, not shards.
+        shard: ${{ fromJSON(!github.event.pull_request.head.repo.fork && contains(vars.LGR_LINUX_RUNNER, 'self-hosted') && '[1]' || '[1, 2, 3, 4, 5]') }}
     steps:
       # ⚠ Self-hosted only. The runners' /tmp is a 3 GB tmpfs (infra/ci-runner/README.md), and a run
       # that is cancelled or killed never stops its test mongod, so that mongod's data dir stays
@@ -116,7 +152,7 @@ jobs:
 
       # ⚠ Every step below carries `steps.same.outputs.skip != 'true'`. A step added without it
       # still works, and runs for nothing on a commit whose tree already passed.
-      # One shard only: with several, a marker would have to say which files it speaks for.
+      # One shard only: with several, `suite-proven` has asked for all of them.
       - name: Has this exact tree already passed the suite?
         id: same
         uses: ./.github/actions/same-tree
@@ -161,16 +197,13 @@ jobs:
         if: steps.same.outputs.skip != 'true'
         run: bun install --frozen-lockfile
 
-      # What each test file took the last time master ran it, which Bun's --shard splits the files
-      # by (equal TIMES, not equal counts) and --parallel starts slowest first. Only ever
-      # a split and an order: a stale or missing file changes how even the shards are, nothing else.
-      - name: The last measured time of each test file
+      # What each test file takes, by master's last runs: Bun's --shard cuts the sorted list of files
+      # by it into pieces of equal TIME, not of equal count, and --parallel starts the slowest first.
+      # A file with no time yet counts as an average one. Old times only make the shards less even.
+      # ⚠ DIFFERENT times in two shards of one run would leave files out: see the action.
+      - name: The measured time of each test file
         if: steps.same.outputs.skip != 'true'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .test-timings/last.json
-          key: test-timings-${{ github.run_id }}
-          restore-keys: test-timings-
+        uses: ./.github/actions/test-times
 
       # ⚠ Serially the suite took 19m56s of a 21m49s job (run 40967014117: 3680 tests, 354 files),
       # and most of a typical file was its own replica set starting, indexing and stopping. So:
@@ -189,6 +222,7 @@ jobs:
           [ "${cpus:-0}" -ge 1 ] || cpus=$(nproc)
           echo "test workers: $cpus"
           mkdir -p .test-timings
+          echo "${ImageOS:-unknown}-${ImageVersion:-unknown}" > .test-timings/image.txt
           bun packages/tests/src/with-test-mongo.ts bun run test --parallel="$cpus" \
             --shard=${{ matrix.shard }}/${{ strategy.job-total }} \
             --timings=.test-timings/shard.json --timings=.test-timings/last.json --update-timings
@@ -199,7 +233,10 @@ jobs:
           # runs as uid 1000 too, in a pod that allows it.
           PDF_CHROME_NO_SANDBOX: '1'
 
-      # Read by the `test` job where there are several shards, and by whoever asks which files a
+      # Read by the `test` job where there are several shards (each file ran in exactly one: it fails
+      # without a shard's list, so they are kept as long as a person may still run one shard again,
+      # and a second attempt replaces the first one's; image.txt is the runner image it ran on, for the
+      # marker `test` leaves), and by whoever asks which files a
       # run's time went to (one of them took 12 of a 14-minute run on 2026-11-10).
       # ⚠ An upload is never this job's verdict. By the time one runs, the work above has passed,
       # and what it uploads is a saving for a later run: the timings split the next run's shards,
@@ -215,9 +252,12 @@ jobs:
         timeout-minutes: 2
         with:
           name: test-timings-${{ matrix.shard }}
-          path: .test-timings/shard.json
+          path: |
+            .test-timings/shard.json
+            .test-timings/image.txt
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
 
       # One shard is the whole suite, so its timings are the next run's as they are. Master only:
       # a pull request's save would be scoped to that pull request, and master's is the one every
@@ -251,8 +291,12 @@ jobs:
           overwrite: true
 
   # Several shards only (a fork's pull request, or hosted runners): the check a release gate reads
-  # there, green only when every shard is. It also merges the shards' timings and, on master, keeps
-  # them for the next run's split. With one shard the shard job is `test (ubuntu)` and does both.
+  # there, green only when every shard is and every test file ran in exactly one of them. It also
+  # averages the shards' timings into the last runs' and, on master, keeps them for the next run's
+  # split. With one shard the shard job is `test (ubuntu)`, and there is nothing to split.
+  # Where `suite-proven` names a run that passed this very tree, no shard ran, and this says which
+  # run it stands on. It leaves the marker such a run is found by, too: only here is it known that
+  # every shard passed, that they ran every file, and that they all ran on one image.
   # ⚠ A name of its own, and a plain one. Its own, because this job is skipped where there is one
   # shard, and two checks called `test (ubuntu)`, one of them `skipped`, is what
   # desktop-promote.yml would read as not green (it accepts either name). Plain, because GitHub
@@ -260,38 +304,84 @@ jobs:
   # of it, in every pull request's list of checks (run 42920915994).
   test:
     name: test (ubuntu, all shards)
-    needs: test-shard
+    needs: [suite-proven, test-shard]
     if: ${{ !cancelled() && (github.event.pull_request.head.repo.fork || !contains(vars.LGR_LINUX_RUNNER, 'self-hosted')) }}
     # It runs only where the Linux jobs run hosted (the `if:` above), so it names no role.
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '"ubuntu-24.04"' || vars.LGR_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
+      # ⚠ Every step below the first carries `needs.suite-proven.outputs.run == ''`.
       - name: Every shard passed
         env:
           SHARDS: ${{ needs.test-shard.result }}
+          PROOF: ${{ needs.suite-proven.outputs.run }}
         run: |
+          if [ -n "$PROOF" ]; then
+            [ "$SHARDS" = skipped ] || { echo "::error::the shards stand on run $PROOF, and yet: $SHARDS"; exit 1; }
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PROOF"
+            echo "::notice title=The suite stands on another run::every shard passed on this very tree in run $PROOF ($url). Nothing was run again."
+            echo "The suite was not run again: this commit's tree passed it whole in [run $PROOF]($url). To run it anyway, re-run all jobs." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           [ "$SHARDS" = success ] || { echo "::error::the test shards: $SHARDS"; exit 1; }
           echo "every shard passed"
 
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: needs.suite-proven.outputs.run == ''
+
+      - name: Install Bun
+        if: needs.suite-proven.outputs.run == ''
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: The measured time of each test file
+        if: needs.suite-proven.outputs.run == ''
+        uses: ./.github/actions/test-times
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.suite-proven.outputs.run == ''
         with:
           pattern: test-timings-*
-          path: .test-timings
+          path: .test-timings/shards
 
-      - name: One timings file from the shards
-        run: |
-          set -euo pipefail
-          jq -s '{ version: 1, files: (map(.files) | add) }' .test-timings/test-timings-*/shard.json > .test-timings/last.json
-          echo "timings for $(jq '.files | length' .test-timings/last.json) files"
+      - name: Every test file ran in exactly one shard
+        if: needs.suite-proven.outputs.run == ''
+        id: files
+        run: bun scripts/ci-test-shards.ts .test-timings/shards .test-timings/last.json
 
       # Master only: a pull request's save would be scoped to that pull request, and master's is the
       # one every run starts from. A new key per run, because a cache entry cannot be overwritten.
       - name: Keep them for the next run
-        if: github.ref == 'refs/heads/master'
+        if: needs.suite-proven.outputs.run == '' && github.ref == 'refs/heads/master'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .test-timings/last.json
           key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # The marker's name: this tree and this image. `off`, because nothing is looked up here.
+      - name: Name this tree
+        if: needs.suite-proven.outputs.run == ''
+        id: same
+        uses: ./.github/actions/same-tree
+        with:
+          lane: suite
+          whole-run: 'true'
+          switch: 'off'
+
+      # LAST, so it exists only when every shard passed and they ran every file once: what
+      # `suite-proven` finds. Not on a second attempt, whose shards may be the first one's, and not
+      # when the shards ran on more than one image. It may fail: see the uploads of `test-shard`.
+      - name: Leave a marker that this tree passed the whole suite
+        if: needs.suite-proven.outputs.run == '' && github.run_attempt == 1 && steps.files.outputs.one-image == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.same.outputs.marker }}
+          path: ${{ steps.same.outputs.file }}
+          retention-days: 5
+          overwrite: true
 
   build:
     name: build + clippy (ubuntu)

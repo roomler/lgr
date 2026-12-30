@@ -19,6 +19,7 @@ import { BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { generateUNP } from '../sequence.service.js'
 import { inTransaction } from '../transaction.js'
+import { slipDeviceClaim } from './by-hand-device.js'
 import { slipMoment } from './foreign-receipt.js'
 import { printedByHand, saleInDoubt } from './in-doubt.js'
 import { NO_OPERATOR, atWork, sellerOf } from './print-later.js'
@@ -36,6 +37,13 @@ const MESSAGES: Record<NotByHand, string> = {
   at_work: 'The receipt of this sale is being printed, or still waits to be sent to the fiscal printer. Nothing was changed.',
   in_doubt: 'It is not known whether LGR printed the receipt of this sale. Nothing was changed. Look at the fiscal device, then settle it on this page.',
   no_fiscal_receipt: 'No fiscal receipt was to print for this document. Nothing was changed.',
+}
+
+/** #1712: whether what a person said of it can be taken back (`by-hand-back.ts`): finished, nothing of it reversed, no other receipt of it known. A number cited is the door's to ask. */
+export const mayTakeBackByHand = (doc: any): boolean => {
+  const reg = doc?.register
+  return printedByHand(doc) && reg.fiscal?.state === 'printed' && !!doc.completedAt && doc.status === 'paid' && !stornoClaimed(doc) && !reg.stornoedBy?.length && !reg.refundClaims?.length
+    && !reg.settled.alsoPrinted && !reg.settled.mayHavePrinted && !reg.fiscal.alsoPrinted
 }
 
 /** The refusal, by its reason. */
@@ -131,8 +139,9 @@ export const failedAndFree = (doc: any, now: Date): Record<string, unknown> => (
 async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined, session?: ClientSession): Promise<any | null> {
   const now = new Date()
   const Id = Invoice.base.Types.ObjectId
+  const device = slipDeviceClaim(doc) // #1742
   return Invoice.findOneAndUpdate(
-    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now), ...(slip ? notReversed(slip.number) : {}) },
+    { _id: doc._id, orgId: new Id(orgId), ...failedAndFree(doc, now), ...device.only, ...(slip ? notReversed(slip.number) : {}) },
     {
       $set: {
         'register.settled': {
@@ -142,6 +151,7 @@ async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | und
           ...(doc.register.settled?.alsoPrinted ? { alsoPrinted: doc.register.settled.alsoPrinted } : {}), // #1617
         },
         'register.fiscal.state': 'printed',
+        ...device.set,
         ...(slip ? { 'register.fiscal.receiptNo': slip.number, 'register.fiscalReceiptNumber': slip.number, 'register.fiscal.printedAt': slip.at, 'register.printedAt': slip.at } : {}),
         // One whose request died after its print was given up: whoever says this finishes it, as a settle does.
         ...(doc.completedAt ? {} : { leaseUntil: new Date(now.getTime() + LEASE_MS) }),

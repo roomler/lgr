@@ -90,6 +90,9 @@ export function pickSessionToken(authorization: string | undefined, cookieValue:
   return typeof cookieValue === 'string' ? cookieValue : ''
 }
 
+/** No token of ours comes near it. Its header is JSON and is read before its signature can be, so its length is asked first. */
+export const TOKEN_MAX = 16_384
+
 /**
  * The claims of a verified token, if they are a SESSION's, else `null`.
  *

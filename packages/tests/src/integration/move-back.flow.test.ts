@@ -196,6 +196,13 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
       }],
     ]
   }
+  /** The paths the models gained after the pins above, each with a pin of its own: the line of a document without them is as it was. */
+  const pathsSince = (orgId = fixtureOrg): [string, Record<string, unknown>][] => [
+    ['fiscaldevices', {
+      _id: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9ec'), orgId, name: 'Moved printer', warehouseId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9ea'), isActive: true,
+      stoodIn: [{ warehouseId: new B.ObjectId('6750a1b2c3d4e5f6a7b8c9ed'), until: new Date('2026-12-04T10:00:00Z') }],
+    }],
+  ]
   it('the line of a document is pinned to its version: a change of the line is a change of the version', () => {
     const orgId = fixtureOrg
     const lines = [
@@ -210,6 +217,10 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
     // L3: the paths those fixtures lack, pinned the same way.
     const more = morePaths(orgId).map(([name, doc]) => homeLine(entry(name), doc))
     expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(more.join('')).digest('hex') }).toEqual({ version: 1, sha256: '63f684a48b1186bcfc0a1ef5bbfb07c9ce53c63b613b2a167b9eba1ad2ea4230' })
+    // #1751: `stoodIn`.
+    const since = pathsSince(orgId).map(([name, doc]) => homeLine(entry(name), doc))
+    expect(since.join('')).toContain('"stoodIn":[{"until":')
+    expect({ version: HOME_LINE_VERSION, sha256: createHash('sha256').update(since.join('')).digest('hex') }).toEqual({ version: 1, sha256: '0cc513f8ecde079760481aa72da413fca3520946cd894fac1edecc2023d71f44' })
   })
 
   // L3: the pin sees a change of how a path splits only where a fixture holds the path. Every path the three split
@@ -220,7 +231,7 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
     const unheld: Record<string, string> = {}
     const holds = (doc: Record<string, unknown>, path: string) =>
       path.split('.').reduce<unknown>((v, k) => (v !== null && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), doc) !== undefined
-    const fixtures = [...splitFixtures(), ...morePaths()]
+    const fixtures = [...splitFixtures(), ...morePaths(), ...pathsSince()]
     const missing = ['users', 'desktops', 'fiscaldevices'].flatMap(name => {
       const e = entry(name)
       const docs = fixtures.filter(([n]) => n === name).map(([, d]) => d)

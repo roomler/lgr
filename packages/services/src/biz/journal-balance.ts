@@ -197,7 +197,7 @@ export function documentBound(doc: LineDocument & { lines?: readonly (LineTerms 
   const wide = 2 * HALF_CENT * (lines.length + 1)
   const toTheCent = (v: number | undefined) => Math.abs((v || 0) - roundMoney(v || 0)) < 1e-9
   if (!documentRoundsLines(doc) && lines.every(l => toTheCent(l.lineTotal) && toTheCent(l.taxAmount))) return wide
-  const known = lineHasDiscount(doc.type, doc.direction) !== null
+  const known = lineHasDiscount(doc.type) !== null
   const roundedAlone = lines.filter((l) => {
     if (!toTheCent(l.lineTotal) || !toTheCent(l.taxAmount)) return false
     const own = documentLineAmounts(l, doc)

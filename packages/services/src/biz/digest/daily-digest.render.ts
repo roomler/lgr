@@ -20,6 +20,8 @@ import {
   type DigestServer,
   type Section,
 } from './daily-digest.types.js'
+import { ROOM, noRoomText, roomText, type RoomStrings } from './daily-digest.room.js'
+import { bytes, fmt } from './daily-digest.text.js'
 
 // ── i18n ×4 (FR-11.17) ──────────────────────────────────────────────────────
 
@@ -119,6 +121,7 @@ export interface DigestStrings {
   backupOrgBundleFailed: string
   backupOrgBundleRunning: string
   backupOrgBundleAttempts: string
+  backupOrgBundleServerEnded: string
   backupOffsiteCopy: string
   backupOrgOffsiteNone: string
   backupOffsiteReconsent: string
@@ -130,6 +133,7 @@ export interface DigestStrings {
   backupRestoreReplaced: string
   backupRestoreRolledBack: string
   backupRestoreFailedRun: string
+  backupRestoreIncomplete: string
   backupRestoreRunning: string
   backupRestoreRemapped: string
   backupRestoreClamped: string
@@ -153,6 +157,7 @@ export interface DigestStrings {
   serverBackup: string
   serverBackupNone: string
   serverBackupAge: string
+  room: RoomStrings
   serverQueued: string
   serverQueuedText: string
 }
@@ -194,6 +199,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'THIS ORGANISATION’S OWN BACKUP FAILED',
     backupOrgBundleRunning: 'still running',
     backupOrgBundleAttempts: 'attempt {n} of {max}',
+    backupOrgBundleServerEnded: 'the server ended while it was being made',
     backupOffsiteCopy: 'Off-site copy',
     backupOrgOffsiteNone: 'This backup exists only on the cluster volume — it has NO off-site copy.',
     backupOffsiteReconsent: 'needs re-consent — no off-site copy was made',
@@ -205,6 +211,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'THIS ORGANISATION’S DATA WAS REPLACED from a backup',
     backupRestoreRolledBack: 'A restore failed and was rolled back from the safety backup',
     backupRestoreFailedRun: 'A restore failed',
+    backupRestoreIncomplete: 'not all of its files came',
     backupRestoreRunning: 'A restore is running',
     backupRestoreRemapped: 'from another organisation’s bundle',
     backupRestoreClamped: '{n} sequences held at their live value',
@@ -225,6 +232,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Last backup on the server',
     serverBackupNone: 'NO BACKUP of this organisation on the server',
     serverBackupAge: '{h} h ago',
+    room: ROOM.en,
     serverQueued: 'Waiting for the internet',
     serverQueuedText: '{n}, the oldest {h} h old',
   },
@@ -264,6 +272,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'АРХИВЪТ НА ТАЗИ ОРГАНИЗАЦИЯ НЕ УСПЯ',
     backupOrgBundleRunning: 'все още се изпълнява',
     backupOrgBundleAttempts: 'опит {n} от {max}',
+    backupOrgBundleServerEnded: 'сървърът е спрял, докато архивът се е правел',
     backupOffsiteCopy: 'Копие извън клъстера',
     backupOrgOffsiteNone: 'Този архив съществува само върху тома на клъстера — НЯМА копие извън него.',
     backupOffsiteReconsent: 'изисква ново разрешение — копие извън клъстера не беше направено',
@@ -275,6 +284,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'ДАННИТЕ НА ТАЗИ ОРГАНИЗАЦИЯ СА ЗАМЕНЕНИ от архив',
     backupRestoreRolledBack: 'Възстановяване се провали и беше върнато от предпазния архив',
     backupRestoreFailedRun: 'Възстановяване се провали',
+    backupRestoreIncomplete: 'не всички файлове са върнати',
     backupRestoreRunning: 'Тече възстановяване',
     backupRestoreRemapped: 'от архив на друга организация',
     backupRestoreClamped: '{n} номерации са запазени на текущата си стойност',
@@ -295,6 +305,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Последен архив на сървъра',
     serverBackupNone: 'НЯМА архив на организацията на сървъра',
     serverBackupAge: 'преди {h} ч.',
+    room: ROOM.bg,
     serverQueued: 'Чака интернет',
     serverQueuedText: '{n}, най-старото чака от {h} ч.',
   },
@@ -334,6 +345,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'DIE SICHERUNG DIESER ORGANISATION IST FEHLGESCHLAGEN',
     backupOrgBundleRunning: 'läuft noch',
     backupOrgBundleAttempts: 'Versuch {n} von {max}',
+    backupOrgBundleServerEnded: 'der Server wurde beendet, während sie erstellt wurde',
     backupOffsiteCopy: 'Externe Kopie',
     backupOrgOffsiteNone: 'Dieses Backup liegt nur auf dem Cluster-Volume — es gibt KEINE externe Kopie.',
     backupOffsiteReconsent: 'erfordert eine neue Zustimmung — es wurde keine externe Kopie erstellt',
@@ -345,6 +357,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'DIE DATEN DIESER ORGANISATION WURDEN aus einer Sicherung ERSETZT',
     backupRestoreRolledBack: 'Eine Wiederherstellung schlug fehl und wurde aus der Sicherheitskopie zurückgenommen',
     backupRestoreFailedRun: 'Eine Wiederherstellung schlug fehl',
+    backupRestoreIncomplete: 'nicht alle Dateien sind zurückgekommen',
     backupRestoreRunning: 'Eine Wiederherstellung läuft',
     backupRestoreRemapped: 'aus dem Paket einer anderen Organisation',
     backupRestoreClamped: '{n} Nummernkreise auf ihrem aktuellen Wert belassen',
@@ -365,6 +378,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Letzte Sicherung auf dem Server',
     serverBackupNone: 'KEINE Sicherung der Organisation auf dem Server',
     serverBackupAge: 'vor {h} h',
+    room: ROOM.de,
     serverQueued: 'Wartet auf das Internet',
     serverQueuedText: '{n}, das älteste seit {h} h',
   },
@@ -404,6 +418,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupOrgBundleFailed: 'АРХИВОТ НА ОВАА ОРГАНИЗАЦИЈА НЕ УСПЕА',
     backupOrgBundleRunning: 'сè уште се извршува',
     backupOrgBundleAttempts: 'обид {n} од {max}',
+    backupOrgBundleServerEnded: 'серверот запрел додека архивот се правел',
     backupOffsiteCopy: 'Копија надвор од кластерот',
     backupOrgOffsiteNone: 'Овој бекап постои само на волуменот на кластерот — НЕМА копија надвор од него.',
     backupOffsiteReconsent: 'бара нова согласност — копија надвор од кластерот не е направена',
@@ -415,6 +430,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     backupRestoreReplaced: 'ПОДАТОЦИТЕ НА ОВАА ОРГАНИЗАЦИЈА СЕ ЗАМЕНЕТИ од бекап',
     backupRestoreRolledBack: 'Враќањето не успеа и беше вратено од безбедносниот бекап',
     backupRestoreFailedRun: 'Враќањето не успеа',
+    backupRestoreIncomplete: 'не се вратени сите датотеки',
     backupRestoreRunning: 'Во тек е враќање',
     backupRestoreRemapped: 'од пакет на друга организација',
     backupRestoreClamped: '{n} нумерации задржани на моменталната вредност',
@@ -435,6 +451,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     serverBackup: 'Последна резервна копија на серверот',
     serverBackupNone: 'НЕМА резервна копија на организацијата на серверот',
     serverBackupAge: 'пред {h} ч.',
+    room: ROOM.mk,
     serverQueued: 'Чека интернет',
     serverQueuedText: '{n}, најстарото чека {h} ч.',
   },
@@ -448,9 +465,6 @@ export function digestStrings(locale?: string): DigestStrings {
 
 function esc(s: unknown): string {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-function fmt(template: string, vars: Record<string, unknown>): string {
-  return template.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''))
 }
 function num(n: number, digits = 2): string {
   return (n ?? 0).toFixed(digits)
@@ -568,15 +582,6 @@ function renderMaterialBlock(b: DigestMaterialBlock, title: string, L: DigestStr
 }
 
 /** 3,355,443 → "3.2 MB". Two significant places is all a size line is worth here. */
-function bytes(n: number): string {
-  if (!n) return '0 B'
-  const u = ['B', 'KB', 'MB', 'GB', 'TB']
-  let i = 0
-  let v = n
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++ }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${u[i]}`
-}
-
 /**
  * FR-13.6 — backups, rendered so that a failure is impossible to mistake for an absence.
  *
@@ -606,6 +611,7 @@ function renderServer(v: DigestServer, L: DigestStrings): string {
     h2(L.server),
     line(L.serverMirror, mirror, has('unheard') || has('mirror_lag')),
     line(L.serverBackup, backup, has('backup_stale') || has('backup_none')),
+    ...(v.backupRoom ? [line(L.room.label, roomText(v.backupRoom, L.room), true)] : []),
     line(L.serverQueued, queued, has('queued_old')),
   ].join('\n')
 }
@@ -692,8 +698,10 @@ function renderBackups(b: DigestBackups, L: DigestStrings): string {
       const attempts = r.attempts && r.maxAttempts
         ? ` · ${fmt(L.backupOrgBundleAttempts, { n: r.attempts, max: r.maxAttempts })}`
         : ''
+      const reason = r.serverEnded ? L.backupOrgBundleServerEnded
+        : r.noRoom ? noRoomText(r.noRoom, L.room) : r.reason
       out.push(banner(
-        `${L.backupOrgBundleFailed}: ${detail}${attempts}${r.reason ? ` — ${r.reason}` : ''}`,
+        `${L.backupOrgBundleFailed}: ${detail}${attempts}${reason ? ` — ${reason}` : ''}`,
         true,
       ))
     } else {
@@ -755,12 +763,13 @@ function renderBackups(b: DigestBackups, L: DigestStrings): string {
 
     const counts = `+${r.documentsInserted}${r.documentsDeleted ? ` / −${r.documentsDeleted}` : ''}`
     const extras = [
+      r.status === 'incomplete' ? L.backupRestoreIncomplete : '',
       r.remap ? L.backupRestoreRemapped : '',
       r.sequenceClamps ? fmt(L.backupRestoreClamped, { n: r.sequenceClamps }) : '',
       r.danglingFileCount ? fmt(L.backupRestoreDangling, { n: r.danglingFileCount }) : '',
     ].filter(Boolean).join(' · ')
 
-    if (r.status === 'completed') {
+    if (r.status === 'completed' || r.status === 'incomplete') {
       out.push(banner(
         `${r.mode === 'replace' ? L.backupRestoreReplaced : L.backupRestoreMerged}${who}${from} · ${counts}` +
         (extras ? ` · ${extras}` : ''),

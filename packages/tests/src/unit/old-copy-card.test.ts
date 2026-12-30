@@ -176,7 +176,7 @@ describe('the old copy block in each language', () => {
   const KEYS = [
     'title', 'intro', 'goes', 'stays', 'asksFirst', 'after', 'nameLabel', 'action', 'confirm', 'asked',
     'phase.requested', 'phase.confirmed', 'phase.removing', 'phase.removedNotHeard', 'phase.removedHeard', 'phase.refused',
-    'lastTry', 'noAnswer', 'byUnknown', 'moving', 'fenced', 'nothingHere', 'lastTitle', 'documents', 'gone',
+    'lastTry', 'noAnswer', 'byUnknown', 'moving', 'fenced', 'sent.sending', 'sent.sent', 'sent.refused', 'sent.leftOut', 'sent.leftOutYet', 'sent.no_room', 'sent.no_room_there', 'sent.how', 'nothingHere', 'lastTitle', 'documents', 'gone',
     'refused.name_differs', 'refused.lives_here', 'refused.moving', 'refused.fenced', 'refused.nothing_here', 'refused.already_requested',
   ]
   const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)

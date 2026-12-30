@@ -77,6 +77,156 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `by-hand-4-marked-${size}`)
   })
 
+  test(`of a sale made while the printer was away, with two devices it can be of: the person says which (${size}, in Bulgarian, #1742)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const slipDevices = [{ number: 'ED123456', name: 'Eltrade A3 каса 1' }, { number: 'ED777777', name: 'Нов' }]
+    const away = { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, slipDevices, unp: undefined }
+    let presses = 0
+    const s = await salePage(page, away, () => (++presses === 1
+      ? { status: 422, json: { code: 'by_hand_which_device', deviceNumbers: ['ED123456', 'ED777777'], message: 'x' } }
+      : { json: { document: {} }, fiscal: { state: 'printed', byHand: true, byHandBack: true, numberMissing: true, deviceNumber: 'ED777777', deviceName: 'Нов' } }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const choose = async () => {
+      await page.getByTestId('receipt-by-hand').click({ timeout: 15000 })
+      // None is chosen for them, and none is named as if it were.
+      await expect(page.getByTestId('by-hand-next')).toBeDisabled()
+      await expect(page.getByTestId('by-hand-device')).toHaveCount(0)
+      await page.getByTestId('by-hand-which-device').click()
+      await page.locator('.v-overlay .v-list-item').filter({ hasText: 'ED777777' }).click()
+      await shot(page, `by-hand-which-${size}`)
+      await page.getByTestId('by-hand-next').click()
+      await expect(page.getByTestId('by-hand-device')).toHaveText('Трябва да е бон от това устройство: Нов (ED777777).')
+      await shot(page, `by-hand-which-sure-${size}`)
+      await page.getByTestId('by-hand-confirm').click()
+    }
+    await choose()
+    await expect(page.getByTestId('by-hand-refusal')).toContainText('Посочете кое фискално устройство')
+    await page.getByTestId('by-hand-back').click()
+    await page.getByTestId('by-hand-dialog').getByRole('button', { name: 'Отказ' }).click()
+    await expect(page.getByTestId('by-hand-dialog')).toHaveCount(0)
+    await choose()
+    await expect(page.getByTestId('journal-document-fiscal-state')).toHaveText('Отпечатан ръчно на устройството, не от LGR')
+    expect(s.sent).toEqual([1, 2].map(() => ({ printed: true, byHand: true, deviceNumber: 'ED777777' })))
+    await wide(page)
+  })
+
+  // #1751: the words in both languages the shops read. `since` is 14:05 in the shop.
+  const LEFT = {
+    bg: { inactive: 'Това устройство не е активно в LGR от', moved: 'Това устройство вече е зададено към склад Централен.', chosen: 'Продължете само ако на бона е отпечатан номер ED123456.', hint: 'не избирайте нищо', its: 'Тази продажба вече има УНП от устройство Eltrade A3 каса 1 (ED123456)', still: 'администратор го връща тук', gone: 'сторнирайте тази продажба: нищо не се печата' },
+    en: { inactive: 'This device has not been active in LGR since', moved: 'This device is set to warehouse Централен now.', chosen: 'Continue only if the slip shows the number ED123456.', hint: 'choose none', its: 'This sale already has its УНП from device Eltrade A3 каса 1 (ED123456)', still: 'an administrator puts it back in use here', gone: 'storno this sale: nothing prints' },
+  }
+  for (const lang of ['bg', 'en'] as const) {
+    const words = LEFT[lang]
+    test(`the device that printed it is out of use or moved: it is offered, and where it is now is said (${size}, ${lang}, #1751)`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await page.addInitScript((l: string) => localStorage.setItem('lgr_locale', l), lang)
+      const slipDevices = [
+        { number: 'ED777777', name: 'Eltrade A3 каса 2' }, { number: 'ED123456', name: 'Eltrade A3 каса 1', inactive: true, since: '2026-12-23T12:05:00.000Z' },
+        { number: 'ED888888', name: 'Eltrade A3 каса 3', nowIn: 'Централен' },
+      ]
+      const s = await salePage(page, { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, slipDevices, unp: undefined, deviceNumber: undefined, deviceName: undefined },
+        () => ({ json: { document: {} }, fiscal: { state: 'printed', byHand: true, numberMissing: true } }))
+      await loginForApp(page)
+      await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+      await page.getByTestId('receipt-by-hand').click({ timeout: 15000 })
+      await expect(page.getByTestId('by-hand-which-hint')).toContainText(words.hint)
+      await expect(page.getByTestId('by-hand-device-left')).toHaveCount(0)
+      await page.getByTestId('by-hand-which-device').click()
+      const items = page.locator('.v-overlay .v-list-item')
+      await expect(items).toHaveCount(3)
+      await expect(items.nth(0)).not.toContainText('LGR')
+      await expect(items.nth(1)).toContainText(words.inactive)
+      await expect(items.nth(1)).toContainText('14:05')
+      await expect(items.nth(2)).toContainText(words.moved)
+      // Each sentence is read whole, on a phone too.
+      expect(await items.nth(1).locator('.v-list-item-subtitle').evaluate((e: HTMLElement) => e.scrollWidth <= e.clientWidth + 1 && getComputedStyle(e).whiteSpace === 'normal')).toBe(true)
+      await shot(page, `by-hand-left-1-list-${size}-${lang}`)
+      await items.nth(1).click()
+      await expect(page.getByTestId('by-hand-device-left')).toContainText(words.inactive)
+      await expect(page.getByTestId('by-hand-device-left')).toContainText(words.chosen)
+      await shot(page, `by-hand-left-2-chosen-${size}-${lang}`)
+      await page.getByTestId('by-hand-next').click()
+      await expect(page.getByTestId('by-hand-device')).toContainText('Eltrade A3 каса 1 (ED123456)')
+      await expect(page.getByTestId('by-hand-device')).toContainText(words.inactive)
+      await wide(page)
+      await shot(page, `by-hand-left-3-sure-${size}-${lang}`)
+      await page.getByTestId('by-hand-confirm').click()
+      await expect(page.getByTestId('by-hand-dialog')).toHaveCount(0)
+      expect(s.sent).toEqual([{ printed: true, byHand: true, deviceNumber: 'ED123456' }])
+    })
+
+    test(`the sale's УНП is of a device that is out of use: its page says so, and what to do (${size}, ${lang}, #1751)`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await page.addInitScript((l: string) => localStorage.setItem('lgr_locale', l), lang)
+      const numberOf = { number: 'ED123456', name: 'Eltrade A3 каса 1', inactive: true, since: '2026-12-23T12:05:00.000Z' }
+      const s = await salePage(page, { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, numberOf, printableBy: 'somebody-else' }, () => ({ json: {} }))
+      await loginForApp(page)
+      await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+      const says = page.getByTestId('sale-number-device')
+      await expect(says).toContainText(words.its, { timeout: 15000 })
+      for (const text of [words.inactive, words.still, words.gone]) await expect(says).toContainText(text)
+      await wide(page)
+      await shot(page, `by-hand-left-4-page-${size}-${lang}`)
+      await page.getByTestId('receipt-by-hand').click()
+      await expect(page.getByTestId('by-hand-device')).toContainText(words.inactive)
+      await page.keyboard.press('Escape')
+      // Its session closed: nothing prints it later, so that is not said.
+      s.fiscal = { ...s.fiscal, printableBy: undefined }
+      await page.reload()
+      await expect(says).toContainText(words.gone, { timeout: 15000 })
+      await expect(says).not.toContainText(words.still)
+    })
+  }
+
+  test(`one device alone, for a sale that names none: it is not chosen for the person (${size}, in Bulgarian, #1751)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, slipDevices: [{ number: 'ED777777', name: 'Нов' }], unp: undefined, deviceNumber: undefined, deviceName: undefined }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await page.getByTestId('receipt-by-hand').click({ timeout: 15000 })
+    await expect(page.getByTestId('by-hand-which-device')).toBeVisible()
+    await expect(page.getByTestId('by-hand-device')).toHaveCount(0)
+    await expect(page.getByTestId('by-hand-next')).toBeDisabled()
+  })
+
+  test(`"printed by hand" said of the wrong sale is taken back, and the sale stands without a receipt again (${size}, in Bulgarian, #1742)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const marked = { state: 'printed', byHand: true, byHandBack: true, numberMissing: true }
+    let presses = 0
+    const s = await salePage(page, marked, () => (++presses === 1
+      ? { status: 409, json: { code: 'by_hand_stands', message: 'x' } }
+      : { json: { document: {} }, fiscal: { state: 'failed', notSent: true, printerAway: true, failedReceipt: true, printableBy: 'somebody-else' } }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const open = page.getByTestId('by-hand-back-open')
+    const dialog = page.getByTestId('by-hand-back-dialog')
+    await expect(open).toHaveText('Не е отпечатан ръчно', { timeout: 15000 })
+    await expect(page.getByTestId('receipt-by-hand')).toHaveCount(0)
+    // Asked first, and a "no" sends nothing.
+    await open.click()
+    await expect(dialog).toContainText('Само ако')
+    await shot(page, `by-hand-back-${size}`)
+    await dialog.getByRole('button', { name: 'Отказ' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(s.sent).toEqual([])
+    // Refused: the server's words in the page's language, and the mark stays.
+    await open.click()
+    await page.getByTestId('by-hand-back-confirm').click()
+    await expect(page.locator('.v-snackbar').filter({ hasText: 'Отбелязаното остава' })).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    await open.click()
+    await page.getByTestId('by-hand-back-confirm').click()
+    await expect(page.getByTestId('receipt-by-hand')).toBeVisible()
+    await expect(page.getByTestId('receipt-print-later')).toBeVisible()
+    await expect(open).toHaveCount(0)
+    expect(s.sent).toEqual([1, 2].map(() => ({ printed: false, byHandBack: true })))
+    await wide(page)
+  })
+
   test(`with the slip: its number, date and time, and what the server refuses is read in the dialog (${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))

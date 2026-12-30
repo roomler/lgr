@@ -213,11 +213,14 @@ describe('a movement whose document was voided (#1618)', () => {
       const both: any[] = await StockMovement.find({ orgId: w.orgId, invoiceId: doc._id, status: 'completed' }).lean().exec()
       expect(both).toHaveLength(2)
       for (const m of both) {
-        const refused = await w.revert(m)
-        expect([refused.status, refused.code, refused.document]).toEqual([409, 'movement_document_undone', doc.invoiceNumber])
+        const refused = await w.revert(m), edited = await w.edit(m, 1, 5)
+        expect([refused.status, edited.status]).toEqual([409, 409])
         expect(refused.json.message).not.toContain('undo it there')
-        const edited = await w.edit(m, 1, 5)
-        expect([edited.status, edited.json.code]).toEqual([409, 'movement_document_undone'])
+        // #1822: a bill's void marks its two movements as a revert does, and each names the other.
+        const marks = direction === 'outgoing' ? ['movement_document_undone', 'movement_document_undone']
+          : m.type === 'receipt' ? ['revert_already_reverted', 'edit_reverted'] : ['revert_is_reversal', 'edit_is_reversal']
+        expect([refused.code, edited.json.code]).toEqual(marks)
+        if (direction === 'outgoing') expect(refused.document).toBe(doc.invoiceNumber)
       }
       expect(await w.level()).toEqual([10, 5])
     }

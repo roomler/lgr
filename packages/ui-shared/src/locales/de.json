@@ -584,12 +584,23 @@
     "roleCheckUnavailable": "Die Rolle konnte gerade nicht geprüft werden. Sie sind weiterhin angemeldet: Versuchen Sie es gleich noch einmal.",
     "tillCheckUnavailable": "Der Server konnte diese Kasse gerade nicht prüfen. Versuchen Sie es gleich noch einmal.",
     "serverUpdating": "Der Server startet gerade neu und hat dies nicht angenommen. Es wurde nichts ausgeführt: Versuchen Sie es gleich noch einmal.",
+    "requestTooLarge": "Das ist mehr, als der Server auf einmal annehmen kann. Es wurde nichts geändert. Teilen Sie es in kleinere Teile auf.",
+    "serverBusy": "Der Server bearbeitet gerade andere große Anfragen. Es wurde nichts geändert. Versuchen Sie es in einer Minute noch einmal.",
+    "longSave": "Das dauert länger als gewöhnlich. Bleiben Sie auf dieser Seite.",
+    "longWait": "Das dauert länger als gewöhnlich. Wenn der Server andere große Anfragen bearbeitet, wartet Ihre, bis sie an der Reihe ist, höchstens zwei Minuten. Bleiben Sie auf dieser Seite.",
     "earlierTryUnanswered": "Ein früherer Versuch blieb ohne Antwort, daher ist dies vielleicht schon ausgeführt. Ändern Sie nichts und versuchen Sie es gleich noch einmal: Es wird nicht zweimal ausgeführt.",
     "sessionChanged": "Dies wurde nicht gesendet: Hier hat sich jemand anderes angemeldet, oder die Organisation wurde gewechselt.",
     "shopServerSilent": "Der Geschäftsserver antwortet nicht. Wenn das länger als zwei Minuten dauert und der Rechner des Servers eingeschaltet ist, starten Sie den Rechner des Servers neu.",
     "tillUpdating": "Diese Kasse wird aktualisiert. Es wurde nichts gespeichert und nichts gedruckt; versuchen Sie es in einer Minute erneut, sobald sie wieder bereit ist.",
     "tillUpdateWaits": "Diese Kasse wartet darauf, dass ihre Aktualisierung beendet wird. Es wurde nichts gespeichert und nichts gedruckt. Wenn sie in einigen Minuten noch nicht verkauft, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
     "queryTimeout": "Das hat zu lange gedauert und wurde abgebrochen. Versuchen Sie es erneut oder grenzen Sie die Anfrage ein.",
+    "duplicateRecord": "Nicht gespeichert: Ein anderer Datensatz hat bereits denselben Wert.",
+    "duplicateRecordOf": "Nicht gespeichert: Ein anderer Datensatz hat bereits denselben Wert ({fields}).",
+    "nameTaken": {
+      "other": "„{value}“ wird bereits von einem anderen Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes.",
+      "deleted": "„{value}“ wird bereits von einem gelöschten oder inaktiven Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes.",
+      "deletedBack": "„{value}“ wird bereits von einem gelöschten oder inaktiven Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes, oder öffnen Sie diesen Eintrag und aktivieren Sie ihn wieder."
+    },
     "noSuchRecord": "Nicht gefunden: Diese Adresse nennt keinen Datensatz. Der Link, von dem sie kam, hatte vielleicht keinen.",
     "apply": "Anwenden"
   },
@@ -1279,6 +1290,10 @@
     "overtime": "Überstunden",
     "payrollRun": "Lohnabrechnung",
     "calculate": "Berechnen",
+    "calculateAgain": "Neu berechnen",
+    "periodPutsBack": "Die Beträge gelten für den Zeitraum, für den sie berechnet wurden. Wenn Sie einen anderen Zeitraum speichern, ist die Lohnabrechnung wieder ein Entwurf ohne Beträge und muss neu berechnet werden.",
+    "backToDraft": "Der Zeitraum wurde geändert: Die Lohnabrechnung ist wieder ein Entwurf ohne Beträge. Berechnen Sie sie neu, bevor Sie sie genehmigen.",
+    "amountsNotOfPeriod": "Die Beträge wurden nicht für den Zeitraum dieser Lohnabrechnung berechnet. Berechnen Sie sie neu und genehmigen Sie sie dann.",
     "approve": "Genehmigen",
     "payslipDetail": "Gehaltsabrechnungsdetail",
     "period": "Zeitraum",
@@ -1482,6 +1497,7 @@
     "printerConnected": "Fiskaldrucker verbunden",
     "printerDisconnected": "Getrennt",
     "receiptNotPrinted": "Verkauf gespeichert, aber der Beleg wurde NICHT gedruckt: {reason}",
+    "receiptPrinterAway": "Der Verkauf ist gespeichert, hat aber keinen Beleg: Der Fiskaldrucker war nicht verbunden. Sobald er verbunden ist, drucken Sie den Beleg aus der Liste oben. Erfassen Sie den Verkauf nicht noch einmal.",
     "receiptUnknown": "Der Verkauf ist gespeichert. Es ist nicht bekannt, ob sein Beleg gedruckt wurde. Sehen Sie nach, ob der Drucker den Beleg ausgegeben hat, und geben Sie das dann auf der Seite des Dokuments an.",
     "receiptUnknownSlip": "Der Verkauf ist gespeichert. Es ist nicht bekannt, ob sein nicht-fiskalischer Beleg gedruckt wurde. Sehen Sie auf dem Papier nach.",
     "receiptPrintedCheck": "Der Verkauf ist gespeichert und sein Beleg gedruckt, aber prüfen Sie den Fiskaldrucker: {reason}",
@@ -1510,6 +1526,7 @@
     "saleCompleted": "Verkauf abgeschlossen",
     "lastSale": {
       "title": "Verkauf {number}",
+      "noNumber": "Verkauf gespeichert, noch keine Nummer",
       "change": "Rückgeld: {amount}",
       "fiscalReceipt": "Fiskalbeleg Nr. {number}",
       "unp": "UNP {unp}",
@@ -1519,6 +1536,26 @@
     "takingBuild": "Die neue Version von LGR wird geladen…",
     "scansMissed": "Artikel, die beim Laden der neuen Version von LGR gescannt wurden, sind nicht im Warenkorb. Scannen Sie sie erneut.",
     "saleOutcomeUnknown": "Keine Antwort vom Server — der Verkauf ist möglicherweise schon gebucht. Erneut auf „Verkauf abschließen“ drücken: der Warenkorb wird nicht doppelt verbucht. Bis dahin bleibt der Warenkorb gesperrt.",
+    "kept": {
+      "here": "Er wurde um {time} gesendet, bevor diese Seite geladen wurde.",
+      "mine": "Ein Verkauf von Ihnen über {total} ({time}) blieb ohne Antwort und ist vielleicht schon gebucht. Erfassen Sie ihn nicht erneut: Drücken Sie hier „Verkauf abschließen“. Er wird nicht zweimal gebucht.",
+      "others": "Ein Verkauf einer anderen Kassenkraft über {total} ({time}) blieb ohne Antwort und ist vielleicht schon gebucht. Erfassen Sie ihn nicht erneut. Sie schließt ihn hier ab, sobald sie sich anmeldet.",
+      "answeredElsewhere": "Der Verkauf auf dieser Seite wurde in einem anderen Fenster beendet. Sehen Sie dort, wie er endete.",
+      "noAnswer": "Noch keine Antwort. Der Verkauf ist aufbewahrt: Versuchen Sie es gleich noch einmal.",
+      "notMade": "Der Verkauf wurde nicht gebucht. {reason}",
+      "cancel": "Der Kunde ist gegangen: diesen Verkauf abbrechen",
+      "cancelled": "Der Verkauf wurde nicht gebucht und ist abgebrochen. Nichts wurde gedruckt.",
+      "madeAfterAll": "Der Verkauf wurde gebucht: {number}. Ist der Kunde ohne ihn gegangen, stornieren Sie ihn.",
+      "receiptOpen": "Sein Beleg ist nicht abgeschlossen. Sehen Sie den Verkauf unter {journal} an.",
+      "notYours": "Nur die Kassenkraft dieser Sitzung oder eine Leitung kann den Verkauf abbrechen.",
+      "stillAtWork": "Der Server bucht diesen Verkauf gerade noch. Blieb er mittendrin stehen, wartet die Kasse bis zu 5 Minuten auf ihn, und ein Neuladen der Seite gibt sie nicht früher frei. Drücken Sie danach noch einmal: Der Verkauf wird nicht zweimal gebucht.",
+      "cancelNoAnswer": "Der Server hat nicht gesagt, ob der Verkauf gebucht wurde, daher bleibt er hier. Versuchen Sie es erneut, wenn der Server antwortet.",
+      "refusedCancelled": "Dieser Verkauf wurde an der Kasse abgebrochen. Nichts wurde gebucht oder gedruckt. Ist der Kunde noch da, erfassen Sie den Warenkorb erneut.",
+      "silent": "LGR Desktop hat noch nicht gesagt, ob hier ein Verkauf ohne Antwort aufbewahrt ist. Prüfen Sie vor dem Verkaufen unter {journal}, ob der letzte Verkauf gebucht wurde.",
+      "unreadable": "Ein auf diesem Computer aufbewahrter Verkauf ist nicht lesbar und blieb vielleicht ohne Antwort. Prüfen Sie vor dem Verkaufen unter {journal}, ob der letzte Verkauf gebucht wurde.",
+      "looked": "Ich habe geprüft",
+      "notCleared": "Der Verkauf über {total} ({time}) ist beendet, aber dieser Computer konnte das nicht festhalten. Erscheint er nach einem Neustart wieder hier, schließen Sie ihn nicht ab: Prüfen Sie ihn zuerst in den Verkäufen."
+    },
     "filterByTags": "Nach Tags filtern",
     "close": {
       "title": "Kassenabschluss",
@@ -1608,7 +1645,8 @@
       "unsentTitle": "Dieser Verkauf ist gespeichert, aber ohne Beleg",
       "unsentBody": "Erfassen Sie ihn nicht noch einmal. Sein Beleg lässt sich noch drucken, solange die Sitzung offen ist: hier an der Kasse über den Artikeln oder auf seiner Seite unter {journal}.",
       "unknownTitle": "Dieser Verkauf ist möglicherweise schon gebucht",
-      "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen."
+      "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen.",
+      "keptBody": "Die Antwort des Servers kam nicht an. Der Verkauf bleibt an der Kasse und wird angezeigt, wenn Sie hierher zurückkehren. Erfassen Sie ihn nicht erneut: Prüfen Sie {journal} oder drücken Sie hier „Verkauf abschließen“."
     },
     "pin": {
       "title": "An der Kasse anmelden",
@@ -2073,14 +2111,22 @@
       "printNoOperator": "Wer diesen Verkauf erfasst hat, hat keinen Bedienercode, und ein Fiskalbeleg nennt seinen Bediener. Bitten Sie einen Administrator, einen zu vergeben. Der Verkauf ist unverändert.",
       "stornoWhilePrinting": "Der Beleg dieses Verkaufs wird gerade gedruckt oder wurde eben gedruckt. Nichts wurde storniert. Versuchen Sie es gleich noch einmal.",
       "printNotWaiting": "Für diesen Verkauf ist kein Beleg zu drucken: Er wurde gedruckt, könnte gedruckt sein, oder der Verkauf wurde storniert.",
+      "printByHandNotAnswered": "Der Drucker war nicht mit LGR verbunden, als dieser Verkauf gemacht wurde. Sein Beleg wurde deshalb vielleicht schon von Hand am Gerät gedruckt. Jetzt wurde nichts gedruckt. Suchen Sie zuerst nach diesem Beleg. Gibt es keinen, laden Sie die Seite neu und drucken Sie ihn von dort.",
       "printSessionClosed": "Die Sitzung dieses Verkaufs ist geschlossen, sein Beleg kann nicht mehr gedruckt werden.",
       "printNotYours": "Dieser Verkauf gehört zur Sitzung eines anderen Kassierers. Seinen Beleg druckt ein Manager oder Administrator.",
       "noNumber": "noch keine Nummer",
       "unsentAtTill": "Diese Verkäufe sind gespeichert, aber es wurde nichts an den Fiskaldrucker gesendet: Sie haben keinen Beleg. Drucken Sie ihn hier. Erfassen Sie den Verkauf nicht noch einmal.",
+      "unsentShowAll": "Alle anzeigen ({n})",
+      "byHandFirst": {
+        "title": "Hat dieser Verkauf schon einen Beleg?",
+        "text": "Der Drucker war nicht mit LGR verbunden, als dieser Verkauf gemacht wurde. Wurde der Beleg von Hand am Gerät gedruckt, drucken Sie keinen zweiten: Ein Manager vermerkt es auf der Seite des Verkaufs.",
+        "print": "Nein, Beleg drucken"
+      },
       "unsentRunning": "Ein Verkauf über {total} von {time} ist noch nicht abgeschlossen und wird möglicherweise gerade gedruckt. Erfassen Sie ihn nicht noch einmal: In ein bis zwei Minuten zeigt diese Seite, ob er einen Beleg hat.",
       "saleAt": "Verkauf von {time}",
       "stornoInProgress": "Dieser Verkauf wird bereits storniert. Es wurde nichts Neues begonnen. Warten Sie einen Moment und sehen Sie ihn sich dann erneut an.",
       "sessionClosing": "Diese Sitzung wird gerade geschlossen und nimmt nichts Neues mehr an. Nichts wurde gebucht, storniert oder gedruckt. Warten Sie, bis der Abschluss fertig ist, und öffnen Sie dann eine neue Sitzung.",
+      "sessionClosed": "Diese Sitzung ist geschlossen und nimmt nichts Neues mehr an. Öffnen Sie eine neue Sitzung.",
       "settleConfirmSale": {
         "printed": "Der Beleg ist auf dem Gerät. Geben Sie seine Nummer vom Bon ein: das Storno dieses Verkaufs zitiert sie. Das lässt sich nicht rückgängig machen.",
         "notPrinted": "Der Beleg ist nicht auf dem Gerät. Der Verkauf und sein Geld bleiben, und sein Storno druckt nichts. Das lässt sich nicht rückgängig machen."
@@ -2165,6 +2211,29 @@
     "noTime": "importierter Tag, ohne Uhrzeit",
     "view": "Öffnen",
     "byHand": {
+      "whichDevice": "Welches Gerät hat ihn gedruckt",
+      "whichDeviceHint": "Auf dem Beleg steht die Nummer des Geräts. Steht diese Nummer nicht in der Liste, wählen Sie nichts und wenden Sie sich an einen Administrator. Das Storno dieses Verkaufs wird nur auf diesem Gerät gedruckt, und das lässt sich später nicht ändern.",
+      "deviceNow": {
+        "inactive": "Dieses Gerät ist in LGR nicht aktiv.",
+        "inactiveSince": "Dieses Gerät ist in LGR seit {date} nicht aktiv.",
+        "moved": "Dieses Gerät ist jetzt dem Lager {warehouse} zugewiesen.",
+        "movedAway": "Dieses Gerät ist jetzt einem anderen Lager zugewiesen.",
+        "missing": "In LGR gibt es kein Gerät mit dieser Nummer mehr.",
+        "chosen": "Fahren Sie nur fort, wenn auf dem Beleg die Nummer {number} steht."
+      },
+      "numberOf": {
+        "itsDevice": "Dieser Verkauf hat seine УНП schon vom Gerät {device}, und LGR druckt seinen Beleg nur auf diesem Gerät.",
+        "stillHere": "Ist das Gerät noch im Geschäft, nimmt ein Administrator es auf seiner Seite hier wieder in Betrieb. Verbinden Sie es danach und drucken Sie den Beleg.",
+        "gone": "Ist das Gerät weg und gibt es keinen Beleg auf Papier, stornieren Sie diesen Verkauf: Es wird nichts gedruckt. Machen Sie ihn danach auf dem Gerät neu, das jetzt in Betrieb ist."
+      },
+      "takeBack": {
+        "button": "Nicht von Hand gedruckt",
+        "title": "Der Beleg wurde nicht von Hand gedruckt?",
+        "text": "Nur wenn der falsche Verkauf markiert wurde und das Gerät für diesen keinen Beleg hat. Er steht dann wieder ohne Beleg. Gibt es einen, lassen Sie den Vermerk stehen: Der Storno wird am selben Gerät gedruckt.",
+        "yes": "Ja, es gibt keinen solchen Beleg",
+        "done": "Zurückgenommen. Der Verkauf hat keinen Beleg.",
+        "refused": "Der Vermerk bleibt: Ein Storno oder eine Rechnung nennt diesen Beleg, der Verkauf hat noch einen anderen Beleg, oder er wurde schon zurückgenommen. Nichts wurde geändert."
+      },
       "button": "Er wurde von Hand am Gerät gedruckt",
       "failed": "LGR hat den Beleg dieses Verkaufs nicht gedruckt.",
       "title": "Der Beleg wurde von Hand gedruckt",
@@ -2223,6 +2292,7 @@
       },
       "twiceNoNumber": "keine Nummer erfasst",
       "refused": {
+        "whichDevice": "Geben Sie an, welches Fiskalgerät den Beleg gedruckt hat. Die Geräte dieses Geschäfts können sich geändert haben. Es wurde nichts geändert. Schließen Sie das Fenster und versuchen Sie es erneut.",
         "already": "Es ist schon vermerkt, dass dieser Beleg von Hand gedruckt wurde. Nichts wurde geändert.",
         "printed": "Der Beleg dieses Verkaufs ist gedruckt. Nichts wurde geändert.",
         "reversed": "Dieser Verkauf wurde storniert oder wird gerade storniert. Nichts wurde geändert.",
@@ -2499,6 +2569,14 @@
       "title": "Kasse",
       "requireConnectedDevice": "Verkauf nur mit verbundenem Fiskaldrucker",
       "requireConnectedDeviceHint": "Ein: Ein Verkauf und eine Bar- oder Kartenrechnung brauchen eine offene Sitzung und einen verbundenen Fiskaldrucker, und LGR druckt den Fiskalbeleg. Aus: LGR druckt nichts, Bar- und Kartenrechnungen gelten bei der Ausstellung als bezahlt, ohne Beleg. Eine neue Organisation beginnt mit Aus.",
+      "gateQuestion": {
+        "title": "Darf weiter ohne den Drucker verkauft werden?",
+        "text": "Das ist Ihr erster Fiskaldrucker, und Ihre Organisation erlaubt Verkäufe ohne verbundenen Drucker. Ein Verkauf, während der Drucker nicht verbunden ist, hat keinen Beleg, bis ihn jemand druckt.",
+        "also": "Wählen Sie „Nur mit verbundenem Drucker“, druckt LGR auch für Bar- und Kartenrechnungen einen Beleg. Sie können das später unter Einstellungen → Organisation → Kasse ändern.",
+        "who": "Ein Administrator kann das unter Einstellungen → Organisation → Kasse ändern.",
+        "keep": "Ja, auch ohne ihn",
+        "require": "Nur mit verbundenem Drucker"
+      },
       "autoClose": "Vergessene Sitzung automatisch schließen",
       "autoCloseHint": "Für eine Sitzung, die jemand zu schließen vergessen hat. Zur unten angegebenen Uhrzeit schließt sich eine noch offene Sitzung (vor dieser Uhrzeit geöffnet) von selbst, mit Z-Bericht, wenn das Fiskalgerät antwortet. Antwortet es nicht, schließt sie ohne ihn, und der Z-Bericht wird zuerst gedruckt, sobald das Gerät wieder da ist. Niemand hat die Kasse gezählt, daher wird keine Differenz gebucht. Personen schließen ihre Sitzungen wie bisher.",
       "autoCloseTime": "Schließt um",
@@ -2581,6 +2659,8 @@
         "in_use": "Noch in Verwendung",
         "invoiced": "Fakturiert",
         "issue_overlap_acknowledged": "Überschneidung bei Ausgabe bestätigt",
+        "keep": "Bei einer von Hand erfassten Lieferung abgelegt",
+        "let_go": "Von der von Hand erfassten Lieferung getrennt",
         "login": "Angemeldet",
         "logout": "Abgemeldet",
         "mismatch": "Nummernabweichung",
@@ -2609,6 +2689,7 @@
         "print_receipt_attempt": "Versuch, einen Beleg nachträglich zu drucken",
         "own_receipt_checked": "Eigener Beleg von LGR geprüft",
         "own_number_taken_back": "Falsche Nummer des Belegs von LGR entfernt",
+        "by_hand_taken_back": "Vermerk „von Hand gedruckt“ zurückgenommen",
         "receipt_by_hand": "Beleg von Hand am Gerät gedruckt",
         "receipt_came_out": "Ein Beleg ist gedruckt worden, den das Dokument nicht zeigt",
         "came_out_checked": "Gedruckter Beleg geprüft",
@@ -3049,6 +3130,7 @@
         "paidCash": "Bar bezahlt",
         "pairs": "Paare",
         "parametersAsOf": "Parameter zum Stichtag",
+        "calculatedFor": "Berechnet für",
         "params": "Eigenschaften",
         "parentId": "Übergeordnet",
         "partnerAnalyticId": "Geschäftspartner",
@@ -3116,6 +3198,7 @@
         "recordedSupplier": "Erfasster Lieferant",
         "recurringConfig": "Wiederholung",
         "reference": "Referenz",
+        "refusedSales": "Abgebrochene Verkäufe ohne Antwort",
         "register": "Kasse",
         "registerDocType": "Registerart",
         "registrationCode": "Registrierungscode",
@@ -3179,6 +3262,7 @@
         "statusHistory": "Statusverlauf",
         "statutoryHours": "Gesetzliche Arbeitszeit",
         "stockSource": "Bestandsquelle",
+        "stoodIn": "Frühere Lager",
         "subType": "Untertyp",
         "subtotal": "Zwischensumme",
         "supersededBy": "Ersetzt durch",
@@ -3281,6 +3365,8 @@
   },
   "invoicing": {
     "priceUnstated": "Der Beleg nennt keinen Preis für: {items}. Die Ware wird mit ihren Durchschnittskosten bewertet, sonst mit dem Einkaufspreis des Artikels. Fehlt beides, wird sie mit 0 bewertet.",
+    "keptFromNote": "Das war eine Gutschrift oder eine Lastschrift und kam aus „Ausstehende Änderungen“ als Rechnung zurück. Nichts davon sagt, welche der beiden es war. Speichern Sie es nicht als Rechnung, sondern beginnen Sie den Beleg neu aus der Rechnung, die er berichtigt.",
+    "keptFromNoteOpen": "Diese Rechnung öffnen",
     "documentType": "Belegart",
     "docType": {
       "invoice": "Rechnung",
@@ -3417,6 +3503,9 @@
     "taxRate": "Steuersatz",
     "subtotal": "Zwischensumme",
     "discountTotal": "Rabatt gesamt",
+    "wholeDiscount": "Rabatt auf den ganzen Beleg",
+    "wholeDiscountTooLarge": "Der Rabatt ist höher als die Summe der Positionen.",
+    "wholeDiscountNegative": "Ein Rabatt kann nicht unter null liegen.",
     "taxTotal": "Steuer gesamt",
     "taxTotalWithRate": "Steuer gesamt ({rate} %)",
     "tree": {
@@ -3985,6 +4074,7 @@
       "fromStock": "Davon aus dem Lager: {count}",
       "supplierOrders": "Auf Lieferantenbestellungen: {numbers}",
       "nothing": "Darauf gibt es keine offenen Reservierungen — es wird nichts freigegeben.",
+      "unsavedLost": "Nicht gespeicherte Änderungen an der Bestellung werden verworfen.",
       "stagedLost": "Nicht gespeicherte Änderungen an den Reservierungen werden verworfen.",
       "cancelledReleased": "Bestellung storniert. Kundenbestellungen, die Reservierungen verloren haben: {numbers}"
     },
@@ -4229,6 +4319,15 @@
       "reversedBy": "Diese Bewegung wurde zurückgenommen mit",
       "reversalOf": "Diese Bewegung nimmt zurück:"
     },
+    "keptEdit": {
+      "changed": "{number} wurde geändert, nachdem Sie diese Bearbeitung gemacht haben. Sie sehen hier Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+      "unsaved": "Sie sehen hier Ihre nicht gespeicherte Bearbeitung. {number} selbst ist unverändert.",
+      "mine": "Ihre",
+      "now": "Jetzt gespeichert",
+      "keepMine": "Mit meiner weitermachen",
+      "showStored": "Gespeichertes zeigen",
+      "stays": "Wenn Sie das Gespeicherte ansehen, wartet Ihre unter „Ausstehende Änderungen“ auf Sie."
+    },
     "bookedEdit": {
       "action": "Bearbeiten",
       "hint": "Diese abgeschlossene Bewegung ändern. Beim Speichern wird sie unter derselben Nummer neu gebucht.",
@@ -4395,6 +4494,16 @@
       "finished_product": "Fertigerzeugnis"
     },
     "reference": "Referenz",
+    "paperBooked": {
+      "draft": "Dieser Entwurf",
+      "differs": "Die Ware ist nicht dieselbe. Bitte prüfen, bevor der Entwurf gelöscht wird: Gelöschtes kommt nicht zurück.",
+      "leave": "Als Entwurf lassen",
+      "title": "Diese Lieferung ist vielleicht schon gebucht",
+      "text": "Ein Beleg mit der eingetragenen Nummer wurde unter „Dateien“ gebucht. Ist es dieselbe Lieferung, ist die Ware schon im Bestand.",
+      "same": "Es ist dieselbe Lieferung: diesen Entwurf löschen",
+      "another": "Es ist eine andere Lieferung: bestätigen, die Ware kommt in den Bestand",
+      "deleted": "Der Entwurf wurde gelöscht. Die Lieferung ist aus „Dateien“ gebucht."
+    },
     "noWarehouseConfirm": {
       "title": "Kein Lager ausgewählt",
       "saveText": "Weder „Von Lager“ noch „Zu Lager“ ist ausgewählt, daher ändert diese Bewegung keinen Bestand. Trotzdem speichern?",
@@ -4462,6 +4571,7 @@
       "edit_short_stock": "„{product}“ ({sku}): {warehouse} hat {available}, und die Bearbeitung würde {needed} entnehmen. Nichts wurde geändert.",
       "edit_no_lines": "{movementNumber} würde nichts bewegen: Nehmen Sie es stattdessen zurück.",
       "movement_changed": "{movementNumber} wurde geändert, seit Sie es geöffnet haben: Öffnen Sie es erneut.",
+      "delivery_booked": "Es wurde nichts gebucht: Eine Lieferung mit dieser Nummer ist unter „Dateien“ schon gebucht. Bestätigen Sie erneut und geben Sie an, ob es dieselbe ist.",
       "no_cost_layer": "„{product}“ ({sku}) hat in {warehouse} keine Kostenschicht und kann nicht zu Kosten ausgebucht werden. Es wurde nichts gebucht.",
       "insufficient_cost_layers": "Die Kostenschichten von „{product}“ ({sku}) in {warehouse} decken {available}, auszubuchen sind {needed}. Es wurde nichts gebucht.",
       "transfer_without_from_warehouse": "Eine Umlagerung nimmt Ware aus einem Lager: Wählen Sie auch „Von Lager“. Ware von außen ist ein Zugang.",
@@ -5169,6 +5279,15 @@
     "synced": "Zeiterfassungen synchronisiert",
     "disabled": "Zeiterfassungsintegration ist nicht aktiviert"
   },
+  "keptRecord": {
+    "changed": "Der gespeicherte Stand wurde geändert, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+    "unknown": "Es lässt sich nicht feststellen, ob der gespeicherte Eintrag nach Ihrer Bearbeitung geändert wurde. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Hier unterscheiden sich die beiden:",
+    "issued": "Dies ist kein Entwurf mehr: Es wurde ausgestellt oder bestätigt, nachdem Sie diese Bearbeitung gemacht haben. Hier sehen Sie Ihre, und sie ist nicht gespeichert. Wenn Sie sie speichern, ändert sich das bereits Ausgestellte oder Bestätigte und, falls es Ware bewegt hat, auch der Bestand.",
+    "unsaved": "Hier sehen Sie Ihre ungespeicherte Bearbeitung. Sie kann nicht mehr gespeichert werden: Der Status lässt es nicht zu. Öffnen Sie den gespeicherten Stand, um fortzufahren.",
+    "otherField": "Ein anderes Feld",
+    "saveFirst": "Speichern Sie zuerst Ihre Änderungen.",
+    "differs": "unterscheidet sich"
+  },
   "pendingChanges": {
     "title": "Ausstehende Änderungen",
     "empty": "Keine ausstehenden Änderungen",
@@ -5183,8 +5302,42 @@
     "hoursAgo": "vor {n}h",
     "daysAgo": "vor {n}T",
     "leaveTitle": "Ungespeicherte Änderungen",
-    "leaveBody": "Sie haben ungespeicherte Änderungen. Diese werden unter \"Ausstehende Änderungen\" gespeichert und sind jederzeit über das Glockensymbol in der oberen Leiste erreichbar.",
-    "dontShowAgain": "Diese Meldung nicht mehr anzeigen"
+    "leaveBody": "Sie haben ungespeicherte Änderungen. Diese werden unter \"Ausstehende Änderungen\" gespeichert und sind jederzeit über das Symbol in der oberen Leiste erreichbar.",
+    "dontShowAgain": "Diese Meldung nicht mehr anzeigen",
+    "holds": "{n} von {max}",
+    "full": "Die Liste ist voll: {n} von {max}. Wenn Sie ein weiteres Formular ungespeichert verlassen, entfällt der älteste Eintrag. Sie werden vorher gefragt.",
+    "leaveFull": "Sie haben ungespeicherte Änderungen, und die Liste der ausstehenden Änderungen ist voll. Damit diese bleiben, entfällt daraus:",
+    "leaveFullHow": "Mit „Abbrechen“ bleiben Sie hier und können speichern oder etwas aus der Liste entfernen.",
+    "leaveLost": "Sie haben ungespeicherte Änderungen, und dieser Browser hat keinen Platz dafür. Wenn Sie jetzt gehen, sind sie verloren. Mit „Abbrechen“ bleiben Sie hier und können sie speichern.",
+    "leaveWithout": "Ohne sie verlassen",
+    "kinds": {
+      "account": "Konto",
+      "bankAccount": "Bankkonto",
+      "cashSale": "Barverkauf",
+      "category": "Kategorie",
+      "contact": "Kontakt",
+      "creditNote": "Gutschrift",
+      "debitNote": "Lastschrift",
+      "employee": "Mitarbeiter",
+      "exchangeRate": "Wechselkurs",
+      "fixedAsset": "Anlagegut",
+      "internal_order": "Kundenauftrag",
+      "inventoryCount": "Inventur",
+      "journalEntry": "Buchungssatz",
+      "offer": "Angebot",
+      "order": "Lieferantenbestellung",
+      "payrollRun": "Lohnlauf",
+      "posDevice": "Kassengerät",
+      "product": "Produkt",
+      "proformaInvoice": "Proforma",
+      "purchaseCreditNote": "Eingangsgutschrift",
+      "purchaseDebitNote": "Eingangslastschrift",
+      "purchaseInvoice": "Eingangsrechnung",
+      "salesInvoice": "Ausgangsrechnung",
+      "stockMovement": "Lagerbewegung",
+      "timesheet": "Zeiterfassung",
+      "warehouse": "Lager"
+    }
   },
   "reporting": {
     "export": {
@@ -5221,6 +5374,13 @@
     "emptyHint": "Nummernkreise erscheinen hier, sobald Sie Ihr erstes Dokument erstellen."
   },
   "docImport": {
+    "hand": {
+      "same": "Ist es dieselbe Lieferung, importieren Sie sie hier nicht, sondern laden Sie das Dokument in „Dateien“ hoch: Dort wird es bei dieser Lieferung abgelegt, und nichts wird doppelt gebucht.",
+      "open": "„Dateien“ öffnen",
+      "ask": "Ist es dieselbe Lieferung, importieren Sie sie hier nicht. Jemand, der mit „Dateien“ arbeitet, kann das Dokument dort hochladen und bei dieser Lieferung ablegen.",
+      "another": "Ist es eine andere Lieferung, wählen Sie sie in der Prüfung aus und importieren Sie sie.",
+      "anotherForm": "Ist es eine andere Lieferung, übernehmen Sie sie in das Formular."
+    },
     "readFrom": {
       "scan": "Aus einem Scan gelesen",
       "scanHint": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie Mengen und Preise mit dem Dokument.",
@@ -5364,6 +5524,24 @@
       "unreadable": "der Import kann nicht lesen, was für ein Beleg das ist: analysieren Sie ihn erneut",
       "no_cost": "die Kosten einer seiner Zeilen sind nicht bekannt, daher wurde er nicht importiert. Bitten Sie jemanden, dessen Rolle Kosten sieht, ihn zu importieren oder den Einkaufspreis des Artikels einzutragen, und analysieren Sie ihn dann erneut"
     },
+    "differs": {
+      "supplierGuessed": "der Lieferant ist nur aus einem Teil seines Namens vermutet",
+      "supplierNotRead": "der Lieferant wurde nicht gelesen",
+      "supplierNotOnFile": "der Lieferant ist nicht unter den Kontakten",
+      "noSupplierHere": "der Beleg im System nennt keinen Lieferanten",
+      "supplierName": "der Name des Lieferanten",
+      "companyNumber": "die Firmen- oder USt-Nummer",
+      "supplierTwice": "der Lieferant ist zweimal unter den Kontakten",
+      "prices": "Preise",
+      "warehouse": "Lager",
+      "notConfirmed": "die Lieferung ist nicht bestätigt",
+      "noNumberHere": "der Beleg im System hat keine Nummer des Lieferanten",
+      "numberChanged": "der Beleg im System hat jetzt eine andere Nummer",
+      "zeros": "die Nullen vor der Nummer",
+      "date": "das Datum",
+      "total": "der Gesamtbetrag",
+      "goods": "die Ware"
+    },
     "warn": {
       "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
       "isPurchase": "Das Dokument ist ein Einkauf, hier werden aber Verkäufe importiert.",
@@ -5429,6 +5607,17 @@
       "costNotBooked": "„{text}“: Diese Version nennt Kosten von {cost}. Sie werden nicht gebucht: Der Artikel wird nicht zu Durchschnittskosten bewertet und behält die Kosten der ersten Buchung.",
       "costNotBookedWithheld": "„{text}“: Diese Version nennt andere Kosten. Sie werden nicht gebucht: Der Artikel wird nicht zu Durchschnittskosten bewertet und behält die Kosten der ersten Buchung.",
       "documentBusy": "Beleg {number}: Jemand bucht, gleicht ab oder entfernt ihn gerade. Es wurde nichts gebucht. Er ist wieder frei, sobald das fertig ist, spätestens um {until} Uhr.",
+      "documentNewer": "Beleg {number}: Während er entfernt wurde, wurde eine neuere Version hochgeladen. Was vorher gebucht war, ist zurückgenommen, und die neuere Version bleibt als nicht gebuchter Beleg.",
+      "documentNewerBooked": "Dokument {number}: Während es entfernt wurde, wurde eine neuere Version hochgeladen, und sie bleibt. Was vorher gebucht wurde, ist nicht zurückgenommen. Bei einer Lieferung „Abgleichen“ verwenden, bei einer Rechnung den Beleg im System korrigieren",
+      "fileDamaged": "Dokument {number} ist entfernt. Seine Datei war beschädigt und liegt unverändert im Papierkorb-Ordner",
+      "fileNotTrashed": "Dokument {number} ist entfernt. Seine Datei konnte nicht in den Papierkorb-Ordner verschoben werden: Sie lag nicht an ihrem Platz, oder der Datenträger hat es abgelehnt",
+      "numberStaysTaken": "{number} wird storniert und behält die Nummer: Dieses Dokument kann danach nicht noch einmal importiert werden. Wenn die Rechnung stimmt, nicht mit zurückgenommenen Buchungen entfernen",
+      "numberTaken": "Die Nummer {number} gehört zu einem stornierten Beleg und wird nicht noch einmal vergeben. Deshalb kann dieses Dokument nicht importiert werden. Es wurde nichts gebucht",
+      "takenBack": "Dieses Dokument wurde schon einmal gebucht ({number}), und danach wurde eine Bewegung davon in den Lagerbewegungen von Hand storniert. Jetzt wurde nichts gebucht. Prüfen Sie, ob die Ware schon im Bestand ist. Soll es noch einmal gebucht werden, haken Sie nur dieses an und importieren Sie es trotzdem (in Dateien: mit „Duplikate zulassen“). Wenn nicht, entfernen Sie die Datei",
+      "goodsByOther": "Die frühere Buchung dieses Dokuments wurde zurückgenommen, aber es gibt auch {number} mit derselben Ware. Jetzt wurde nichts gebucht. Vergleichen Sie. Ist es die Ware dieses Dokuments, importieren Sie es nicht, sonst wird sie doppelt gebucht: Entfernen Sie die Datei. Ist es andere, haken Sie nur dieses Dokument an und importieren Sie es trotzdem (in Dateien: mit „Duplikate zulassen“)",
+      "takenBackHere": "Dieses Dokument wurde schon einmal gebucht, und die Buchung wurde zurückgenommen. Bevor es noch einmal importiert wird, muss es jemand ansehen, dessen Rolle Lagerbewegungen lesen darf",
+      "replacedSince": "Diese Datei wurde nicht gebucht, weil das Dokument schon als {number} gebucht war. Seitdem wurde {number} storniert oder von Hand geändert. Prüfen Sie, ob die Ware anders erfasst wurde. Wenn nicht, haken Sie die Datei an und importieren Sie sie. Wenn ja, entfernen Sie sie",
+      "replacedSinceHere": "Diese Datei wurde nicht gebucht, weil das Dokument schon gebucht war, und jene Buchung wurde seitdem storniert oder von Hand geändert. Bevor sie importiert wird, muss sie jemand ansehen, dessen Rolle solche Dokumente lesen darf",
       "documentLate": "Beleg {number}: Das hat länger als zehn Minuten gedauert, und jemand anderes hat den Beleg vielleicht schon in Arbeit. Es wurde nichts gebucht. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
       "stockBusy": "Waren dieses Belegs werden gerade ununterbrochen verkauft oder bewegt, deshalb konnte er nicht gebucht werden. Es wurde nichts gebucht. Versuchen Sie es in einem ruhigeren Moment noch einmal.",
       "stockBusyOf": "Beleg {number}: Seine Waren werden gerade ununterbrochen verkauft oder bewegt, deshalb konnte er nicht entfernt werden. Es wurde nichts gebucht. Versuchen Sie es in einem ruhigeren Moment noch einmal.",
@@ -5447,6 +5636,19 @@
       "partNoGoods": "Ausgestellt, aber die Ware wurde nicht bewegt ({number}). Öffnen Sie den Beleg und prüfen Sie seine Lagerbewegung",
       "partNoPayment": "Ausgestellt, aber die Zahlung ist nicht erfasst ({number}). Öffnen Sie den Beleg und erfassen Sie sie",
       "partChanged": "Teilweise importiert ({number}) und nicht mehr gleich mit diesem Beleg. Öffnen Sie ihn in der Liste der Barverkäufe",
+      "supplierUnsure": "Es gibt einen Beleg mit dieser Nummer ({number}), aber es ist nicht sicher, ob er vom selben Lieferanten ist. Verschieden oder unklar: {differs}. Vergleichen Sie beide. Nur wenn dieser von einem anderen Lieferanten ist, wählen Sie ihn aus und importieren Sie ihn trotzdem (in Dateien: mit „Duplikate zulassen“)",
+      "paperUnsure": "Es gibt einen Beleg mit dieser Nummer ({number}), und es kann derselbe Beleg sein. Verschieden oder unklar: {differs}. Vergleichen Sie beide. Ist es derselbe oder eine berichtigte Kopie davon, importieren Sie ihn nicht, sonst wird er doppelt gebucht: Löschen Sie die Datei und berichtigen Sie den Beleg im System, wenn er falsch ist. Ist er von einem anderen Lieferanten, erfassen Sie ihn von Hand",
+      "ownUnsure": "Diese Datei ist schon als {number} gebucht, aber dort steht jetzt etwas anderes: {differs}. Ist es derselbe Beleg, importieren Sie ihn nicht: Nutzen Sie bei einer Lieferung „Abgleichen“, bei einer Rechnung berichtigen Sie {number}. Ist er von einem anderen Lieferanten, importieren Sie ihn mit „Duplikate zulassen“",
+      "handAlike": "Die Lieferung {number} wurde von Hand mit dieser Nummer erfasst und kann dieselbe sein. Es wurde nichts gebucht. Geben Sie unter „Dateien“ an, ob es dieselbe Lieferung ist oder eine andere",
+      "handUnsure": "Die Lieferung {number} wurde von Hand mit dieser Nummer erfasst und kann dieselbe sein. Abweichend oder unbekannt: {differs}. Es wurde nichts gebucht. Geben Sie unter „Dateien“ an, ob es dieselbe Lieferung ist oder eine andere",
+      "handGone": "Die von Hand erfasste Lieferung wurde inzwischen geändert oder storniert, oder eine andere Datei gehört zu ihr. Analysieren Sie den Beleg erneut",
+      "handDraft": "Die von Hand erfasste Lieferung ist nicht bestätigt, ihre Ware ist nicht im Bestand. Bestätigen oder löschen Sie sie und analysieren Sie den Beleg erneut",
+      "handBooked": "Dieser Beleg hat bereits etwas gebucht",
+      "handReconciled": "Zu diesem Beleg wurde inzwischen eine Differenz gebucht. Entfernen Sie den Beleg: Die Differenz geht zurück, die von Hand erfasste Lieferung bleibt",
+      "handNone": "Dieser Beleg gehört zu keiner von Hand erfassten Lieferung",
+      "handPartDraft": "{number} wurde mit dieser Nummer von Hand erfasst und ist nicht bestätigt. Ist sie ein Teil dieser Lieferung, buchen Sie die Differenz nicht: Bestätigen Sie sie zuerst und öffnen Sie dann die Unterschiede erneut",
+      "handStays": "{number}: von Hand erfasst, bleibt wie sie ist",
+      "supplierUnsureHere": "Es gibt einen Beleg mit dieser Nummer, aber es ist nicht sicher, ob er vom selben Lieferanten ist. Beide müssen verglichen werden, bevor dieser importiert wird",
       "partHere": "Dieser Beleg ist im System, aber nicht vollständig. Bitten Sie jemanden, dessen Rolle solche Belege sieht, ihn zu prüfen",
       "importFinishes": "Der Import dieses Belegs wurde unterbrochen. Wenn Sie ihn jetzt importieren, wird {number} fertiggestellt",
       "importBusy": "{document} wird gerade importiert, oder sein Import wurde eben unterbrochen. Importieren Sie den Beleg ab {time} erneut",
@@ -5492,6 +5694,20 @@
     "analyze": "Analysieren",
     "commit": "Buchen",
     "committed": "Gebucht als {n}",
+    "toAllowDuplicates": "„Duplikate zulassen“ steht auf der Seite „Dokumente“: Seite öffnen",
+    "hand": {
+      "title": "Eine Lieferung mit dieser Nummer wurde von Hand erfasst. Wählen Sie, bevor Sie buchen. | {n} Lieferungen mit dieser Nummer wurden von Hand erfasst. Wählen Sie, bevor Sie buchen.",
+      "same": "Es ist dieselbe Lieferung: Die Datei wird bei ihr abgelegt, nichts wird gebucht",
+      "sameOrPart": "Es ist dieselbe Lieferung oder ein Teil davon: Die Datei wird bei ihr abgelegt, nichts wird gebucht",
+      "togetherOf": "Zusammen sind sie diese Lieferung: Menge {quantity} von {paper} laut Beleg",
+      "together": "Zusammen sind sie diese Lieferung: Menge {quantity}",
+      "another": "Es ist eine andere Lieferung: Dieser Beleg wird gebucht",
+      "draft": "Es ist dieselbe Lieferung, aber sie ist nicht bestätigt: Bestätigen oder löschen Sie sie zuerst",
+      "kept": "Die Datei gehört zu {number}. Es wurde nichts gebucht. | Die Dateien gehören zu {number}. Es wurde nichts gebucht.",
+      "keptDiffers": "Die Datei gehört zu {number}. Der Beleg weicht ab: Sehen Sie sich die Unterschiede an. | Die Dateien gehören zu {number}. Die Belege weichen ab: Sehen Sie sich bei jedem die Unterschiede an.",
+      "letGo": "Von der von Hand erfassten Lieferung trennen",
+      "letGoDone": "Die Datei ist getrennt. Die Lieferung bleibt, wie sie erfasst wurde."
+    },
     "reconcile": {
       "action": "Abgleichen",
       "title": "Erneuten Upload abgleichen",
@@ -5504,11 +5720,16 @@
       "change": "Änderung",
       "takeCosts": "Die Kosten aus dieser Version verwenden ({n} Artikel): Sie ändern die Durchschnittskosten",
       "costChange": "Kosten",
+      "createChange": "neu",
+      "updateChange": "geändert",
+      "deleteChange": "entfernt",
       "booked": "Gebucht",
       "new": "Neu",
       "delta": "Δ",
       "noChange": "Keine Unterschiede — nichts zu buchen.",
       "execute": "Differenz buchen",
+      "settle": "Antwort speichern",
+      "settled": "Gespeichert. Es wurde nichts gebucht.",
       "done": "{n} Ausgleichsbewegung(en) gebucht",
       "unverified": "Prüfen Sie die Buchung: Der Bestand oder die Durchschnittskosten entsprechen nicht dieser Version",
       "duplicate": "Dieses Dokument ist bereits im System.",
@@ -5522,7 +5743,15 @@
       "noneStale": "Kein ausgewähltes Dokument hat eine veraltete Buchung.",
       "noCost": "Die Differenz wurde nicht gebucht: Die Kosten einer eingehenden Ware sind nicht bekannt. Bitten Sie jemanden, dessen Rolle Kosten sieht, sie zu buchen oder den Einkaufspreis des Artikels einzutragen, und versuchen Sie es dann erneut.",
       "unmatchedBlock": "{n} Zeile(n) ohne Produktzuordnung — was diese Produkte jetzt halten sollen, ist unbekannt, nicht null. Anwenden könnte eine noch korrekte Buchung zurücknehmen. Zuerst die Zuordnung korrigieren.",
-      "otherStore": "Die Ware dieses Belegs wurde gebucht in: {booked}. Diese Version nennt: {named}. Sie wird nicht gebucht. Entfernen Sie den Beleg (mit dem Häkchen „{force}“), laden Sie ihn dann erneut hoch und buchen Sie ihn (mit dem Häkchen „{duplicate}“)."
+      "otherStore": "Die Ware dieses Belegs wurde gebucht in: {booked}. Diese Version nennt: {named}. Sie wird nicht gebucht. Entfernen Sie den Beleg (mit dem Häkchen „{force}“), laden Sie ihn dann erneut hoch und buchen Sie ihn.",
+      "whoseTitle": "Eine weitere Lagerbewegung hat dieselbe Nummer, und es ist nicht sicher, zu welchem Beleg sie gehört. Wählen Sie, bevor Sie buchen. | {n} weitere Lagerbewegungen haben dieselbe Nummer, und es ist nicht sicher, zu welchem Beleg sie gehören. Wählen Sie für jede, bevor Sie buchen.",
+      "whoseUnrecorded": "Die Datei sagt nicht, welche davon sie gebucht hat.",
+      "whoseMine": "Zu diesem Beleg: zählt mit",
+      "whoseHand": "von Hand erfasst",
+      "whoseTheirs": "Zu einer anderen Lieferung: zählt nicht",
+      "whoseNoSupplier": "ohne Lieferant",
+      "whoseGoods": "Menge {quantity}, {n} Artikel",
+      "whoseFirst": "Es wurde nichts gebucht: Eine weitere Lagerbewegung hat dieselbe Nummer. Geben Sie an, zu welchem Beleg sie gehört, und buchen Sie dann."
     },
     "batch": {
       "selected": "{n} ausgewählt",
@@ -5580,6 +5809,7 @@
       "commitSelected": "{n} buchen",
       "reused": "zwischengespeichert",
       "commitDone": "{n} Beleg gebucht | {n} Belege gebucht",
+      "allowToImport": "Nicht importiert: Die Buchung, derentwegen diese Datei übergangen wurde, wurde seitdem storniert oder geändert. Soll sie gebucht werden, haken Sie nur diese Datei und „Duplikate zulassen“ an und importieren Sie sie.",
       "commitPartial": "{ok} gebucht, {fail} fehlgeschlagen",
       "parsed": "direkt gelesen",
       "parsedHint": "Aus dem Dokumentlayout gelesen — ohne Modellaufruf",
@@ -6052,6 +6282,7 @@
     "createNow": "Sicherung erstellen",
     "runsTitle": "Sicherungen",
     "download": "Herunterladen",
+    "downloadFiles": "Die Dateien dieser Sicherung herunterladen",
     "verify": "Gegen das Manifest prüfen",
     "useForRestore": "Dieses Paket für eine Wiederherstellung verwenden",
     "noOffsite": "keine externe Kopie",
@@ -6076,7 +6307,21 @@
     "remap": "Dieses Paket auf diese Organisation umschreiben",
     "remapHint": "Das Paket gehört einer anderen Organisation. Ohne dies wären die wiederhergestellten Dokumente für jede Abfrage unsichtbar.",
     "restoreFiles": "Auch die Dokumentdateien wiederherstellen",
-    "restoreFilesHint": "Nur möglich, wenn das Paket mit seinen Dateien erstellt wurde. Ohne sie zeigen die Dokumentzeilen auf Dateien, die nicht vorhanden sind.",
+    "restoreFilesHint": "Nur möglich, wenn das Paket mit seinen Dateien erstellt wurde. Ohne sie zeigen die Dokumentzeilen auf Dateien, die nicht vorhanden sind. Ein Zusammenführen ändert nie eine vorhandene Datei; ein Ersetzen bewahrt die geänderten bei der Sicherheitskopie auf.",
+    "nobodyWorks": "Bis die Wiederherstellung beendet ist, darf niemand in dieser Organisation arbeiten: Halten Sie die Kassen an und bitten Sie alle zu warten. Was inzwischen verkauft oder eingegeben wird, geht beim Ersetzen verloren, ebenso bei einem Zusammenführen, das nicht zu Ende kommt, weil die Daten dann aus der Sicherheitskopie von davor zurückkommen. Das gilt auch für einen Verkauf, dem die Kasse schon eine Nummer gegeben hat.",
+    "uploadPairHint": "Eine Sicherung mit Dateien besteht aus zwei Dateien. Laden Sie beide nacheinander hoch: die Sicherung und die Datei gleichen Namens, die auf .files.ndjson.zst endet.",
+    "filesUploaded": "Das Dateipaket {file} ist hochgeladen. Seine Dateien werden mit der Sicherung gleichen Namens wiederhergestellt, wenn „Auch die Dokumentdateien wiederherstellen“ gewählt ist.",
+    "filesCut": "Das Dateipaket ist nicht vollständig: Sein Ende fehlt. Wiederhergestellte Dateien aus dem vorhandenen Teil: {n}. Die übrigen sind nicht zurückgekommen. Nehmen Sie eine vollständige Kopie und stellen Sie noch einmal mit den Dateien wieder her.",
+    "filesLeft": "Dateien des Backups, die nicht wiederhergestellt wurden, weil an ihrer Stelle eine andere Datei oder eine neuere Fassung des Dokuments liegt: {n}. Das Vorhandene blieb, wie es war.",
+    "filesOwnName": "Unter eigenem Namen wiederhergestellte Dateien, weil ihr alter Name vergeben ist: {n}. Jedes Dokument öffnet seine eigene Datei.",
+    "filesReplaced": "Dateien, die vom Backup abwichen und ersetzt wurden: {n}. Sie liegen bei der Sicherheitskopie. Um sie zurückzuholen, wählen Sie diese unter „Oder eine Sicherheitskopie von vor einer Wiederherstellung“ und stellen Sie sie mit ihren Dateien wieder her.",
+    "filesDamaged": "Dateien, die in dieser Sicherung beschädigt sind und nicht wiederhergestellt wurden, weil an ihrer Stelle eine Datei liegt: {n}. Was hier ist, blieb unverändert.",
+    "filesStopped": "Nicht alle Dateien sind zurückgekommen: Die Wiederherstellung kam bis {done} von {of} Dateien der Sicherung und brach ab. Die übrigen Dokumente öffnen das, was vorher hier war, oder nichts.",
+    "filesNone": "Keine Datei der Sicherung ist zurückgekommen. Die Dokumente öffnen das, was vorher hier war, oder nichts.",
+    "safetyPick": "Oder eine Sicherheitskopie von vor einer Wiederherstellung",
+    "safetyPickHint": "Jede Wiederherstellung legt zuerst eine an, und die neuesten bleiben hier. Damit alles wieder so ist wie vor jener Wiederherstellung: prüfen Sie die Kopie, wählen Sie „Diese Organisation ersetzen“ und stellen Sie auch die Dateien wieder her. Wo Ersetzen nicht erlaubt ist, bringt das Zusammenführen das Fehlende zurück.",
+    "safetyItem": "{at}, vor: {mode}",
+    "safetyItemFiles": "{at}, vor: {mode}. Mit den ersetzten Dateien",
     "confirmSlug": "Zur Bestätigung den Slug der Organisation eingeben",
     "applyMerge": "Fehlende Dokumente wiederherstellen",
     "applyReplace": "Daten dieser Organisation ERSETZEN",
@@ -6087,6 +6332,7 @@
     "clampsTitle": "Nummernkreise auf ihrem aktuellen Wert belassen",
     "clampLine": "aktuell {live}, Paket {bundle} — behalten {kept}",
     "admitsPeople": "Personen, die diese Sicherung hinzufügt ({n})",
+    "costsLacking": "Die Kosten der importierten Verkäufe sind nicht in dieser Sicherung, und ein Ersetzen entfernt sie auch aus den Live-Daten: Der Gewinn daraus wird dann nach dem heutigen Einkaufspreis berechnet. Betroffene Rechnungen: {n}.",
     "admitsChangedRoles": "Rollen dieser Organisation, die diese Sicherung ändert ({n})",
     "dangling": "{n} Dokumentzeilen zeigen auf Dateien, die nicht auf dem Volume liegen",
     "safetyTaken": "Sicherheitskopie erstellt",
@@ -6096,12 +6342,38 @@
     "orgAdminTitle": "Hier können Sie Sicherungen dieser Organisation erstellen und herunterladen.",
     "orgAdminHint": "Eine hier erstellte Sicherung enthält die Datenbankzeilen ohne die Dokumentdateien und bleibt auf diesem Server. In 24 Stunden sind höchstens {n} möglich.",
     "adminOnly": "Dieser Bildschirm ist für die Administratoren der Organisation.",
+    "uploading": "Die Datei wird gesendet: {n} %. Lassen Sie diese Seite geöffnet.",
+    "workingInspect": "Der Server prüft das Paket",
+    "workingRestore": "Der Server stellt aus dem Paket wieder her",
+    "workingHint": "Bei einer großen Organisation dauert das Minuten. Es läuft auf dem Server weiter, auch wenn Sie diese Seite schließen; der Wiederherstellungsverlauf unten zeigt, wie es ausging.",
+    "workingAhead": "Wartet auf die Reihe: {n} andere Prüfung oder Wiederherstellung auf diesem Server ist davor. | Wartet auf die Reihe: {n} andere Prüfungen und Wiederherstellungen auf diesem Server sind davor.",
+    "cutOff": "Die Verbindung wurde getrennt, der Server arbeitet möglicherweise weiter. Diese Seite fragt weiter nach und zeigt, wie es ausging. Starten Sie es nicht erneut.",
+    "cutOffSince": "Die Verbindung wurde getrennt, aber der Server arbeitet seit {at} daran. Diese Seite fragt weiter nach und zeigt, wie es ausging. Starten Sie es nicht erneut.",
     "createFailed": "Die Sicherung ist fehlgeschlagen",
     "verifyOk": "{file}: in Ordnung ({n} Dokumente)",
     "errors": {
       "backup_running": "Für diese Organisation wird gerade eine Sicherung erstellt. Warten Sie, bis sie fertig ist.",
       "backup_daily_limit": "Diese Organisation hat ihr Limit von {n} Sicherungen in 24 Stunden erreicht. Versuchen Sie es später erneut.",
-      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen."
+      "backup_full_needs_sys_admin": "Eine Sicherung mit den Dokumentdateien kann nur ein Systemadministrator erstellen.",
+      "backup_upload_too_large": "Die Datei ist zu groß: Dieser Server nimmt höchstens {n} an.",
+      "backup_upload_refused_on_the_way": "Die Datei ist zu groß für den Weg, auf dem sie gesendet wird: Ein Server zwischen dieser Seite und LGR hat sie abgelehnt. Senden Sie sie aus dem Netz des Geschäfts oder fragen Sie den Administrator.",
+      "backup_upload_cut": "Der Upload wurde unterbrochen, die Datei kam nicht vollständig an. Versuchen Sie es erneut.",
+      "restore_not_begun": "Die Verbindung wurde getrennt, und nichts zeigt, dass der Server begonnen hat. Sehen Sie im Wiederherstellungsverlauf unten nach, bevor Sie es erneut versuchen.",
+      "restore_outcome_unknown": "Die Verbindung wurde getrennt, und der Server hat nicht gemeldet, wie es ausging. Sehen Sie im Wiederherstellungsverlauf unten nach; starten Sie es nicht erneut, solange es läuft.",
+      "inspect_stopped": "Der Server wurde beendet, während er das Paket prüfte. Es wurde nichts geändert. Prüfen Sie es erneut.",
+      "restore_stopped": "Die Wiederherstellung brach auf halbem Weg ab, weil der Server beendet wurde, und die Daten der Organisation sind unvollständig. Prüfen Sie das Paket und stellen Sie es auf dieselbe Weise erneut wieder her. Die Daten von vor der Wiederherstellung liegen in der Sicherheitskopie {file}.",
+      "restore_stopped_before": "Die Wiederherstellung brach ab, bevor sie etwas geändert hat, weil der Server beendet wurde. Prüfen Sie das Paket und stellen Sie es erneut wieder her.",
+      "restore_way_back_failed": "Die Wiederherstellung wurde nicht abgeschlossen, und auch das Zurückholen aus der Sicherheitskopie schlug fehl: Die Daten der Organisation sind unvollständig. Prüfen Sie das Paket und stellen Sie es auf dieselbe Weise erneut wieder her. Die Daten von vor der Wiederherstellung liegen in der Sicherheitskopie {file}.",
+      "restore_incomplete": "Die Daten wurden wiederhergestellt, aber nicht alle Dateien sind zurückgekommen. Stellen Sie dieselbe Sicherung noch einmal mit ihren Dateien wieder her, oder gehen Sie zur Sicherheitskopie {file} zurück.",
+      "restore_running": "Gerade läuft eine andere Wiederherstellung dieser Organisation. Es wurde nichts geändert. Warten Sie, bis sie beendet ist, und prüfen Sie das Paket dann erneut.",
+      "restore_files_no_room": "Die Dateien dieser Sicherung brauchen {need} auf der Festplatte des Servers. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Es wurde nichts geändert. Geben Sie mindestens {more} frei oder stellen Sie ohne die Dateien wieder her.",
+      "restore_in_line": "Für diese Organisation läuft oder wartet bereits eine Prüfung oder Wiederherstellung. Es wurde nichts geändert. Warten Sie, bis sie beendet ist.",
+      "restore_person_in_line": "Sie haben eine Prüfung oder Wiederherstellung einer anderen Organisation, die läuft oder auf die Reihe wartet. Es wurde nichts geändert. Warten Sie, bis sie beendet ist.",
+      "restore_line_full": "Zu viele Prüfungen und Wiederherstellungen warten auf diesem Server. Es wurde nichts geändert. Versuchen Sie es später erneut.",
+      "backup_upload_running": "Gerade wird eine andere Datei dieser Organisation hochgeladen. Warten Sie, bis sie angekommen ist.",
+      "backup_upload_no_room": "Die Datei braucht {need} auf der Festplatte des Servers. Frei sind {free}, und {floor} müssen für die Datenbank und die Dateien des Geschäfts frei bleiben. Geben Sie mindestens {more} frei oder wenden Sie sich an den Administrator.",
+      "backup_upload_by_admin": "Eine hochgeladene Sicherung stellt der Administrator der Plattform auf Anfrage wieder her.",
+      "restore_safety_no_room": "Vor einer Wiederherstellung wird eine Sicherheitskopie erstellt, und sie braucht {need} auf der Festplatte des Servers. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Es wurde nichts geändert. Geben Sie mindestens {more} frei und versuchen Sie es erneut."
     },
     "col": {
       "started": "Beginn",
@@ -6119,7 +6391,9 @@
       "running": "läuft",
       "completed": "abgeschlossen",
       "failed": "fehlgeschlagen",
-      "rolled_back": "zurückgerollt"
+      "incomplete": "nicht alle Dateien",
+      "rolled_back": "zurückgerollt",
+      "stopped": "abgebrochen"
     },
     "variantName": {
       "data": "nur Datenbankzeilen",
@@ -6131,7 +6405,18 @@
       "verifying": "Wird geprüft",
       "done": "Fertig"
     },
-    "crossOrgOperatorOnly": "Diese Sicherung gehört einer anderen Organisation. Nur ein Systemadministrator kann sie hier wiederherstellen."
+    "crossOrgOperatorOnly": "Diese Sicherung gehört einer anderen Organisation. Nur ein Systemadministrator kann sie hier wiederherstellen.",
+    "room": {
+      "short": "Auf der Festplatte ist Platz für etwa {fits} nächtliche Sicherungen, eingestellt sind {keep}.",
+      "shortHint": "Jetzt sind es {nights}. Die Sicherungen einer Nacht brauchen {night}. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben, damit das Geschäft weiter verkaufen kann. Ist für die nächste Sicherung kein Platz, wird die älteste gelöscht; die letzten drei Nächte bleiben immer. Eine größere Festplatte behält mehr Nächte.",
+      "noneNight": "Die nächtliche Sicherung wurde nicht erstellt: Auf der Festplatte ist kein Platz dafür.",
+      "noneUpdate": "Der Server wurde nicht aktualisiert: Auf der Festplatte ist kein Platz für die neue Version und die Sicherung, die davor erstellt wird.",
+      "noneHint": "Sie braucht {need}. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Auch die älteren Sicherungen, die gelöscht werden dürfen, reichen nicht: Die letzten drei Nächte bleiben immer. Geben Sie mindestens {more} auf der Festplatte des Servers frei oder setzen Sie eine größere ein. Danach wird es von selbst erneut versucht.",
+      "noneUpdateHint": "Nötig sind {need}. Frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Auch die älteren Sicherungen, die gelöscht werden dürfen, reichen nicht: Die letzten drei Nächte bleiben immer. Geben Sie mindestens {more} auf der Festplatte des Servers frei oder setzen Sie eine größere ein. Danach aktualisiert sich der Server von selbst. Ohne Sicherung geht es nur von Hand, durch den Administrator des Servers: lgr-server update apply mit --no-backup.",
+      "reason": "Kein Platz auf der Festplatte: Nötig sind {need}, frei sind {free}, und {floor} müssen für die Datenbank frei bleiben. Geben Sie mindestens {more} frei.",
+      "reasonPlain": "Auf diesem Server ist nicht genug Speicherplatz für diese Sicherung frei.",
+      "serverEnded": "Der Server wurde beendet, während die Sicherung erstellt wurde."
+    }
   },
   "fiscalYear": {
     "subtitle": "Buchungsperioden und welche davon für Änderungen geschlossen sind",
@@ -6377,7 +6662,7 @@
         "done": "Fertig: die Organisation wird jetzt auf dem Server geschrieben",
         "aborted": "Abgebrochen: die Organisation bleibt auf lgrai.app"
       },
-      "desktopsNote": "Die Desktops im Geschäft öffnen noch lgrai.app, das die Organisation schreibgeschützt zeigt: koppeln Sie sie mit dem Server.",
+      "desktopsNote": "Die Desktops im Geschäft wechseln von selbst zum Server, binnen Minuten, sobald sie online sind. LGR Desktop startet neu und bleibt auf der Übersicht: Drücken Sie dort „LGR öffnen“, sofern es nicht so eingestellt ist, dass es LGR beim Start öffnet. Meldet einer weiterhin, dass die Organisation umgezogen ist, koppeln Sie ihn per Code mit dem Server.",
       "started": "Der Umzug hat begonnen",
       "aborted": "Der Umzug wurde abgebrochen",
       "done": "{name} ist jetzt das Zuhause der Organisation",
@@ -6423,7 +6708,7 @@
       "salesMore": "{numbers} und {more} weitere",
       "salesHold": "Der Umzug zurück kann nicht abgeschlossen werden, solange sie auf dem Server fehlen.",
       "salesToday": "Was Sie heute tun können: den Umzug zurück mit „{abort}“ abbrechen und auf dem Server weiterarbeiten.",
-      "desktopsNote": "Die Desktops im Geschäft melden, dass die Organisation umgezogen ist: Koppeln Sie sie wieder mit lgrai.app.",
+      "desktopsNote": "Die Desktops im Geschäft kehren von selbst zu lgrai.app zurück, binnen Minuten, sobald sie online sind. Der Server sagt es ihnen: Lassen Sie ihn eingeschaltet, bis sie zurück sind. LGR Desktop startet neu und bleibt auf der Übersicht: Drücken Sie dort „LGR öffnen“, sofern es nicht so eingestellt ist, dass es LGR beim Start öffnet. Meldet einer weiterhin, dass die Organisation umgezogen ist, koppeln Sie ihn per Code mit lgrai.app.",
       "live": "Ein Umzug zurück zu lgrai.app läuft: {state}",
       "done": "lgrai.app ist wieder das Zuhause der Organisation"
     },
@@ -6543,12 +6828,41 @@
     "fenced": {
       "title": "Was {name} getan hat, nachdem er ersetzt wurde",
       "intro": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert zur Prüfung eingetroffen. Nichts davon ist in die Organisation geschrieben.",
+      "introLeftOut": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alle Belege, die er nach der Grenze geschrieben hat, sind hier unverändert zur Prüfung eingetroffen. Ein Teil seiner Dateien nicht. Nichts davon ist in die Organisation geschrieben.",
+      "introRunning": "Was dieser Server nach der Grenze geschrieben hat, wird jetzt in die Buchhaltung übernommen; die Zahl unten zeigt, wie viel davon fertig ist.",
+      "introRunningLeftOut": "Was dieser Server nach der Grenze geschrieben hat, wird jetzt in die Buchhaltung übernommen; die Zahl unten zeigt, wie viel davon fertig ist. Ein Teil seiner Dateien ist nicht eingetroffen.",
+      "arrivalNoRoom": "Auf der Festplatte von lgrai.app ist kein Platz für den Rest. Nichts ist verloren: Er liegt auf dem Server, der ihn von selbst sendet, sobald Platz ist.",
       "state": {
         "receiving": "Trifft ein: {pct} %",
         "received": "Eingetroffen {when}",
-        "refused": "Abgelehnt: Es ist nicht, was der Server zu senden angab. Es wird hier und auf dem Server aufbewahrt."
+        "refused": "Abgelehnt: Es ist nicht, was der Server zu senden angab. Es wird hier und auf dem Server aufbewahrt.",
+        "tooLarge": "Nicht angenommen: {size}"
       },
       "counts": "Dokumente: {documents} · gelöscht: {deleted} · Dateien: {files}",
+      "tooLarge": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Was er gesendet hat, ist mehr, als lgrai.app annimmt, deshalb wurde nichts davon angenommen. Nichts ist verloren: Es liegt auf dem Server. Aktualisieren Sie diesen Server und lassen Sie ihn eingeschaltet. Er sendet dann alle seine Belege noch einmal, mit den neuesten Dateien, die Platz haben, und sie treffen hier ein.",
+      "leftOut": "Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte des Servers, und die Liste nennt jede einzelne.",
+      "leftOutHow": "So holen Sie ein Dokument aus Dateien herüber, sobald die Übernahme fertig ist: Öffnen Sie es in Dateien auf jenem Server, laden Sie es herunter und laden Sie es hier in Dateien hoch; die Datei kommt an ihren Platz im Dokument. Ein Anhang oder eine frühere Version lässt sich durch Hochladen nicht zurückholen: Die Liste nennt, wo die Datei auf der Festplatte des Servers liegt. Behalten Sie den Server, bis Sie die nötigen Dateien haben.",
+      "leftOutList": "Liste dieser Dateien",
+      "leftOutColumns": {
+        "name": "Datei",
+        "kind": "Art",
+        "size": "Größe (Bytes)",
+        "path": "Wo sie auf dem Server liegt",
+        "here": "Auf lgrai.app",
+        "how": "Wie Sie sie herüberholen"
+      },
+      "leftOutHere": {
+        "this": "Diese Version",
+        "older": "Eine ältere Version",
+        "another": "Eine andere Version",
+        "none": "Nein"
+      },
+      "leftOutWay": {
+        "upload": "Auf dem Server in Dateien herunterladen und auf lgrai.app in Dateien hochladen",
+        "compare": "Auch auf lgrai.app geändert: Vergleichen Sie zuerst die beiden",
+        "disk": "Nicht durch Hochladen: Sie liegt auf der Festplatte des Servers, unter diesem Pfad",
+        "nothing": "Nichts zu tun"
+      },
       "missingFiles": "{n} Dateien, die der Server nicht senden konnte",
       "everything": "Die Aufzeichnung der Änderungen auf dem Server war nicht vollständig, deshalb hat er alle Dokumente der Organisation gesendet. Ein am Standort gelöschtes Dokument kann hier unter den gelöschten fehlen: Fragen Sie dort nach, was gelöscht wurde.",
       "collisions": "Nummern, die lgrai.app inzwischen anderen Dokumenten gegeben hat: {n}. Jede wird durch eine Gutschrift und eine neue Nummer gelöst, nie durch eine Änderung.",
@@ -6563,38 +6877,96 @@
         "absent": "Neu",
         "same": "Schon hier",
         "same_id": "Schon hier, nach der Grenze geändert",
-        "collision": "Nummer von einem anderen Dokument belegt"
+        "collision": "Nummer von einem anderen Dokument belegt",
+        "deleted_here": "Hier seither gelöscht"
       },
-      "truncated": "Hier sind nur die letzten 5.000 von {total} aufgeführt. Der Import geht alle durch.",
+      "truncated": "Von {total} Verkäufen stehen hier die letzten 5.000 und jeder frühere, der auf lgrai.app neu war, dessen Nummer ein anderer Beleg hat oder der auf einen Menschen wartet. Die Übernahme geht durch alle.",
       "import": {
         "action": "In die Buchhaltung übernehmen",
         "title": "Was {name} nach der Grenze getan hat, in die Buchhaltung übernehmen",
         "intro": "lgrai.app geht den Export Dokument für Dokument durch:",
         "kept": "ein hier neuer Verkauf oder ein neues Dokument wird genau so aufbewahrt, wie der Server es geschrieben hat, mit Nummer, Zeiten und Herkunft;",
         "booked": "lgrai.app bucht es, wie es selbst gebucht hätte: den Bestand, notfalls unter null, die Buchung und die Buchungen der Zahlungen;",
-        "left": "was lgrai.app schon hat, eine inzwischen anders vergebene Nummer, eine Löschung und was es nicht buchen kann, bleiben für einen Menschen, jeweils mit Grund.",
+        "left": "was lgrai.app bereits hat, was hier seit der Übernahme gelöscht wurde, eine inzwischen anderweitig vergebene Nummer, eine Löschung und alles, was sich nicht buchen lässt, bleibt für einen Menschen, jeweils mit dem Grund. Ein hier gelöschter Kunde oder Artikel kommt nur zurück, wenn ein Verkauf des Servers ihn nennt.",
         "confirm": "Übernehmen",
         "started": "lgrai.app übernimmt es in die Buchhaltung",
         "running": "Wird in die Buchhaltung übernommen…",
+        "progress": "Belege: {done} von {of}",
+        "files": "Dateien werden entpackt: {done} von {of}",
+        "noRoom": "Auf der Festplatte von lgrai.app ist kein Platz für die Dateien. Nichts ist verloren: Die Übernahme geht von selbst weiter, sobald Platz ist.",
+        "elsewhere": "Die Daten der Organisation werden jetzt nicht auf lgrai.app geschrieben: Sie liegen auf ihrem eigenen Server, oder ein Umzug oder eine Wiederherstellung hält sie. Deshalb wartet die Übernahme. Nichts ist verloren: Sie geht von selbst weiter, sobald die Daten wieder auf lgrai.app geschrieben werden.",
         "done": "In der Buchhaltung seit {when}",
-        "counts": "In der Buchhaltung: {imported} · für einen Menschen: {skipped} · nicht gebucht: {failed}",
-        "label": "Übernahme"
+        "counts": "Übernommen: {broughtIn} · bereits hier: {here} · für einen Menschen: {person} · nicht gebucht: {notBooked}",
+        "label": "Übernahme",
+        "nobody": "Bei {nobody} weiteren ist nichts zu tun: lgrai.app erstellt sie selbst aus den Belegen oder hatte das Gelöschte nie."
       },
       "outcome": {
         "imported": "In der Buchhaltung",
         "skipped": "Für einen Menschen",
-        "failed": "Nicht gebucht"
+        "failed": "Nicht gebucht",
+        "here": "Bereits hier",
+        "partly": "In den Büchern, nicht vollständig"
       },
       "reason": {
         "number_taken": "seine Nummer ist hier vergeben",
+        "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
         "same_id": "auch hier geändert",
         "missing_reference": "es nennt, was lgrai.app nicht hat",
         "booking_failed": "es ließ sich nicht buchen",
         "unique_conflict": "es kollidiert mit etwas hier",
         "not_imported_kind": "wird von einem Menschen übernommen",
-        "deletion": "eine Löschung wird nie angewendet"
+        "deletion": "eine Löschung wird nie angewendet",
+        "deleted_here": "lgrai.app hatte es bei der Übernahme, und es wurde hier seither gelöscht",
+        "maybe_deleted_here": "neu vom Server oder hier seither gelöscht: lgrai.app kann es nicht unterscheiden",
+        "brought_back": "übernommen: es war hier gelöscht, und ein Beleg des Servers nennt es",
+        "without_file": "ohne seine Datei übernommen, die der Server nicht senden konnte",
+        "file_conflict": "an seiner Stelle liegt hier eine andere Datei",
+        "session_not_journaled": "übernommen; der Buchungssatz wartet auf einen Menschen",
+        "booked_in_part": "er steht in den Büchern: nicht noch einmal erfassen. Bestand und Buchungssatz prüfen",
+        "stock_not_here": "der Verkauf war schon hier, aber diese Lagerbewegung kam nie an: Menge prüfen",
+        "sale_not_here": "die Lagerbewegung eines Verkaufs, der weder hier noch in der Sendung des Servers ist",
+        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer",
+        "late_sales": "auch hier geändert, und es kamen späte Verkäufe hinzu: Summen und Buchungssatz prüfen",
+        "in_doubt": "in den Büchern; niemand weiß, ob der Bon gedruckt wurde: bitte klären",
+        "return_not_booked": "in den Büchern; die Ware kam nicht in den Bestand zurück, da der stornierte Verkauf hier keinen Warenausgang hat"
       },
-      "introImported": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert eingetroffen; was ging, wurde in die Buchhaltung übernommen, der Rest ist für einen Menschen aufgeführt."
+      "introImported": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alles, was er nach der Grenze geschrieben hat, ist hier unverändert eingetroffen; was ging, wurde in die Buchhaltung übernommen, der Rest ist für einen Menschen aufgeführt.",
+      "introImportedLeftOut": "Der Server kam zurück, nachdem die Kopie auf lgrai.app das Zuhause der Organisation wurde. Alle Belege, die er nach der Grenze geschrieben hat, sind hier unverändert eingetroffen, ein Teil seiner Dateien nicht. Was ging, wurde in die Buchhaltung übernommen, der Rest ist für einen Menschen aufgeführt.",
+      "show": {
+        "person": "Für einen Menschen: {n}",
+        "all": "Alle: {n}"
+      },
+      "othersTitle": "Weitere Belege zum Prüfen",
+      "kindLabel": "Art",
+      "howMany": "Anzahl",
+      "why": "Grund",
+      "kindOther": "Weitere Datensätze ({kind})",
+      "kind": {
+        "contacts": "Kontakte",
+        "products": "Artikel",
+        "productcategories": "Artikelkategorien",
+        "warehouses": "Lager",
+        "tags": "Schlagwörter",
+        "possessions": "Kassensitzungen",
+        "invoices": "Verkäufe und Rechnungen",
+        "stockmovements": "Lagerbewegungen",
+        "docfiles": "Dokumente in Dateien",
+        "files": "Angehängte Dateien",
+        "auditlogs": "Einträge im Änderungsprotokoll",
+        "journalentries": "Buchungssätze",
+        "orders": "Bestellungen",
+        "reservations": "Reservierungen",
+        "cashorders": "Kassenbelege",
+        "paymentorders": "Zahlungsaufträge",
+        "deliveries": "Lieferungen",
+        "deliverycertificates": "Übergabeprotokolle",
+        "inventorycounts": "Inventuren",
+        "productsuppliers": "Lieferanten der Artikel",
+        "pricelists": "Preislisten",
+        "employees": "Mitarbeiter",
+        "users": "Benutzer",
+        "orgs": "Einstellungen der Organisation"
+      }
     },
     "reconcile": {
       "running": "{name} hat am {since} die Aufzeichnung seiner Änderungen verloren. Die Kopie der Datensätze auf lgrai.app wird wieder mit ihm abgeglichen: was er inzwischen gelöscht hat, wird auch hier entfernt.",
@@ -6840,10 +7212,18 @@
       "reasonHeader": "Grund",
       "reason": {
         "number_taken": "die Kopie auf lgrai.app gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
+        "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
         "missing_reference": "es nennt etwas, das keine der Kopien hat",
+        "same_id": "dieser Server hat es bereits, hier geändert",
+        "unique_conflict": "es kollidiert mit einem Dokument, das dieser Server hat",
         "kept_draft": "ein Entwurf: ein Mensch entscheidet",
         "booking_failed": "es konnte nicht verbucht werden",
-        "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe"
+        "session_not_journaled": "der Buchungssatz der Schicht wartet auf ihre anderen Verkäufe",
+        "booked_in_part": "er steht in den Büchern: nicht noch einmal erfassen. Bestand und Buchungssatz prüfen",
+        "number_clash": "in den Büchern neben dem anderen Beleg mit derselben Nummer: eine Gutschrift und eine neue Rechnung lösen es",
+        "in_doubt": "in den Büchern; niemand weiß, ob der Bon gedruckt wurde: bitte klären",
+        "return_not_booked": "in den Büchern; die Ware kam nicht in den Bestand zurück, da der stornierte Verkauf hier keinen Warenausgang hat",
+        "late_sales": "auch hier geändert, und es kamen späte Verkäufe hinzu: Summen und Buchungssatz prüfen"
       },
       "cloud": {
         "title": "Verkäufe, die die Kopie auf lgrai.app aufbewahrt hat",
@@ -6864,6 +7244,7 @@
         },
         "reason": {
           "number_taken": "dieser Server gab diese Nummer einem anderen Dokument: eine Gutschrift und eine Neuausstellung lösen das",
+          "sent_again": "die Kasse hat diesen Verkauf seither erneut gesendet: Er steht unter der anderen Nummer in den Büchern",
           "missing_reference": "es nennt etwas, das dieser Server nicht hat",
           "held_here": "dieser Server hat es bereits",
           "same_id": "dieser Server hat es bereits, hier geändert",
@@ -6896,6 +7277,16 @@
       "noAnswer": "keine Antwort",
       "byUnknown": "einem Administrator",
       "moving": "Ein Umzug oder eine Wiederherstellung hält die Organisation gerade fest. Bis das beendet ist, kann nichts entfernt werden.",
+      "sent": {
+        "no_room": "Auf der Festplatte dieses Servers ist kein Platz für den Export dessen, was die Organisation danach hier getan hat: Er braucht {size}. Nichts ist verloren, aber lgrai.app hat es noch nicht. Schaffen Sie Platz auf der Festplatte; der Server versucht es alle 10 Minuten erneut.",
+        "no_room_there": "Auf der Festplatte von lgrai.app ist kein Platz für alles, was die Organisation danach hier getan hat: {size}. Nichts ist verloren: Es wird auf diesem Server aufbewahrt, der den Rest von selbst sendet, sobald dort Platz ist. Lassen Sie diesen Server eingeschaltet.",
+        "sending": "Was die Organisation danach hier getan hat, ist auf dem Weg zu lgrai.app: {size}.",
+        "sent": "Was die Organisation danach hier getan hat, liegt auf lgrai.app, wo es ein Mensch in die Buchhaltung übernimmt: {size}.",
+        "refused": "lgrai.app hat nicht angenommen, was die Organisation danach hier getan hat: {size}. Es wird auf der Festplatte dieses Servers aufbewahrt.",
+        "leftOut": "Alle Belege wurden gesendet. Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
+        "leftOutYet": "Dateien, die keinen Platz hatten: {n}, zusammen {size}. Sie bleiben auf der Festplatte dieses Servers.",
+        "how": "So holen Sie ein Dokument aus Dateien hinüber, sobald die Übernahme auf lgrai.app fertig ist: Öffnen Sie es hier in Dateien, laden Sie es herunter und laden Sie es auf lgrai.app in Dateien hoch; die Datei kommt an ihren Platz im Dokument. Ein Anhang oder eine frühere Version lässt sich durch Hochladen nicht zurückholen: Die Liste nennt, wo die Datei auf der Festplatte dieses Servers liegt. Behalten Sie diesen Server, bis Sie die nötigen Dateien haben."
+      },
       "fenced": "Dieser Server hat die Organisation gesperrt, als die Kopie auf lgrai.app hochgestuft wurde. Eine alte Kopie, die eine Hochstufung zurückgelassen hat, lässt sich in dieser Version nicht auf dieser Seite entfernen.",
       "nothingHere": "In der Datenbank dieses Servers ist nichts von der Organisation.",
       "lastTitle": "Die letzte Entfernung",
@@ -6909,7 +7300,8 @@
         "nothing_here": "In der Datenbank dieses Servers ist nichts von der Organisation.",
         "already_requested": "Eine Entfernung wurde bereits angefordert."
       }
-    }
+    },
+    "backupRoom": "Platz für Sicherungen"
   },
   "desktops": {
     "title": "Desktops",
@@ -7609,6 +8001,7 @@
     "changes": "{n} zu ändern",
     "tiersFollow": "Bei {n} Artikeln ändern sich die Preisstufen, die dem Einkaufspreis folgen, mit ihm, wie im Artikelformular.",
     "newCategories": "Neue Kategorien ({n}):",
+    "deletedCategories": "Gelöschte Kategorien, in die die Artikel kommen; sie bleiben gelöscht ({n}):",
     "unknownColumns": "Nicht gelesene Spalten: {list}",
     "field": {
       "quantity": "Menge je Lager"

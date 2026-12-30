@@ -178,7 +178,7 @@ fn write_record(dir: &Path, stored: &Stored) -> io::Result<()> {
 /// `SetFileInformationByHandle` (`FileRenameInfoEx`, POSIX semantics) where the OS has it, else
 /// `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`. A reader that has the old file open keeps reading
 /// the old file: std opens files with `FILE_SHARE_DELETE`.
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);

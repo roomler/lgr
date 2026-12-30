@@ -9,6 +9,7 @@
  * mapping, persistence and OCR calls are now the shared `services/biz/doc-import` engine —
  * this module is only the old envelope around it.
  */
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { createHash } from 'node:crypto'
 import { AppAuthService } from '../auth/app-auth.service.js'
@@ -18,11 +19,11 @@ import { File as FileModel } from 'db/models'
 import { ocrExtract, ocrDraft } from 'services/biz/doc-import/ocr-client'
 import { toStored } from 'services/biz/files/stored-path'
 import { createDraftInvoice, convertDraftInvoice } from '../lib/bill-import.js'
-import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
+import { placeStamped } from 'services/biz/files/place-file'
+import { containedJoin } from 'services/biz/files/safe-path'
 import { documentRefusal, mayRead } from 'services/biz/doc-import/target-access'
 import { orderLinkRefusal } from 'services/biz/document/document-checks'
 import { getRepos } from 'services/context'
-import { mkdirSync, writeFileSync } from 'node:fs'
 
 export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/import' })
   .use(AppAuthService)
@@ -44,20 +45,18 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
       }
       if (!files.length) return status(400, { message: 'No PDF files provided' })
       const dir = containedJoin(config.upload.dir, orgId, 'bill-ocr')
-      mkdirSync(dir, { recursive: true })
 
       const results: any[] = []
       for (const f of files) {
         const buf = Buffer.from(await f.arrayBuffer())
         // ⚠ `f.name` is the caller's: a path in it must never reach the filesystem.
-        const storagePath = stampedUploadPath(dir, f.name)
-        writeFileSync(storagePath, buf)
+        const storagePath = await placeStamped(dir, f.name, buf)
         let extract: { text: string; method: string; pages: number } | undefined
         let error: string | undefined
         try {
           extract = await ocrExtract(buf, f.name, { orgId })
         } catch (e: any) {
-          error = String(e?.message || e)
+          error = errorWords(e)
         }
         const fileDoc: any = await FileModel.create({
           orgId,
@@ -117,12 +116,12 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
                 orderGroupMatched,
               })
             } catch (e: any) {
-              created.push({ fileId: it.fileId, error: String(e?.message || e) })
+              created.push({ fileId: it.fileId, error: errorWords(e) })
             }
           }
           await completeJob(task.id, { batchId, created })
         } catch (e: any) {
-          await failJob(task.id, String(e?.message || e))
+          await failJob(task.id, errorWords(e))
         }
       })()
 
@@ -161,7 +160,7 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
           }
           results.push({ invoiceId: id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
         } catch (e: any) {
-          results.push({ invoiceId: id, ok: false, error: String(e?.message || e) })
+          results.push({ invoiceId: id, ok: false, error: errorWords(e) })
         }
       }
       return { results, converted: results.filter(r => r.ok).length }

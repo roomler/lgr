@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
@@ -10,7 +10,8 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, BackupRun, Contact, DesktopEnrollmentKey, Identity, Invite, Org, Role, Sequence, User } from 'db/models'
+import { AuditLog, BackupRun, Contact, DesktopEnrollmentKey, Identity, Invite, Org, OrgHome, RestoreRun, Role, Sequence, User } from 'db/models'
+import { forgetAllHomes } from 'db/home/home'
 import { backupController } from '../../../api/src/controllers/backup.controller'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { bundleDir } from 'services/biz/backup/backup-bundle.service'
@@ -121,8 +122,28 @@ function craft(fromPath: string, orgId: string, name: string, mutate: (sections:
   return join('uploads', name)
 }
 
-/** Inspect, then apply, as the given caller; the apply's answer. */
-async function restoreAs(token: string, orgId: string, path: string, extra: Record<string, unknown> = {}) {
+/**
+ * As an on-prem master that is the org's home, where a role-holder restores a file of their own. On lgrai.app only the
+ * platform's administrator does (the last block here).
+ */
+async function onItsMaster<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+  const node = config.node as any
+  const was = { role: node.role, id: node.id }
+  await OrgHome.updateOne({ orgId }, { $set: { home: 'node-of-the-shop', state: 'active' }, $setOnInsert: { epoch: 1 } }, { upsert: true }).exec()
+  Object.assign(node, { role: 'master', id: 'node-of-the-shop' })
+  forgetAllHomes()
+  try { return await fn() } finally {
+    Object.assign(node, was)
+    await OrgHome.deleteOne({ orgId }).exec()
+    forgetAllHomes()
+  }
+}
+
+/** Inspect, then apply, as the given caller, on the org's own master; the apply's answer. */
+const restoreAs = (token: string, orgId: string, path: string, extra: Record<string, unknown> = {}) =>
+  onItsMaster(orgId, () => restoreHere(token, orgId, path, extra))
+
+async function restoreHere(token: string, orgId: string, path: string, extra: Record<string, unknown> = {}) {
   const source = { type: 'path', path }
   const inspected = await call(`/org/${orgId}/backup/restore/inspect`, { method: 'POST', token, body: { source } })
   expect(inspected.status).toBe(200)
@@ -159,7 +180,7 @@ describe('who reaches §5.7 (FR-13.26 P2)', () => {
     expect((await call(`/org/${a.orgId}/backup/runs`, { token: a.restorerToken })).status).toBe(200)
     expect((await call(`/org/${a.orgId}/backup/6a99000000000000000000ff/download`, { token: a.restorerToken })).status).toBe(403)
     expect((await call(`/org/${a.orgId}/backup/access`, { token: a.restorerToken })).json)
-      .toEqual({ sysAdmin: false, configured: false, create: false, restore: true })
+      .toEqual({ sysAdmin: false, configured: false, create: false, restore: true, upload: false, uploadMaxBytes: config.backup.restoreMaxUploadBytes })
 
     // Live: taken from the role, the next request is refused, with the same token.
     await Role.updateOne({ _id: a.role._id }, { $set: { caps: ['sales-docs.view'] }, $inc: { version: 1 } }).exec()
@@ -176,6 +197,39 @@ describe('who reaches §5.7 (FR-13.26 P2)', () => {
     expect((await call(`/org/${a.orgId}/backup/restores`, { token: a.adminToken })).status).toBe(200)
     expect((await call(`/org/${a.orgId}/backup/access`, { token: a.adminToken })).json).toMatchObject({ create: true, restore: true })
     expect((await call(`/org/${a.orgId}/backup/restores`, { token: b.restorerToken })).status).toBe(403)
+  })
+})
+
+describe('the two files of a backup (#1744)', () => {
+  it('both are given to who may take them somewhere else and restore them there, and only then the one with the files', async () => {
+    const a = await orgWithRestorer('two-files')
+    const b = await orgWithRestorer('two-files-b')
+    config.backup.sysAdmins = []
+    mkdirSync(join(config.upload.dir, a.orgId, 'docs'), { recursive: true })
+    writeFileSync(join(config.upload.dir, a.orgId, 'docs', 'a.txt'), 'a paper')
+    expect((await runBackupForOrg(a.orgId, DAY, { variant: 'full' }))?.status).toBe('completed')
+    const run: any = await BackupRun.findOne({ orgId: a.orgId }).lean().exec()
+    const path = `/org/${a.orgId}/backup/${run._id}/download`
+    const get = async (p: string, token: string) => {
+      const res = await app.handle(new Request(`http://localhost${p}`, { headers: { authorization: `Bearer ${token}` } }))
+      return { status: res.status, name: res.headers.get('content-disposition'), bytes: Buffer.from(await res.arrayBuffer()) }
+    }
+    // The Administrator downloads the rows as before; the files take who may restore, too, and neither alone is enough.
+    expect((await get(path, a.adminToken)).name).toBe(`attachment; filename="${run.filename}"`)
+    for (const token of [a.adminToken, a.restorerToken, a.memberToken, b.adminToken]) expect((await get(`${path}?files=1`, token)).status).toBe(403)
+    await Role.updateOne({ orgId: a.org._id, all: true }, { $set: { caps: [RESTORE] }, $inc: { version: 1 } }).exec()
+    const { forgetRole } = await import('services/biz/access/live')
+    forgetRole((await Role.findOne({ orgId: a.org._id, all: true }).lean().exec())!._id)
+    const got = await get(`${path}?files=1`, a.adminToken)
+    expect([got.status, got.name]).toEqual([200, `attachment; filename="${run.filesFilename}"`])
+    expect(got.bytes.equals(readFileSync(join(bundleDir(a.orgId), run.filesFilename)))).toBe(true)
+
+    // A backup without its files has none to give, and one that retention took says so.
+    expect((await runBackupForOrg(a.orgId, '2026-09-04', { variant: 'data' }))?.status).toBe('completed')
+    const rows: any = await BackupRun.findOne({ orgId: a.orgId, date: '2026-09-04' }).lean().exec()
+    expect((await get(`/org/${a.orgId}/backup/${rows._id}/download?files=1`, a.adminToken)).status).toBe(404)
+    rmSync(join(bundleDir(a.orgId), run.filesFilename))
+    expect((await get(`${path}?files=1`, a.adminToken)).status).toBe(410)
   })
 })
 
@@ -379,5 +433,114 @@ describe('inside the org, a role-holder\'s restore writes business data only (FR
     expect((await User.findById(t.ownerRow._id).lean().exec() as any).identityId ?? null).toBeNull()
     expect((await User.findById(t.ids.user).lean().exec() as any).identityId ?? null).toBeNull()
     expect(await Contact.countDocuments({ _id: t.lost._id, orgId: t.a.orgId })).toBe(1)
+  })
+})
+
+describe('on lgrai.app an uploaded backup is the platform administrator\'s to restore', () => {
+  const REFUSED = { status: 403, code: 'backup_upload_by_admin' }
+  const told = (res: { status: number; json: any }) => ({ status: res.status, code: res.json?.code })
+  const inspect = (orgId: string, token: string, source: Record<string, unknown>) =>
+    call(`/org/${orgId}/backup/restore/inspect`, { method: 'POST', token, body: { source } })
+  const apply = (orgId: string, token: string, source: Record<string, unknown>, inspectionId: string) =>
+    call(`/org/${orgId}/backup/restore/apply`, { method: 'POST', token, body: { source, inspectionId, mode: 'merge' } })
+
+  /** An upload whose body counts what was taken of it. */
+  async function upload(orgId: string, token: string) {
+    let taken = 0
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(3_000_000)], 'mine.zst'))
+    const whole = new Request('http://localhost/', { method: 'POST', body: form })
+    const bytes = new Uint8Array(await whole.clone().arrayBuffer())
+    const body = new ReadableStream({
+      pull(c) {
+        if (taken >= bytes.length) return c.close()
+        c.enqueue(bytes.slice(taken, taken + 65_536))
+        taken += 65_536
+      },
+    }, { highWaterMark: 0 })
+    const res = await app.handle(new Request(`http://localhost/org/${orgId}/backup/upload`, {
+      method: 'POST', body, duplex: 'half',
+      headers: { authorization: `Bearer ${token}`, 'content-type': whole.headers.get('content-type')! },
+    } as RequestInit))
+    return { status: res.status, json: await res.json().catch(() => null) as any, taken }
+  }
+
+  it('a role-holder\'s upload is refused before its body is read; the platform\'s administrator\'s and a master\'s are taken', async () => {
+    const a = await orgWithRestorer('up-body')
+    config.backup.sysAdmins = []
+    const refused = await upload(a.orgId, a.restorerToken)
+    expect(told(refused)).toEqual(REFUSED)
+    expect(refused.taken).toBe(0)
+    expect(existsSync(join(bundleDir(a.orgId), 'uploads'))).toBe(false)
+
+    const master = await onItsMaster(a.orgId, () => upload(a.orgId, a.restorerToken))
+    expect({ status: master.status, bytes: master.json.bytes }).toEqual({ status: 200, bytes: 3_000_000 })
+    expect((await onItsMaster(a.orgId, () => call(`/org/${a.orgId}/backup/access`, { token: a.restorerToken }))).json.upload).toBe(true)
+
+    config.backup.sysAdmins = ['restorer@up-body.test']   // the platform's, though not this org's Administrator
+    expect((await upload(a.orgId, a.restorerToken)).status).toBe(200)
+    config.backup.sysAdmins = ['admin@up-body.test']
+    expect((await upload(a.orgId, a.adminToken)).status).toBe(200)
+    expect((await call(`/org/${a.orgId}/backup/access`, { token: a.adminToken })).json.upload).toBe(true)
+  })
+
+  it('a file that is already there is not inspected or restored either, whatever the request calls it', async () => {
+    const a = await orgWithRestorer('up-round')
+    const b = await orgWithRestorer('up-round-b')
+    config.backup.sysAdmins = []
+    const { absolutePath, run } = await bundleOf(a.orgId)
+    const path = craft(absolutePath, a.orgId, 'old.ndjson.zst', () => {})
+    const root = bundleDir(a.orgId)
+    // The same file where the server keeps its own, and beside a move's: neither name makes it the server's.
+    for (const dir of ['safety', 'moves']) mkdirSync(join(root, dir), { recursive: true })
+    writeFileSync(join(root, 'lgr-up-round-full-2026-09-09.ndjson.zst'), readFileSync(join(root, path)))
+    writeFileSync(join(root, 'safety', 'copy.ndjson.zst'), readFileSync(join(root, path)))
+    // The server's own bytes, uploaded: still an upload.
+    writeFileSync(join(root, 'uploads', 'same.ndjson.zst'), readFileSync(absolutePath))
+    writeFileSync(join(root, 'moves', 'same.ndjson.zst'), readFileSync(absolutePath))
+    const before = await RestoreRun.countDocuments({ orgId: a.orgId })
+
+    const ways: Record<string, unknown>[] = [
+      { type: 'upload', path }, { type: 'path', path }, { type: 'anything', path },
+      { type: 'path', path: join(root, path) }, { type: 'path', path: './safety/../uploads/old.ndjson.zst' },
+      { type: 'path', path: 'lgr-up-round-full-2026-09-09.ndjson.zst' }, { type: 'path', path: 'safety/copy.ndjson.zst' },
+      { type: 'path', path: 'uploads/same.ndjson.zst' }, { type: 'path', path: 'moves/same.ndjson.zst' },
+    ]
+    for (const source of ways) {
+      expect([source, told(await inspect(a.orgId, a.restorerToken, source))]).toEqual([source, REFUSED])
+      expect([source, told(await apply(a.orgId, a.restorerToken, source, objectId()))]).toEqual([source, REFUSED])
+    }
+    // An inspection the administrator made of it admits nobody else to the apply.
+    config.backup.sysAdmins = ['admin@up-round.test']
+    const theirs = await inspect(a.orgId, a.adminToken, { type: 'upload', path })
+    expect(theirs.status).toBe(200)
+    expect(told(await apply(a.orgId, a.restorerToken, { type: 'upload', path }, String(theirs.json._id)))).toEqual(REFUSED)
+    expect((await apply(a.orgId, a.adminToken, { type: 'upload', path }, String(theirs.json._id))).status).toBe(200)
+    config.backup.sysAdmins = []
+
+    // Another organisation's file, and its run, are refused as before.
+    const foreign = await inspect(b.orgId, b.restorerToken, { type: 'path', path: join(root, path) })
+    expect([foreign.status, foreign.json.detail]).toEqual([422, expect.stringContaining('outside this organisation')])
+    expect((await inspect(b.orgId, b.restorerToken, { type: 'run', runId: String(run._id) })).status).toBe(422)
+    expect(await RestoreRun.countDocuments({ orgId: a.orgId })).toBe(before + 2)
+  })
+
+  it('what this server made is restored as before: a night\'s, by its run or its path, and a safety copy', async () => {
+    const a = await orgWithRestorer('up-own')
+    config.backup.sysAdmins = []
+    const lost = await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Изтрит' } as any)
+    const { run } = await bundleOf(a.orgId)
+    await Contact.deleteOne({ _id: lost._id }).exec()
+    const byRun = { type: 'run', runId: String(run._id) }
+    const first = await inspect(a.orgId, a.restorerToken, byRun)
+    expect(first.status).toBe(200)
+    const applied = await apply(a.orgId, a.restorerToken, byRun, String(first.json._id))
+    expect([applied.status, applied.json.status]).toEqual([200, 'completed'])
+    expect(await Contact.countDocuments({ _id: lost._id })).toBe(1)
+    expect((await inspect(a.orgId, a.restorerToken, { type: 'path', path: run.filename })).status).toBe(200)
+    const safety = { type: 'path', path: join('safety', applied.json.safetyFilename) }
+    const second = await inspect(a.orgId, a.restorerToken, safety)
+    expect(second.status).toBe(200)
+    expect((await apply(a.orgId, a.restorerToken, safety, String(second.json._id))).status).toBe(200)
   })
 })

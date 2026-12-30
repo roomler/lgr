@@ -38,7 +38,7 @@ use base64::Engine as _;
 use tungstenite::Message;
 
 use crate::check::reason;
-use crate::framing::{Collect, HeuristicCollector, IslCollector};
+use crate::framing::{Collect, DeviceNumbers, HeuristicCollector, IslCollector};
 use crate::socket::HubSocket;
 use crate::wake::{Wake, Woke};
 use crate::{enroll, presence};
@@ -953,14 +953,33 @@ pub fn run(
         return;
     };
 
+    let connect = |line: &mut Line, on_event: &mut dyn FnMut(Event)| {
+        connect_once(&server_url, &device, &port_name, &state, &stop, line, on_event)
+    };
+    stay_connected(&device, &state, &wake, &stop, connect, &mut on_event);
+}
+
+/// [`run`]'s loop: one connection after another, whatever `connect` does for one.
+fn stay_connected(
+    device: &AssignedDevice,
+    state: &BridgeState,
+    wake: &Wake,
+    stop: &AtomicBool,
+    mut connect: impl FnMut(&mut Line, &mut dyn FnMut(Event)) -> Outcome,
+    on_event: &mut dyn FnMut(Event),
+) {
     let mut attempt = 0u32;
+    // #1664: kept through a link that drops, since the printer may answer the next one.
+    let mut line = Line::default();
     while !stop.load(Ordering::SeqCst) && !halted() {
         // A ring must come after this to cut the wait below short (`wake.rs`).
         let mut seen = wake.current();
         // Whether this session got as far as the hub's `registered`, seen in front of the caller's
         // handler: a link that worked starts the backoff over (`next_attempt`).
         let mut registered = false;
-        let outcome = connect_once(&server_url, &device, &port_name, &state, &stop, &mut |event| {
+        // Each connection opens the port anew.
+        line.numbers.line_opened();
+        let outcome = connect(&mut line, &mut |event| {
             if matches!(event, Event::Registered(_)) {
                 registered = true;
                 // The hub is back: the window's probe and presence try now too.
@@ -1058,7 +1077,8 @@ fn connect_once(
     port_name: &str,
     state: &Arc<BridgeState>,
     stop: &Arc<AtomicBool>,
-    on_event: &mut impl FnMut(Event),
+    line: &mut Line,
+    on_event: &mut dyn FnMut(Event),
 ) -> Outcome {
     state.set_link(&device.id, DeviceLink::Opening, None);
 
@@ -1202,7 +1222,7 @@ fn connect_once(
                 return Outcome::Fatal("evicted".into());
             }
             Some(Incoming::Command { id, frame, isl, timeout_ms, mark }) => {
-                if let Err(e) = relay(&mut socket, &mut *serial, state, device, &id, &frame, isl, timeout_ms, mark) {
+                if let Err(e) = relay(&mut socket, &mut *serial, state, device, &id, &frame, isl, timeout_ms, mark, line) {
                     // The device has done what it was told, and the hub will not hear of it on this
                     // socket: it learns of the close, and the next connection starts clean.
                     state.set_link(&device.id, DeviceLink::Offline, None);
@@ -1235,6 +1255,7 @@ fn relay(
     isl: bool,
     timeout_ms: Option<u64>,
     mark: Mark,
+    line: &mut Line,
 ) -> Result<(), String> {
     let engine = base64::engine::general_purpose::STANDARD;
     let Ok(frame) = engine.decode(frame_b64) else {
@@ -1251,7 +1272,7 @@ fn relay(
     state.set_link(&device.id, DeviceLink::Printing, None);
 
     let begun = Instant::now();
-    let result = exchange(serial, &frame, isl, timeout_ms);
+    let result = exchange(serial, &frame, isl, timeout_ms, HEURISTIC_BUDGET_MS, line);
 
     // ⚠ Marked before it is no more in flight: between the two the till would read as free, in a Z too.
     state.mark_carried(&device.id, mark, begun, Instant::now(), result.is_ok());
@@ -1260,14 +1281,12 @@ fn relay(
     match result {
         Ok(bytes) => {
             state.set_link(&device.id, DeviceLink::Idle, None);
-            socket.send(Message::Text(
-                serde_json::json!({
-                    "type": "fiscal:response",
-                    "commandId": command_id,
-                    "frame": engine.encode(&bytes),
-                })
-                .to_string(),
-            ))
+            let answer = serde_json::json!({
+                "type": "fiscal:response",
+                "commandId": command_id,
+                "frame": engine.encode(&bytes),
+            });
+            socket.send(Message::Text(with_dropped(answer, &line.dropped)))
         }
         Err(e) => {
             // ⚠ An ANSWER, never a dropped command. Saying nothing makes the hub wait out its
@@ -1278,37 +1297,87 @@ fn relay(
             // ⚠ And NOT a device `error` status: an `error` device makes the hub 503 every sale
             // once no bridge holds it. This is a per-command failure, reported as one.
             state.set_link(&device.id, DeviceLink::Idle, Some(e.clone()));
-            answer_error(socket, command_id, &e)
+            socket.send(Message::Text(with_dropped(error_answer(command_id, &e), &line.dropped)))
         }
     }
 }
 
 fn answer_error(socket: &mut HubSocket, command_id: &str, error: &str) -> Result<(), String> {
-    socket.send(Message::Text(
-        serde_json::json!({
-            "type": "fiscal:response:error",
-            "commandId": command_id,
-            "error": error,
-        })
-        .to_string(),
-    ))
+    socket.send(Message::Text(error_answer(command_id, error).to_string()))
+}
+
+fn error_answer(command_id: &str, error: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "fiscal:response:error",
+        "commandId": command_id,
+        "error": error,
+    })
+}
+
+/// #1664: the message for the hub, with what was dropped on the way to this answer, which stands in no
+/// other line of its log. Without a dropped one the message is as it was.
+fn with_dropped(mut answer: serde_json::Value, dropped: &[String]) -> String {
+    if !dropped.is_empty() {
+        answer["dropped"] = dropped.into();
+    }
+    answer.to_string()
+}
+
+/// #1664 — what one device's line has to remember from one command to the next.
+#[derive(Default)]
+struct Line {
+    /// The last command that was given up: its answer may stand in the port, and must not be the next one's.
+    given_up: Option<Vec<u8>>,
+    /// Of a Tremol, a Datecs or a Daisy. An Eltrade's driver has its own check.
+    numbers: DeviceNumbers,
+    /// What the last command dropped (`HeuristicCollector::dropped`).
+    dropped: Vec<String>,
+}
+
+impl Line {
+    /// Whether what stands in the port answers an earlier command than `frame`. ⚠ The same frame sent
+    /// again is no other command: an Eltrade's driver repeats one it got no answer to, and the first
+    /// one's late answer is the answer.
+    fn stale_before(&self, frame: &[u8]) -> bool {
+        self.given_up.as_ref().is_some_and(|f| f != frame)
+    }
 }
 
 /// Write the frame and collect the device's answer, with the browser relay's read budgets.
+/// `heuristic_ms`: the budget of a Tremol, a Datecs or a Daisy, `HEURISTIC_BUDGET_MS`.
 fn exchange(
     serial: &mut dyn serialport::SerialPort,
     frame: &[u8],
     isl: bool,
     timeout_ms: Option<u64>,
+    heuristic_ms: u64,
+    line: &mut Line,
 ) -> Result<Vec<u8>, String> {
-    serial.write_all(frame).map_err(|e| format!("serial write failed: {e}"))?;
-    serial.flush().map_err(|e| format!("serial flush failed: {e}"))?;
-
-    if isl {
-        read_isl(serial, frame, timeout_ms)
-    } else {
-        read_heuristic(serial)
+    if line.stale_before(frame) {
+        // ⚠ Only behind a command that was given up, so an exchange that works is as it was. A port
+        // that cannot be emptied goes on: `DeviceNumbers` still looks at whose answer it is.
+        let _ = serial.clear(serialport::ClearBuffer::Input);
     }
+    line.dropped.clear();
+    let result = if isl {
+        write_frame(serial, frame).and_then(|()| read_isl(serial, frame, timeout_ms))
+    } else {
+        let mut collector = HeuristicCollector::new(frame, &mut line.numbers);
+        let result =
+            write_frame(serial, frame).and_then(|()| read_heuristic(serial, &mut collector, heuristic_ms));
+        if result.is_err() {
+            collector.gave_up();
+        }
+        line.dropped = collector.dropped().to_vec();
+        result
+    };
+    line.given_up = result.is_err().then(|| frame.to_vec());
+    result
+}
+
+fn write_frame(serial: &mut dyn serialport::SerialPort, frame: &[u8]) -> Result<(), String> {
+    serial.write_all(frame).map_err(|e| format!("serial write failed: {e}"))?;
+    serial.flush().map_err(|e| format!("serial flush failed: {e}"))
 }
 
 fn read_isl(
@@ -1366,15 +1435,18 @@ fn timeout_message(received: usize, ms: u64) -> String {
     }
 }
 
-fn read_heuristic(serial: &mut dyn serialport::SerialPort) -> Result<Vec<u8>, String> {
-    let deadline = Instant::now() + Duration::from_millis(HEURISTIC_BUDGET_MS);
-    let mut collector = HeuristicCollector::new();
+fn read_heuristic(
+    serial: &mut dyn serialport::SerialPort,
+    collector: &mut HeuristicCollector,
+    budget_ms: u64,
+) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + Duration::from_millis(budget_ms);
     let mut buf = [0u8; 512];
     let mut received = 0usize;
 
     loop {
         if Instant::now() >= deadline {
-            return Err(timeout_message(received, HEURISTIC_BUDGET_MS));
+            return Err(timeout_message(received, budget_ms));
         }
         match serial.read(&mut buf) {
             Ok(0) => {}
@@ -1404,6 +1476,274 @@ pub fn visible_ports() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── #1664: a command that was given up, and the one after it ──
+
+    /// What a device says to one frame: each part, and how many ms after the frame came.
+    type Says = Vec<(u64, Vec<u8>)>;
+
+    /// A port whose device answers as it is told to.
+    #[derive(Default)]
+    struct Port {
+        says: Vec<Says>,
+        heard: Vec<Vec<u8>>,
+        line: std::cell::RefCell<Says>,
+        began: Option<Instant>,
+        emptied: Cell<usize>,
+        unplugged: bool,
+    }
+
+    impl Port {
+        fn new(says: Vec<Says>) -> Self {
+            Self { says, began: Some(Instant::now()), ..Self::default() }
+        }
+        fn now(&self) -> u64 {
+            self.began.unwrap().elapsed().as_millis() as u64
+        }
+        fn asks(&mut self, frame: &[u8], line: &mut Line) -> Result<Vec<u8>, String> {
+            exchange(self, frame, false, None, 300, line)
+        }
+    }
+
+    impl std::io::Read for Port {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.unplugged {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let now = self.now();
+            let mut line = self.line.borrow_mut();
+            let Some(at) = line.iter().position(|(due, _)| *due <= now) else {
+                drop(line);
+                std::thread::sleep(Duration::from_millis(2));
+                return Err(std::io::ErrorKind::TimedOut.into());
+            };
+            let (_, bytes) = line.remove(at);
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        }
+    }
+    impl std::io::Write for Port {
+        fn write(&mut self, frame: &[u8]) -> std::io::Result<usize> {
+            let now = self.now();
+            let says = self.says.get(self.heard.len()).cloned().unwrap_or_default();
+            self.heard.push(frame.to_vec());
+            self.line.borrow_mut().extend(says.into_iter().map(|(ms, b)| (now + ms, b)));
+            Ok(frame.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    type Ser<T> = serialport::Result<T>;
+    #[rustfmt::skip]
+    impl serialport::SerialPort for Port {
+        fn clear(&self, what: serialport::ClearBuffer) -> Ser<()> {
+            assert_eq!(what, serialport::ClearBuffer::Input);
+            let now = self.now();
+            self.line.borrow_mut().retain(|(due, _)| *due > now);
+            self.emptied.set(self.emptied.get() + 1);
+            Ok(())
+        }
+        fn name(&self) -> Option<String> { None }
+        fn baud_rate(&self) -> Ser<u32> { Ok(115_200) }
+        fn data_bits(&self) -> Ser<serialport::DataBits> { Ok(serialport::DataBits::Eight) }
+        fn flow_control(&self) -> Ser<serialport::FlowControl> { Ok(serialport::FlowControl::None) }
+        fn parity(&self) -> Ser<serialport::Parity> { Ok(serialport::Parity::None) }
+        fn stop_bits(&self) -> Ser<serialport::StopBits> { Ok(serialport::StopBits::One) }
+        fn timeout(&self) -> Duration { Duration::ZERO }
+        fn set_baud_rate(&mut self, _: u32) -> Ser<()> { Ok(()) }
+        fn set_data_bits(&mut self, _: serialport::DataBits) -> Ser<()> { Ok(()) }
+        fn set_flow_control(&mut self, _: serialport::FlowControl) -> Ser<()> { Ok(()) }
+        fn set_parity(&mut self, _: serialport::Parity) -> Ser<()> { Ok(()) }
+        fn set_stop_bits(&mut self, _: serialport::StopBits) -> Ser<()> { Ok(()) }
+        fn set_timeout(&mut self, _: Duration) -> Ser<()> { Ok(()) }
+        fn write_request_to_send(&mut self, _: bool) -> Ser<()> { Ok(()) }
+        fn write_data_terminal_ready(&mut self, _: bool) -> Ser<()> { Ok(()) }
+        fn read_clear_to_send(&mut self) -> Ser<bool> { Ok(true) }
+        fn read_data_set_ready(&mut self) -> Ser<bool> { Ok(true) }
+        fn read_ring_indicator(&mut self) -> Ser<bool> { Ok(false) }
+        fn read_carrier_detect(&mut self) -> Ser<bool> { Ok(true) }
+        fn bytes_to_read(&self) -> Ser<u32> { Ok(0) }
+        fn bytes_to_write(&self) -> Ser<u32> { Ok(0) }
+        fn try_clone(&self) -> Ser<Box<dyn serialport::SerialPort>> { unreachable!() }
+        fn set_break(&self) -> Ser<()> { Ok(()) }
+        fn clear_break(&self) -> Ser<()> { Ok(()) }
+    }
+
+    /// `<body><XOR in two nibbles><LF>`, as a Tremol closes its frames.
+    fn zfp(first: u8, body: &[u8]) -> Vec<u8> {
+        let xor = body.iter().fold(0u8, |x, &b| x ^ b);
+        [&[first], body, &[(xor >> 4) + 0x30, (xor & 0x0f) + 0x30, 0x0a]].concat()
+    }
+    fn status(number: u8) -> Vec<u8> {
+        zfp(0x02, &[0x23, number, 0x20])
+    }
+    fn z(number: u8) -> Vec<u8> {
+        zfp(0x02, &[0x24, number, 0x7c, b'Z'])
+    }
+    /// An ACK frame that says the command was refused.
+    fn refused(number: u8) -> Vec<u8> {
+        zfp(0x06, &[number, 0x30, 0x32])
+    }
+
+    #[test]
+    fn a_status_that_came_late_is_no_answer_to_the_z_behind_it() {
+        let mut port = Port::new(vec![vec![(400, status(0x21))], vec![(200, refused(0x22))]]);
+        let mut line = Line::default();
+        assert_eq!(port.asks(&status(0x21), &mut line), Err("the device did not answer within 300 ms".into()));
+        assert!(line.dropped.is_empty());
+        assert_eq!(port.asks(&z(0x22), &mut line), Ok(refused(0x22)), "its own refusal, inside its own budget");
+        assert_eq!(line.dropped, ["21 20"], "said to the hub, by number and command alone");
+        assert!(port.asks(&z(0x23), &mut line).is_err());
+        assert!(line.dropped.is_empty(), "of the last command only");
+    }
+
+    #[test]
+    fn what_came_between_two_commands_is_emptied_only_behind_one_that_was_given_up() {
+        let nobody = vec![0x30, 0x32, 0x31, 0x0a];
+        let mut port = Port::new(vec![
+            vec![(1, status(0x21))],
+            vec![(1, status(0x22))],
+            vec![(350, nobody)],
+            vec![(1, refused(0x24))],
+        ]);
+        let mut line = Line::default();
+        for n in [0x21, 0x22] {
+            assert_eq!(port.asks(&status(n), &mut line), Ok(status(n)));
+        }
+        assert!(port.asks(&status(0x23), &mut line).is_err());
+        assert_eq!(port.emptied.get(), 0, "an exchange that works is as it was");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(port.asks(&z(0x24), &mut line), Ok(refused(0x24)));
+        assert_eq!(port.emptied.get(), 1);
+        assert!(port.line.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_answer_in_two_pieces_around_the_limit_is_nobodys() {
+        let whole = status(0x21);
+        let mut port = Port::new(vec![
+            vec![(200, whole[..4].to_vec()), (400, whole[4..].to_vec())],
+            vec![(200, status(0x22))],
+        ]);
+        let mut line = Line::default();
+        proven(&mut port, &mut line);
+        assert!(port.asks(&status(0x21), &mut line).is_err());
+        assert_eq!(port.asks(&status(0x22), &mut line), Ok(status(0x22)));
+    }
+
+    /// Two commands answered with their own number, so the numbers of this device count.
+    fn proven(port: &mut Port, line: &mut Line) {
+        port.says.splice(0..0, [0x71, 0x72].map(|n| vec![(1, status(n))]));
+        for n in [0x71, 0x72] {
+            assert_eq!(port.asks(&status(n), line), Ok(status(n)));
+        }
+    }
+
+    #[test]
+    fn a_nak_behind_a_silence_is_no_refusal_twice_at_most() {
+        let nak = vec![(1, vec![0x15])];
+        let mut port = Port::new(vec![vec![], nak.clone(), nak.clone(), nak.clone()]);
+        let mut line = Line::default();
+        proven(&mut port, &mut line);
+        assert!(port.asks(&status(0x21), &mut line).is_err());
+        for n in [0x22, 0x23] {
+            assert!(port.asks(&z(n), &mut line).is_err(), "nobody knows whose it is");
+        }
+        assert_eq!(port.asks(&z(0x24), &mut line), Ok(vec![0x15]), "a till does not stand still over it");
+    }
+
+    #[test]
+    fn a_device_that_gives_no_number_back_is_answered_at_once_behind_a_silence_too() {
+        let other = |n: u8| vec![(1, refused(n))];
+        // Its own count, and one number for every answer: the first command's.
+        for says in [[0x41, 0x42, 0x43, 0x44], [0x21, 0x21, 0x21, 0x21]] {
+            let mut port = Port::new(vec![other(says[0]), other(says[1]), vec![], other(says[2]), other(says[3])]);
+            let mut line = Line::default();
+            for (n, heard) in [(0x21, Some(says[0])), (0x22, Some(says[1])), (0x23, None), (0x24, Some(says[2])), (0x25, Some(says[3]))] {
+                assert_eq!(port.asks(&z(n), &mut line).ok(), heard.map(refused));
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_dropped_stands_beside_the_answer_and_only_then() {
+        let error = || error_answer("c1", "no answer");
+        assert_eq!(with_dropped(error(), &[]), error().to_string());
+        let said: serde_json::Value = serde_json::from_str(&with_dropped(error(), &["21 20".into(), "?".into()])).unwrap();
+        assert_eq!(said["dropped"], serde_json::json!(["21 20", "?"]));
+        assert_eq!(said["error"], "no answer");
+    }
+
+    #[test]
+    fn a_device_that_is_wrong_on_the_close_alone_is_answered_at_once() {
+        // Six sales of a status, three commands and a CLOSE, whose ACK frame says a number that is not its own.
+        let (mut port, mut line, mut n) = (Port::new(vec![]), Line::default(), 0x21);
+        for _ in 0..6 {
+            port.says.extend([vec![(1, status(n))], vec![(1, refused(n + 1))], vec![(1, refused(n + 2))], vec![(1, refused(n + 3))], vec![(1, refused(0x20))]]);
+            for k in 0..5 {
+                let (asked, said) = if k == 0 { (status(n), status(n)) } else { (z(n + k), refused(if k == 4 { 0x20 } else { n + k })) };
+                assert_eq!(port.asks(&asked, &mut line), Ok(said));
+            }
+            n += 5;
+        }
+    }
+
+    #[test]
+    fn what_a_line_remembers_outlives_a_link_that_drops_but_not_the_proof_of_the_numbers() {
+        let state = BridgeState::default();
+        let device = dev();
+        let (wake, stop) = (Wake::default(), AtomicBool::new(false));
+        let mut port = Port::new(vec![vec![], vec![(1, status(0x23)), (20, refused(0x24))], vec![(1, status(0x71))]]);
+        let mut said = Vec::new();
+        let mut links = 0;
+        stay_connected(&device, &state, &wake, &stop, |line, _| {
+            links += 1;
+            // The next try comes at once.
+            wake.ring();
+            if links == 1 {
+                proven(&mut port, line);
+                said.push(port.asks(&status(0x23), line).ok());
+            } else {
+                stop.store(true, Ordering::SeqCst);
+                said.push(port.asks(&z(0x24), line).ok());
+                said.push(port.asks(&z(0x25), line).ok());
+            }
+            Outcome::Unreachable("dropped".into())
+        }, &mut |_| {});
+        assert_eq!(links, 2);
+        assert_eq!(said, vec![None, Some(refused(0x24)), Some(status(0x71))]);
+        assert_eq!(port.emptied.get(), 1);
+    }
+
+    #[test]
+    fn a_port_that_failed_under_a_command_gave_it_up_too() {
+        let mut port = Port::new(vec![]);
+        port.unplugged = true;
+        let mut line = Line::default();
+        assert!(port.asks(&z(0x21), &mut line).is_err());
+        assert_eq!(line.given_up, Some(z(0x21)));
+        port.unplugged = false;
+        port.says = vec![vec![], vec![(1, z(0x21)), (20, refused(0x22))]];
+        assert_eq!(port.asks(&z(0x22), &mut line), Ok(refused(0x22)), "its late answer is not the next one's");
+    }
+
+    #[test]
+    fn an_eltrades_command_sent_again_takes_the_first_ones_late_answer() {
+        let frame = |seq: u8| [&[0x01, 0x24, seq, 0x4a, 0x05][..], &[0x30; 4], &[0x03]].concat();
+        let answer = |seq: u8| {
+            [&[0x01, 0x2b, seq, 0x4a, 0x04][..], &[0x80; 6], &[0x05], &[0x30; 4], &[0x03]].concat()
+        };
+        let mut port = Port::new(vec![vec![(400, answer(0x21))], vec![], vec![(1, answer(0x22))]]);
+        let mut line = Line { dropped: vec!["?".into()], ..Line::default() };
+        let mut ask = |port: &mut Port, seq| exchange(port, &frame(seq), true, Some(300), 300, &mut line);
+        assert!(ask(&mut port, 0x21).is_err());
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(ask(&mut port, 0x21), Ok(answer(0x21)), "the same SEQ: the device did it once");
+        assert_eq!(ask(&mut port, 0x22), Ok(answer(0x22)));
+        assert_eq!(port.emptied.get(), 0);
+        assert!(line.dropped.is_empty(), "what another command dropped is not said of this one");
+    }
 
     #[test]
     fn a_yes_holds_the_printer_until_its_own_end_by_the_uptime_and_no_install_begins_after_it() {

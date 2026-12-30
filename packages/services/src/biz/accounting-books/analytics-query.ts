@@ -14,7 +14,7 @@ export const AS_BOOKED = 'books_as_booked'
 
 /**
  * Whether an org keeps a legal entity's books, its own or a store's share of a split (FR-25 §3.1, R7). Its chart and
- * its analytic tree are the books' then, read-only for everyone. The same rule as `org-clone/policy.ts#keepsBooks`.
+ * its analytic tree are the books' then, read-only for everyone. `org-clone/policy.ts#keepsBooks` covers a branch too: it holds none.
  */
 export const keepsBooks = (org: { settings?: any } | null | undefined): boolean => org?.settings?.accounting?.books?.mode === 'books'
 

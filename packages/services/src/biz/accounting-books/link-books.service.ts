@@ -1,6 +1,6 @@
 /**
  * FR-25 §3.1, D1: one legal entity's books in one org, with its stores as branches; or, since R7, the
- * books split over the stores themselves, each keeping its share (`split`). The ONE place an org comes
+ * books split over the stores themselves, each keeping its share (`split`), with a home that is a store or none of them. The ONE place an org comes
  * to know about another, so it is a sys-admin's act (`scripts/link-books.ts`), never an org admin's
  * API, and it runs on global, whose field this is.
  *
@@ -10,9 +10,11 @@
  * ⚠ One EIK has one ledger, one VAT return and one обр. 6, so two orgs of different `taxNumber` are
  * never linked, whatever the caller says.
  */
+import { mongoose } from 'db/connection'
 import { nodeRole } from 'config'
 import { Org, type IOrg } from 'db/models'
 import { defaultOrgSettings } from '../auth.service.js'
+import { companyBooksHeldIn } from './books-held.js'
 
 export class BooksLinkError extends Error {
   constructor(readonly code: string, message: string) {
@@ -28,6 +30,8 @@ export interface BranchSpec {
   label?: string
   /** What its sales documents' numbers start with. The journal names no store, so this is how it tells. */
   docSeries?: string[]
+  /** With `split`: the home keeps this store's share, and the store keeps no books (#1718). */
+  shareAtHome?: boolean
 }
 
 /** A store of the same legal entity that sells outside LGR, in its own program: no org, only its series. */
@@ -50,8 +54,19 @@ export interface LinkBooksSpec {
    */
   split?: boolean
   /**
-   * With `split`: the books org the branches are branches of today. They leave it, and it keeps its
-   * copy of the books, unchanged. Without it a branch of another books org is refused.
+   * With `split`: the home is no store (#1718), and so none of the branches. Said, never guessed: a home that is
+   * missing from the branches by mistake is refused. `createWithName` makes it.
+   */
+  homeNoStore?: boolean
+  /**
+   * With `homeNoStore`: only the home is written, so that it can be filled and compared while the stores stay as they
+   * are. The same command without it is the switch.
+   */
+  homeOnly?: boolean
+  /**
+   * With `split`: the books org the branches are branches of today, or the home of the split they are in. They leave
+   * it, and it keeps its copy of the books. It is unchanged unless it is itself one of the branches. Without it a
+   * branch of another books org, or of another split, is refused.
    */
   from?: string
 }
@@ -60,11 +75,11 @@ export interface LinkBooksAnswer {
   dryRun: boolean
   booksOrg: { slug: string; state: 'created' | 'would_create' | 'exists' }
   /** With `split`, each branch also says the series it keeps (`docSeries`) and, with `from`, the books org it leaves. */
-  branches: { slug: string; code: string; state: 'linked' | 'would_link' | 'already'; docSeries?: string[]; leaves?: string }[]
+  branches: { slug: string; code: string; state: 'linked' | 'would_link' | 'already' | 'left_as_it_is'; docSeries?: string[]; leaves?: string; shareAtHome?: boolean }[]
   /** What the books org will hold as stores outside LGR. */
   externalBranches: { code: string; docSeries: string[]; state: 'set' | 'would_set' | 'already' }[]
-  /** With `split`: the home of the group. */
-  split?: { home: string }
+  /** With `split`: the home of the group, and what is written into it when it is no store. */
+  split?: { home: string; state?: 'linked' | 'would_link' | 'already' }
 }
 
 const eikOf = (org: Pick<IOrg, 'taxNumber'>) => String(org.taxNumber ?? '').replace(/^BG/i, '').trim()
@@ -91,10 +106,30 @@ function assertSeries(branches: BranchSpec[], external: ExternalBranchSpec[]): v
   }
 }
 
+/** An org for a legal entity's books, with the numbers, the plan and the zone of one of its stores. */
+function createBooksOrg(slug: string, name: string, model: IOrg) {
+  return Org.create({
+    name,
+    slug,
+    taxNumber: model.taxNumber,
+    vatNumber: model.vatNumber,
+    settings: {
+      // The books are kept in EUR, whatever a store's own base still says (FR-25 §7.9).
+      ...defaultOrgSettings({ baseCurrency: 'EUR', locale: model.settings?.locale }),
+      ...(model.settings?.timezone ? { timezone: model.settings.timezone } : {}),
+    },
+    // A store's plan, or the Accounting and Reports apps may not fit a free org's two.
+    subscription: { plan: model.subscription?.plan, maxUsers: model.subscription?.maxUsers },
+  })
+}
+
 export async function linkBooks(spec: LinkBooksSpec, opts: { dryRun: boolean }): Promise<LinkBooksAnswer> {
   if (nodeRole() !== 'global') throw new BooksLinkError('not_global', 'Books orgs live on lgrai.app: run this there.')
   if (spec.split) return linkSplit(spec, opts)
   if (spec.from) throw new BooksLinkError('from_without_split', '--from goes with --split.')
+  if (spec.homeNoStore || spec.homeOnly || spec.branches.some(b => b.shareAtHome)) {
+    throw new BooksLinkError('without_split', 'A home that is no store, and a store whose share the home keeps, go with --split.')
+  }
   assertSpec(spec)
 
   const branches = await Promise.all(spec.branches.map(async b => {
@@ -150,20 +185,7 @@ export async function linkBooks(spec: LinkBooksSpec, opts: { dryRun: boolean }):
   if (opts.dryRun) return answer
 
   if (!books) {
-    const model = branches[0].org
-    books = await Org.create({
-      name: spec.createWithName,
-      slug: spec.booksSlug,
-      taxNumber: model.taxNumber,
-      vatNumber: model.vatNumber,
-      settings: {
-        // The books are kept in EUR, whatever a store's own base still says (FR-25 §7.9).
-        ...defaultOrgSettings({ baseCurrency: 'EUR', locale: model.settings?.locale }),
-        ...(model.settings?.timezone ? { timezone: model.settings.timezone } : {}),
-      },
-      // A store's plan, or the Accounting and Reports apps may not fit a free org's two.
-      subscription: { plan: model.subscription?.plan, maxUsers: model.subscription?.maxUsers },
-    })
+    books = await createBooksOrg(spec.booksSlug, spec.createWithName!, branches[0].org)
   }
 
   await Org.updateOne({ _id: books._id }, {
@@ -202,6 +224,7 @@ function splitConfig(members: Member[], external: ExternalBranchSpec[], homeId: 
       code: b.code,
       label: b.label || org.name,
       ...(b.docSeries?.length ? { docSeries: b.docSeries } : {}),
+      ...(b.shareAtHome ? { shareAtHome: true } : {}),
     })),
     ...(external.length ? { externalBranches: external.map(b => ({ code: b.code, ...(b.label ? { label: b.label } : {}), docSeries: b.docSeries })) } : {}),
     split: { homeOrgId: homeId },
@@ -211,9 +234,12 @@ function splitConfig(members: Member[], external: ExternalBranchSpec[], homeId: 
 /** A config as text, ids as strings: what "already linked" compares. */
 const canonical = (c: any) => JSON.stringify({
   mode: c?.mode,
-  branches: [...(c?.branches ?? [])].map((b: any) => [String(b.orgId), b.code, b.label, [...(b.docSeries ?? [])]]),
+  branches: [...(c?.branches ?? [])].map((b: any) => [String(b.orgId), b.code, b.label, [...(b.docSeries ?? [])], ...(b.shareAtHome ? ['at home'] : [])]),
   externalBranches: [...(c?.externalBranches ?? [])].map((b: any) => [b.code, b.label ?? '', [...(b.docSeries ?? [])]]),
   home: c?.split?.homeOrgId ? String(c.split.homeOrgId) : '',
+  // Only a store whose share the home keeps has these two.
+  booksOrg: c?.booksOrgId ? String(c.booksOrgId) : '',
+  code: c?.branchCode ?? '',
 })
 
 /**
@@ -224,15 +250,22 @@ const canonical = (c: any) => JSON.stringify({
  * share by the next import), one in another split, and a branch of a books org not named with `from`.
  * The books org named with `from` is left exactly as it is: it keeps its copy, and its own import still
  * works, until someone decides otherwise.
+ *
+ * #1718: the home may be no store (`homeNoStore`), and may keep a store's share (`shareAtHome`). Such a store is linked
+ * as a branch, and only once it holds no books any more (`books-out`): its test copy, its move and the cost of a goods
+ * group all take it for a shop alone from then on.
  */
 async function linkSplit(spec: LinkBooksSpec, opts: { dryRun: boolean }): Promise<LinkBooksAnswer> {
-  if (spec.createWithName) throw new BooksLinkError('split_creates_nothing', 'A split creates no org: each org of it is one of the branches.')
+  if (spec.homeOnly && !spec.homeNoStore) throw new BooksLinkError('home_only_is_store', 'Only a home that is no store can be written alone: a store\'s own books would be a share of a split it is not in.')
+  if (spec.createWithName && !spec.homeNoStore) throw new BooksLinkError('split_creates_nothing', 'A split creates no org: each org of it is one of the branches.')
   if (!spec.branches.length) throw new BooksLinkError('no_branches', 'Name at least one branch.')
   const codes = spec.branches.map(b => b.code)
   if (new Set(codes).size !== codes.length) throw new BooksLinkError('duplicate_code', 'Two branches share a code.')
   const slugs = spec.branches.map(b => b.slug)
   if (new Set(slugs).size !== slugs.length) throw new BooksLinkError('duplicate_branch', 'A branch is named twice.')
-  if (!slugs.includes(spec.booksSlug)) throw new BooksLinkError('home_not_a_branch', `The home, ${spec.booksSlug}, must be one of the branches.`)
+  if (spec.homeNoStore && slugs.includes(spec.booksSlug)) throw new BooksLinkError('home_is_a_branch', `The home, ${spec.booksSlug}, is named as a branch: then it is a store.`)
+  if (spec.branches.some(b => b.shareAtHome && b.slug === spec.booksSlug)) throw new BooksLinkError('share_at_home', 'The home keeps its own share: name it like every other branch.')
+  if (!spec.homeNoStore && !slugs.includes(spec.booksSlug)) throw new BooksLinkError('home_not_a_branch', `The home, ${spec.booksSlug}, must be one of the branches.`)
 
   const members: Member[] = await Promise.all(spec.branches.map(async b => {
     const org = await Org.findOne({ slug: b.slug })
@@ -244,22 +277,37 @@ async function linkSplit(spec: LinkBooksSpec, opts: { dryRun: boolean }): Promis
   for (const { spec: b, org } of members) {
     if (eikOf(org) !== eik) throw new BooksLinkError('tax_number_differs', `${b.slug} has another taxNumber: different legal entities keep different books.`)
   }
-  const home = members.find(m => m.spec.slug === spec.booksSlug)!.org
+  let home: IOrg | null = members.find(m => m.spec.slug === spec.booksSlug)?.org ?? await Org.findOne({ slug: spec.booksSlug })
+  if (!home && !spec.createWithName) throw new BooksLinkError('unknown_org', `No org "${spec.booksSlug}": name it with --create to make one.`)
+  const homeId = home ? String(home._id) : undefined
+  if (home && spec.homeNoStore) {
+    if (eikOf(home) !== eik) throw new BooksLinkError('tax_number_differs', `${spec.booksSlug} has another taxNumber: different legal entities keep different books.`)
+    const held = home.settings?.accounting?.books
+    if (held?.mode === 'books' && !held.split?.homeOrgId) throw new BooksLinkError('home_is_books', `${spec.booksSlug} is a books org of its own: a split would cut its books down to a share.`)
+    if (held?.mode === 'branch' || (held?.mode === 'books' && String(held.split!.homeOrgId) !== homeId)) throw new BooksLinkError('linked_elsewhere', `${spec.booksSlug} is linked to other books.`)
+  }
 
   const from = spec.from ? await Org.findOne({ slug: spec.from }) : null
   if (spec.from) {
     if (!from) throw new BooksLinkError('unknown_org', `No org "${spec.from}".`)
     if (eikOf(from) !== eik) throw new BooksLinkError('tax_number_differs', `${spec.from} has another taxNumber: different legal entities keep different books.`)
     const held = from.settings?.accounting?.books
-    if (held?.mode !== 'books' || held.split?.homeOrgId) throw new BooksLinkError('from_not_books', `${spec.from} is not a books org of its own.`)
+    // Its own books, the split it is the home of, or, run again after the switch, a branch of the home already.
+    const isHome = held?.mode === 'books' && (!held.split?.homeOrgId || String(held.split.homeOrgId) === String(from._id))
+    const left = held?.mode === 'branch' && !!homeId && String(held.booksOrgId) === homeId
+    if (!isHome && !left) throw new BooksLinkError('from_not_books', `${spec.from} is not a books org of its own, nor the home of a split.`)
   }
 
   const leaves = new Map<string, string>()
   for (const { spec: b, org } of members) {
     const held = org.settings?.accounting?.books
     if (held?.mode === 'books' && !held.split?.homeOrgId) throw new BooksLinkError('branch_is_books', `${b.slug} keeps books of its own: a split would cut them down to a share.`)
-    if (held?.mode === 'books' && String(held.split!.homeOrgId) !== String(home._id)) throw new BooksLinkError('linked_elsewhere', `${b.slug} keeps a share of another split.`)
-    if (held?.mode === 'branch') {
+    if (held?.mode === 'books' && String(held.split!.homeOrgId) !== homeId) {
+      if (!from || String(held.split!.homeOrgId) !== String(from._id)) throw new BooksLinkError('linked_elsewhere', `${b.slug} keeps a share of another split.`)
+      leaves.set(b.slug, spec.from!)
+    }
+    // A store whose share this home keeps already is where it should be.
+    if (held?.mode === 'branch' && !(homeId && String(held.booksOrgId) === homeId)) {
       if (!from || String(held.booksOrgId) !== String(from._id)) {
         throw new BooksLinkError('linked_elsewhere', `${b.slug} is a branch of another books org: name that org with --from to take the branch out of it.`)
       }
@@ -269,7 +317,8 @@ async function linkSplit(spec: LinkBooksSpec, opts: { dryRun: boolean }): Promis
 
   // A store's series moves with it: a branch named with none takes what `from` holds for it, so the digits
   // are never typed twice, and cannot be typed wrong. The answer says which series each branch keeps.
-  const heldSeries = new Map<string, string[]>((from?.settings?.accounting?.books?.branches ?? []).map((b: any) => [String(b.orgId), [...(b.docSeries ?? [])]]))
+  const seriesFrom = from?.settings?.accounting?.books?.branches?.length ? from : spec.homeNoStore ? home : null
+  const heldSeries = new Map<string, string[]>((seriesFrom?.settings?.accounting?.books?.branches ?? []).map((b: any) => [String(b.orgId), [...(b.docSeries ?? [])]]))
   for (const m of members) {
     const held = heldSeries.get(String(m.org._id))
     if (!m.spec.docSeries?.length && held?.length) m.spec = { ...m.spec, docSeries: held }
@@ -280,35 +329,52 @@ async function linkSplit(spec: LinkBooksSpec, opts: { dryRun: boolean }): Promis
   }
 
   // The stores outside LGR: the spec's, else the group's own, else those of the books org it leaves.
-  const group = home.settings?.accounting?.books?.split?.homeOrgId ? home.settings.accounting.books.externalBranches ?? [] : []
+  const group = home?.settings?.accounting?.books?.split?.homeOrgId ? home.settings.accounting.books.externalBranches ?? [] : []
   const inherited = group.length ? group : from?.settings?.accounting?.books?.externalBranches ?? []
   const external: ExternalBranchSpec[] = (spec.externalBranches ?? inherited).map(b => ({ code: b.code, label: b.label || undefined, docSeries: [...(b.docSeries ?? [])] }))
   assertSeries(members.map(m => m.spec), external)
 
-  const config = splitConfig(members, external, home._id)
-  const wanted = canonical(config)
-  const state = (held: unknown) => (canonical(held) === wanted ? 'already' : opts.dryRun ? 'would_link' : 'linked') as LinkBooksAnswer['branches'][number]['state']
+  // Only the switch asks: while the home is filled beside it, the store still keeps its share.
+  if (!spec.homeOnly) {
+    for (const { spec: b, org } of members) {
+      const held = b.shareAtHome ? await companyBooksHeldIn(org._id) : null
+      if (held) throw new BooksLinkError('still_holds_books', `${b.slug} still holds ${held}: take the books out of it first (scripts/books-out.ts).`)
+    }
+  }
+
+  const created = !home
+  if (!home && !opts.dryRun) home = await createBooksOrg(spec.booksSlug, spec.createWithName!, members[0].org)
+  // A dry run of a home that is not there yet: nothing is linked to it, whatever id it will get.
+  const homeOrgId = home?._id ?? new mongoose.Types.ObjectId()
+  const config = splitConfig(members, external, homeOrgId)
+  const configOf = (b: BranchSpec) => (b.shareAtHome ? { mode: 'branch' as const, booksOrgId: homeOrgId, branchCode: b.code } : config)
+  const state = (held: unknown, wanted: unknown = config) => (canonical(held) === canonical(wanted) ? 'already' as const : opts.dryRun ? 'would_link' as const : 'linked' as const)
   const answer: LinkBooksAnswer = {
     dryRun: opts.dryRun,
-    booksOrg: { slug: spec.booksSlug, state: 'exists' },
+    booksOrg: { slug: spec.booksSlug, state: !created ? 'exists' : opts.dryRun ? 'would_create' : 'created' },
     branches: members.map(({ spec: b, org }) => ({
       slug: b.slug,
       code: b.code,
-      state: state(org.settings?.accounting?.books),
+      state: spec.homeOnly ? 'left_as_it_is' as const : state(org.settings?.accounting?.books, configOf(b)),
       ...(b.docSeries?.length ? { docSeries: b.docSeries } : {}),
-      ...(leaves.has(b.slug) ? { leaves: leaves.get(b.slug)! } : {}),
+      ...(b.shareAtHome ? { shareAtHome: true } : {}),
+      ...(leaves.has(b.slug) && !spec.homeOnly ? { leaves: leaves.get(b.slug)! } : {}),
     })),
     externalBranches: external.map(b => ({
       code: b.code,
       docSeries: b.docSeries,
       state: group.some(h => h.code === b.code && h.docSeries.join() === b.docSeries.join()) ? 'already' : opts.dryRun ? 'would_set' : 'set',
     })),
-    split: { home: spec.booksSlug },
+    split: { home: spec.booksSlug, ...(spec.homeNoStore ? { state: state(created ? undefined : home!.settings?.accounting?.books) } : {}) },
   }
   if (opts.dryRun) return answer
 
-  for (const { org } of members) {
-    await Org.updateOne({ _id: org._id }, { $set: { 'settings.accounting.books': config } })
+  const write = (orgId: unknown, books: unknown) => Org.updateOne({ _id: orgId }, { $set: { 'settings.accounting.books': books } })
+  if (spec.homeNoStore) await write(homeOrgId, config)
+  if (spec.homeOnly) return answer
+  // The org they leave last: until it is written, a run cut short is finished by the same command.
+  for (const { spec: b, org } of [...members].sort((x, y) => Number(x.spec.slug === spec.from) - Number(y.spec.slug === spec.from))) {
+    await write(org._id, configOf(b))
   }
   return answer
 }

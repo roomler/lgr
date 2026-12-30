@@ -27,8 +27,8 @@ afterEach(async () => {
 
 // ── Mock helpers ──
 
-/** Build a minimal valid Datecs response frame */
-function mockDatecsResponse(data: string): Buffer {
+/** Build a minimal valid Datecs response frame: the number and the command of the request, as a device gives them back (#1664) */
+function mockDatecsResponse(request: Buffer, data: string): Buffer {
   const STX = 0x01
   const ETX_DATA = 0x05
   const ETX_FRAME = 0x03
@@ -36,8 +36,8 @@ function mockDatecsResponse(data: string): Buffer {
 
   const dataBytes = Buffer.from(data, 'utf-8')
   const len = dataBytes.length + 3 + OFFSET
-  const seqByte = OFFSET + 1
-  const cmdByte = OFFSET + 0x30 // arbitrary response cmd
+  const seqByte = request[2]
+  const cmdByte = request[3]
 
   const payload = Buffer.alloc(dataBytes.length + 4)
   payload[0] = len
@@ -68,7 +68,7 @@ function createMockSendCommand(responseData: string = 'OK') {
   const calls: Buffer[] = []
   const sendCommand = async (frame: Buffer): Promise<Buffer> => {
     calls.push(frame)
-    return mockDatecsResponse(responseData)
+    return mockDatecsResponse(frame, responseData)
   }
   return { sendCommand, calls }
 }

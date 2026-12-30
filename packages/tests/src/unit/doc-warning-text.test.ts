@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
-import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
+import { DIFFERS_WORDS, KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
 import { VAT_UNSURE, averageKeptWarning, averageOffWarning, billCurrencyWarning, costJumpBooked, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costStaysWarning, costTakenBackWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
+import { OWN_UNSURE, PAPER_UNSURE, SUPPLIER_UNSURE } from 'services/biz/doc-import/dedupe'
 import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
 import { DocClaimLostError, DocFileBusyError } from 'services/biz/files/doc-claim'
+import { newerStays } from 'services/biz/files/doc-delete.service'
 import { TransactionContendedError } from 'services/biz/transaction'
 import { HIDDEN } from 'services/biz/files/doc-audit-view'
 import { unmatchedPartnerWarning } from 'services/biz/doc-import/supplier-name'
@@ -40,9 +42,26 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(shownWarnings([guessed!], null)).toEqual([guessed!])
   })
 
-  it('why a document is a duplicate, each reason `dedupe.ts` gives', () => {
-    const reasons = [...source('services/src/biz/doc-import/dedupe.ts').matchAll(/(['`])(already (?:(?!\1).)+)\1/g)].map(m => m[2].replace(/\$\{[^}]*\}/g, 'x:1'))
+  it('why a document is a duplicate, each reason `dedupe.ts` and `standing.ts` give', () => {
+    const reasons = [...['dedupe.ts', 'standing.ts'].map(f => source(`services/src/biz/doc-import/${f}`)).join('\n').matchAll(/(['`])(already (?:(?!\1).)+)\1/g)].map(m => m[2].replace(/\$\{[^}]*\}/g, 'x:1'))
     expect(reasons.map(r => warningKey(`${r} (INV-7)`))).toEqual(['Draft', 'Issued', 'Day', 'Booked'].map(k => ({ key: `duplicate${k}`, params: { number: 'INV-7' } })))
+    // #1700: one that may be another supplier's, in the review, in the import's answer, and to a role that may not read it.
+    expect([`${SUPPLIER_UNSURE} (BILL-7)`, `${SUPPLIER_UNSURE} — BILL-7`, SUPPLIER_UNSURE].map(warningKey)).toEqual([...Array(2).fill({ key: 'supplierUnsure', params: { number: 'BILL-7' } }), { key: 'supplierUnsureHere', params: {} }])
+  })
+
+  it('#1700: whose document it is, asked with what differs, in every language; „Allow duplicates" only where it names somebody else', () => {
+    // Every word `dedupe.ts` can put behind the question (and a status of a query, which is none).
+    const text = ['dedupe.ts', 'hand-delivery.ts'].map(f => source(`services/src/biz/doc-import/${f}`)).join('\n'), said = new Set([...text.matchAll(/, '([a-z ]+)'\]|&& '([a-z ]+)'|\? '((?:no supplier|the) number[a-z ]+)'/g)].map(m => m[1] ?? m[2] ?? m[3]))
+    expect([...said].filter(w => w !== 'cancelled').sort()).toEqual(Object.keys(DIFFERS_WORDS).sort())
+    for (const [q, key] of [[PAPER_UNSURE, 'paperUnsure'], [SUPPLIER_UNSURE, 'supplierUnsure'], [OWN_UNSURE, 'ownUnsure']]) for (const said of [`${q}: supplier name, total (BILL-7)`, `${q}: supplier name, total — BILL-7`]) {
+      expect(warningKey(said)).toEqual({ key, params: { number: 'BILL-7', differs: 'supplier name, total' } })
+      expect(warningText(said, (k, p) => (p.differs ? `<${k}> ${p.number} ${p.differs}` : `<${k}>`))).toBe(`<docImport.warn.${key}> BILL-7 <docImport.differs.supplierName>, <docImport.differs.total>`)
+    }
+    for (const l of ['en', 'bg', 'de', 'mk']) {
+      const { docImport, files } = JSON.parse(source(`ui-shared/src/locales/${l}.json`))
+      expect([l, Object.keys(docImport.differs).sort()]).toEqual([l, Object.values(DIFFERS_WORDS).sort()])
+      expect([l, ...['supplierUnsure', 'ownUnsure', 'paperUnsure', 'supplierUnsureHere'].map(k => docImport.warn[k].includes(files.batch.allowDuplicate))]).toEqual([l, true, true, false, false])
+    }
   })
 
   it('says the figures of a line, and none to a role without costs', () => {
@@ -135,6 +154,7 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(warningKey(new DocFileBusyError('3000702001', '25.12. 00:03').message)).toEqual({ key: 'documentBusy', params: { number: '3000702001', until: '25.12. 00:03' } })
     expect(warningKey(new DocClaimLostError('3000702001').message)).toEqual({ key: 'documentLate', params: { number: '3000702001' } })
     expect(warningKey('DocFile not found')?.key).toBe('documentGone')
+    expect(warningKey(newerStays('3000702001'))).toEqual({ key: 'documentNewer', params: { number: '3000702001' } })
   })
 
   it('#1602: the same goods changed by others all the while, alone and under the number of a removed document', () => {
@@ -142,13 +162,13 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect([message, `42: ${message}`].map(warningKey)).toEqual([{ key: 'stockBusy', params: {} }, { key: 'stockBusyOf', params: { number: '42' } }])
   })
 
-  it('#1602: another store, with the way, whose two ticks are named as the screens name them', () => {
+  it('#1602: another store, with the way, whose tick is named as the screen names it', () => {
     const t = (k: string, p: Record<string, string>) => (k === 'files.reconcile.otherStore' ? JSON.stringify(p) : `<${k}>`)
     expect(JSON.parse(reconcileRefusedText({ blocked: true, unmatchedLines: 0, otherStore: { booked: 'Main', named: 'Two' } }, t)!))
-      .toEqual({ booked: 'Main', named: 'Two', force: '<files.delete.optForce>', duplicate: '<files.batch.allowDuplicate>' })
+      .toEqual({ booked: 'Main', named: 'Two', force: '<files.delete.optForce>' })
     for (const l of ['en', 'bg', 'de', 'mk']) {
       const s: string = JSON.parse(source(`ui-shared/src/locales/${l}.json`)).files.reconcile.otherStore
-      expect([l, [...s.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort()]).toEqual([l, ['booked', 'duplicate', 'force', 'named']])
+      expect([l, [...s.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort()]).toEqual([l, ['booked', 'force', 'named']])
     }
   })
 
@@ -189,6 +209,8 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <files.reconcile.noCost>')
     expect(reconcileRefusedText({ refused: 'other', error: 'English' }, t)).toBe('English')
     expect(reconcileRefusedText({ blocked: true, unmatchedLines: 2 }, t)).toContain('files.reconcile.unmatchedBlock')
+    // #1713: nobody said yet whose another movement of its number is.
+    expect(reconcileRefusedText({ blocked: true, unmatchedLines: 0, others: [{ whose: 'mine' }, { whose: null }] }, t)).toContain('files.reconcile.whoseFirst')
     expect(reconcileRefusedText({}, t)).toBeNull()
     for (const [view, answer] of [['DocumentsView', 'res'], ['FileUploadView', 'data']]) {
       expect(readFileSync(join(PACKAGES, `web/src/modules/files/views/${view}.vue`), 'utf8').replaceAll('\r\n', '\n')).toMatch(new RegExp(`const notBooked = reconcileRefusedText\\(${answer}, t\\)\\n +if \\(notBooked\\) (?:\\{ )?showError\\(notBooked\\)`))

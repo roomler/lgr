@@ -31,7 +31,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | [`invoicing/numbering.md`](invoicing/numbering.md) | the stored running number and its number parts, raw writers of invoices (replication, move, backup restore, org copy, POS copy), a sales series without a year, the yearly mirror row, readers of the number's form | `packages/services/src/biz/invoice-number*`, `packages/services/src/biz/yearless-numbers.ts`, `packages/services/src/biz/sequence*`, … (22 in all) |
 | [`invoicing/email.md`](invoicing/email.md) | FR-10 e-mail of one outgoing invoice, a list's ticked documents by e-mail (invoices, customer orders, stock movements), who mails what, the doc-email engine and packing, refusal order, outbox settling, never "send" in a route | `packages/services/src/biz/doc-email/**`, `packages/services/src/biz/email.service.ts`, `packages/services/src/biz/relay/outbox-worker.ts`, … (23 in all) |
 | [`invoicing/cash-sales.md`](invoicing/cash-sales.md) | invoice for a cash sale (claims, whole or in parts, counting the sale once), attaching an existing invoice to a cash sale, credit and debit notes refunded or paid at the counter as they are issued, the settle-cash backlog | `packages/services/src/biz/{cash-sale-invoice.service,cash-settlement.service,settlement-backlog,sale-counting,sales-lines}.ts`, `packages/services/src/biz/document/**`, `packages/services/src/biz/doc-import/persist.ts`, … (14 in all) |
-| [`invoicing/stock-links.md`](invoicing/stock-links.md) | a receipt first then its bill (claims, release, link-receipts, receipt overlap, no-supplier receipts, a movement names its document's party), the goods first then their invoice (dispatch notes, dispatch overlap), movement warehouses fitting the type, fenced and kept imports of linked movements | `packages/services/src/biz/{receipt-bill*,bill-*,dispatch-invoice*,issue-document*,invoicing.service.ts}`, `packages/services/src/biz/document/**`, `packages/services/src/biz/doc-import/**`, … (20 in all) |
+| [`invoicing/stock-links.md`](invoicing/stock-links.md) | a receipt first then its bill (claims, release, link-receipts, receipt overlap, no-supplier receipts, a movement names its document's party), the goods first then their invoice (dispatch notes, dispatch overlap), what a bill's goods cost with its discounts off, movement warehouses fitting the type, fenced and kept imports of linked movements | `packages/services/src/biz/{receipt-bill*,bill-*,dispatch-invoice*,issue-document*,invoicing.service.ts}`, `packages/services/src/biz/document/**`, `packages/services/src/biz/doc-import/**`, … (20 in all) |
 | [`invoicing/prints.md`](invoicing/prints.md) | a bill's stock receipt print (the receipts' own movement documents, price levels, priceLevel / priceLevels), companion documents (declaration of conformity, handover protocol) numbered by their first print, x-document-number, the sales list's related documents, deliveries with their protocols and certificates (FR-35) | `packages/services/src/biz/stock-movement-print.service.ts`, `packages/services/src/biz/{stock-movement-prices,movement-prices.service}.ts`, `packages/config/src/{stock-receipt-price,movement-prices}.ts`, … (24 in all) |
 | [`invoicing/document-form.md`](invoicing/document-form.md) | save, issue, print and get paid on the document, the form's parts, pending-changes guard, latest-only, load errors and refusals, row keys, one formatter, four-decimal prices, app confirm dialogs, a list keeps its place, one issue path, notes from an invoice, the two action bars, an article starts its documents (?productId=), the order forms' base, typed API modules, PUT /fiscal/device status | `packages/web/src/modules/invoicing/components/document-form/**`, `packages/web/src/modules/invoicing/composables/document-form/**`, `packages/web/src/modules/invoicing/composables/{document-issue,useDocumentIssue,print-settings,document-row-actions,useRowPrint}.ts`, … (21 in all) |
 | [`invoicing/contact-ledger.md`](invoicing/contact-ledger.md) | contact ledger search by product and number, per-line summary shares, stock movements in the ledger (with their document or on a row of their own, valued at cost), a period's last day, reports told their caller, lineTotal gross on every document and migration 0023 | `packages/services/src/biz/contact-ledger*`, `packages/services/src/biz/product-ledger.service.ts`, `packages/services/src/biz/local-day.ts`, … (17 in all) |
@@ -190,3 +190,32 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 The ЕИК is `taxNumber` on a contact, as on an org. A print's party row, the export column `contactTaxId` and a books file's
 row (`AnalyticItem.taxId`) keep the old name and hold the contact's `taxNumber`; an employee's `taxId` is payroll's own.
 A number brought in from an older backup is folded by `config/contact-tax-number`.
+
+## A bill's discounts are shown, kept, printed and booked (2026-12-29, #1784)
+
+- ⚠ **What a document's discounts are is read in one place, `config/document-discount`**: a line's own is its `discount`, one
+  of the whole document is `wholeDiscountOf(doc)`, which has no field of its own (what `discountTotal` holds beyond the
+  lines', where the total takes it). The cost of the goods, the entry, the form, the print and the server's reckoning of a
+  request all ask it. ⚠ Never sum the lines for a document's net or VAT where it has one: the lines are before it, and
+  `total - taxTotal` and `taxTotal` are the document's (`createInvoiceJournalEntry`: from the lines it waited as a draft).
+- ⚠ **A bill without a discount says no word of one**: its request has no `discount`, `discountTotal` or `taxTotal`, and its
+  lines keep the expressions they always had (`discountOnLine`). While it has or had one, the form says them all, 0 too.
+  By that silence the server knows a page loaded before this, whose amounts leave the discount out, and refuses it in
+  words (`leavesDiscountOut`, 409 `discount_left_out`); a body with lines and no total keeps the whole bill's.
+- ⚠ **A discounted bill nobody changed keeps its paper's totals** (`document-payload#keptTotals`): a supplier may charge the
+  VAT before his discount. Changed, it is reckoned: the VAT falls by the VAT of what the discount takes off.
+- ⚠ **A document we issue looks and prints as it did.** The row for a discount of the whole document stands on a bill always,
+  on any other type only while the document has one; the print's rows „Отстъпка" and „Данъчна основа"
+  (`reporting/discount-rows`) stand on a received document with a discount, and on an issued one with a discount of the whole.
+
+## A note for a part of a discounted document takes its lines' share (2026-12-29, #1789)
+
+- ⚠ **A credit or debit note's discount of the whole is the share its lines bear of its invoice's**, `document-form/note-discount`,
+  never the invoice's whole: one piece back of a bill of 120.00 with 4.00 off is 6.23, and started at 1.68. The form keeps it at
+  the share while lines are removed or lowered, until the person types an amount: theirs stays (`invoiceDiscount.own`).
+- ⚠ **An invoice's notes of one type share its discount among them**: what the others took is off first, and the one that
+  completes the invoice takes the rest. A void note took nothing; a draft counts only while both fit into the invoice. So
+  the form reads them (`GET /invoices?relatedInvoiceId=`), and only where the invoice has a discount of the whole. Its issued
+  notes of the other type give theirs back only once these are over more than the whole of it (credited, debited, credited again).
+- ⚠ **Set a form's currency and rate before a share, in one go**: a share reckoned in between is taken for the person's amount.
+- ⚠ **A line of text is told by the words its invoice had** (`invoiceText`, on the form alone), never by what it says now.

@@ -10,7 +10,7 @@
 //!  · Y's verified bytes and `.sig` are kept too, as the candidate. Y becomes the kept last good
 //!    only once it reaches `shell_ready` (`Kept::settle`).
 //!  · On Y's third start in a row without the UI (`update::UpdateState::on_start`), X's kept
-//!    installer is re-verified exactly as an update is, and run silently as the per-user installer.
+//!    installer is re-verified exactly as an update is, and run as the per-user installer, with no question.
 //!    Never elevated. Y is remembered as refused.
 //!
 //! This file is the store and the policies over it, written against a `Verify` the tests fake. The
@@ -23,16 +23,21 @@ use crate::update::{parse_version, same_version, KeptError};
 /// The app's identifier (`tauri.conf.json`), which the single-instance plugin names its mutex after.
 pub const APP_IDENTIFIER: &str = "com.lgr.desktop";
 
-/// How the kept installer is run: silent (`/S`, the agreed mechanism's "run it silently"), as an
-/// update over the installed app (`/UPDATE`, as the updater plugin runs every update), and starting
-/// the app again once it is installed (`/R`).
+/// How the kept installer is run: as every update is (`install::INSTALL_ARGS`), passive (`/P`: a window with its
+/// progress, and no question), over the installed app (`/UPDATE`), and starting the app again once installed (`/R`).
+///
+/// ⚠ **Never `/S`** (lgr#1752). LGR Desktop opened again as the file is copied holds it. The silent installer then skips
+/// the file, ends with 0 and starts the crash-looping version again: the way back is spent, and no till works. The
+/// passive one asks "Abort, Retry, Ignore", and the keeper beside it presses Retry (`keeper.rs`). The version gone back
+/// to may have an installer without the guard of `windows/installer-hooks.nsh` (0.1.18), so nothing else protects it.
+/// ⚠ Nobody has to be there to press: with the desktop locked or not shown, the keeper answers all the same.
 ///
 /// ⚠ The Tauri NSIS template these flags belong to (tauri-bundler 2.8.1, pinned by tauri-cli
-/// 2.10.1): with `/S` no page is shown, so nothing asks whether to downgrade; the silent-downgrade
+/// 2.10.1): with `/P` and `/UPDATE` no page asks whether to downgrade; the silent-downgrade
 /// abort is compiled in only when `allowDowngrades` is false, and it defaults to true; a running
 /// `lgr-desktop.exe` of this user is closed without asking; and `/R` restarts the app through
 /// `RunAsUser` once the install succeeded.
-pub const INSTALLER_ARGS: [&str; 3] = ["/S", "/UPDATE", "/R"];
+pub const INSTALLER_ARGS: [&str; 3] = crate::install::INSTALL_ARGS;
 
 /// Which kept installer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +351,7 @@ pub fn another_instance_running() -> bool {
 }
 
 #[cfg(windows)]
-fn named_mutex_exists(name: &str) -> bool {
+pub fn named_mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -639,9 +644,9 @@ mod tests {
     }
 
     #[test]
-    fn the_kept_installer_is_run_silently_as_an_update() {
-        // What the updater plugin passes the NSIS installer (`updater.rs`), with `/S` for silent.
-        assert_eq!(INSTALLER_ARGS, ["/S", "/UPDATE", "/R"]);
+    fn the_kept_installer_is_run_as_an_update_and_asks_where_it_cannot_write() {
+        // ⚠ Never `/S`: a file in use is skipped then, and the crash-looping version starts again (lgr#1752).
+        assert_eq!(INSTALLER_ARGS, ["/P", "/UPDATE", "/R"]);
         // A file that is not there is an error to report, never a panic in the start guard.
         let missing = std::env::temp_dir().join("lgr-999-no-such-installer.exe");
         assert!(run_installer(&missing).unwrap_err().starts_with("installer_not_started"));

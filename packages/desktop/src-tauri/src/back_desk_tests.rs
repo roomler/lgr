@@ -1487,14 +1487,13 @@ fn the_app_only_calls() {
     once("presence::Event::Admin(word) => back_desk::admin_says(&Here(&handle), &word),", 1);
     once("if !back_desk::tick(&Here(&handle), asked.is_some()) {\n                    return;\n                }", 1);
     once("back_desk::on_report(&Here(app), &mut extras);", 1);
-    once("back_desk::heard(&Here(&handle), &extras, &reported);", 1);
-    once("back_desk::heard(&Here(&reporter), &extras, &reported);", 1);
+    once("back_desk::heard(&Here(app), &extras, &reported);", 1);
     once("back_desk::answer_due(&Here(&handle), now,", 1);
-    // #1671: both reports go through `send_report`, which sends one refused for its word again without it.
-    once("match send_report(", 2);
+    // #1671: every report goes through `send_report`, which sends one refused for its word again without it.
+    once("= send_report(", 1);
     once("back_desk::refused(&Here(app), extras, &e.0)) {\n        return answer;\n    }\n    extras.turn = None;\n    enroll::report_self_with(", 1);
     once("enroll::report_self_with(", 2);
-    once("let window_moved = back_desk::window_is(&Here(&handle), open);", 1);
+    once("            back_desk::window_is(&Here(&handle), open);", 1);
     once("set_window(", 2);
     // The LGR window closes for a way back by a person's press alone, and only as `close_window` says.
     once("back_desk::close_window(&Here(&app), &web::TillWindow(&app), anyway)", 1);

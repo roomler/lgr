@@ -168,6 +168,20 @@ describe('preflight (FR-20.79 step 1)', () => {
     }
     await Org.collection.updateOne({ _id: s.orgId }, { $set: { 'settings.accounting.books': { mode: 'branch' } } })
     expect((await check()).failed).toEqual([])
+    // #1718: a store whose books another org keeps moves as a shop alone: whatever part of the books is left refuses it.
+    const left: [string, Record<string, unknown>][] = [
+      ['journalentries', { sourceModule: 'plusminus' }], ['journalentries', { ledger: 'shadow' }], ['accountinganalytics', { path: 'X' }], ['vatregisterentries', { period: '202501' }],
+      ['taxreturns', { kind: 'vat' }], ['postingrules', { code: 'x' }], ['productgroupmaps', { source: 'learned' }], ['groupcostoverrides', { unitCost: 1 }],
+    ]
+    for (const [name, row] of left) {
+      const { insertedId } = await db().collection(name).insertOne({ orgId: s.orgId, ...row })
+      expect([name, (await check()).failed]).toEqual([name, ['not_books']])
+      await db().collection(name).deleteOne({ _id: insertedId })
+    }
+    // Its own chart is no company's books.
+    await db().collection('accounts').insertOne({ orgId: s.orgId, code: '1' })
+    expect((await check()).failed).toEqual([])
+    await db().collection('accounts').deleteMany({ orgId: s.orgId })
     await Org.collection.updateOne({ _id: s.orgId }, { $unset: { 'settings.accounting.books': 1 } })
 
     await db().collection('possessions').insertOne({ orgId: s.orgId, status: 'open' })
@@ -1542,7 +1556,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       // Said in the move's record and in the activation's audit entry.
       expect(await m.phase()).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
       const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: `from lgrai.app, replacing the copy of the move back ${m.back}` }).lean()
-      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
+      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: expect.stringContaining(`1 file with other bytes than lgrai.app's, kept in ${folder}: docs/`), newValue: "lgrai.app's bytes" })
     }, 90_000)
 
     /** lgrai.app's files for `orgId`: a sidecar of the org's whole tree with each path's bytes. */
@@ -1625,7 +1639,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(record).toMatchObject({ phase: 'active', keptFiles: { count: 1, folder } })
       expect(record.takeOver).toBeUndefined()
       const entry: any = await AuditLog.findOne({ orgId: m.orgId, entityType: 'org_move', entityName: 'from lgrai.app' }).lean()
-      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: `1 file with other bytes than lgrai.app's, kept in ${folder}`, newValue: "lgrai.app's bytes" })
+      expect(entry.changes.find((c: any) => c.field === 'files')).toMatchObject({ oldValue: expect.stringContaining(`1 file with other bytes than lgrai.app's, kept in ${folder}: docs/`), newValue: "lgrai.app's bytes" })
     }, 120_000)
 
     // K7c: a move whose import fails after it kept files says what it kept, and nothing is removed from its folder.

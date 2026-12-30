@@ -13,6 +13,8 @@
     :back-label="$t('nav.stockMovements')"
   >
     <MovementReversal v-if="isEdit" ref="reversalPanel" :movement-id="String(route.params.id)" :number="movement.number" :ends="movement.revert" :has-count="!!movement.inventoryCountId" @reverted="onReverted" @refused="e => refused(stockRefusalMessage(e, t))" />
+    <!-- #1801: an unsaved edit shown over a movement changed since, or one that is not edited here. -->
+    <MovementKeptAlert v-if="kept" :changed="kept === 'changed'" :number="movement.number || ''" :differences="keptDifferences" :may-keep="bookedEditing || !!movement.movesParty" :warehouse-name="id => warehouseOf(id)?.name || id" :partner-name="id => contactTitle(partners.contacts.value.find(c => c._id === id)) || id" @mine="booked.goOnWithMine(), dismissRefusal()" @stored="booked.showStored" />
     <v-alert v-if="bookedEditing" type="warning" variant="tonal" density="compact" class="mb-3" icon="mdi-pencil-lock" data-testid="movement-booked-editing">{{ $t('warehouse.bookedEdit.banner') }}</v-alert>
     <!-- FR-04 (#11): the linked inventory count, when this adjustment has one. -->
     <v-alert v-if="movement.inventoryCountId" type="info" variant="tonal" density="compact" class="mb-3">
@@ -274,9 +276,11 @@ import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
+import { confirmMovement } from '../composables/confirm-delivery'
 // FR-30.23: the drag library comes with the column dialog, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
 import MovementReversal from '../components/MovementReversal.vue'
+import MovementKeptAlert from '../components/MovementKeptAlert.vue'
 import MovementInvoicing from '../components/MovementInvoicing.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
 import { QTY_DECIMALS, roundLevel } from 'ui-shared/composables/price-precision'
@@ -285,19 +289,21 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { movementQuantityRefusal, movementWarehouseRefusal, namesExternalWarehouses, unusedWarehouseSide, type WarehouseSide } from 'config/movement-warehouses'
-import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { keptEntry, usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
 import { pinnedWarehouseId, rememberedFlag } from 'ui-shared/composables/useUserDefaults'
 import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { useAccess } from 'ui-shared/access/useAccess'
-import EntityFormShell from 'ui-shared/components/EntityFormShell'
+import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import ProductSearch from 'ui-shared/components/ProductSearch.vue'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
@@ -306,20 +312,21 @@ const NewProductDialog = defineAsyncComponent(() => import('ui-shared/components
 import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
-import { useContactSearch } from 'ui-shared/composables/useContactSearch'
-import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
+import { contactTitle, useContactSearch } from 'ui-shared/composables/useContactSearch'
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import LineCodeField from 'ui-shared/components/LineCodeField.vue'
 import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
-import { costToSend, importedCost, storedCost, useMovementValues } from '../composables/useMovementValues'
+import { useStoredFirst } from '../composables/stored-first'
+import { movementDifferences, storedValues } from '../composables/kept-movement'
+import { importedCost, storedCost, useMovementValues } from '../composables/useMovementValues'
 import { movementActionKeys, movementButton, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
-import { movementStateOf, partyChanged, type MovementState } from '../composables/movement-state'
+import { movementStateOf, notDocumentText, partyChanged, type MovementState } from '../composables/movement-state'
 import { billHref, saleHref } from '../composables/movement-links'
 import {
-  confirmMovement, createMovement, createReceiptWithUpdate, getMovement, updateMovement,
+  createMovement, createReceiptWithUpdate, getMovement, updateMovement,
   type MovementCreateBody, type MovementReverted, type MovementType, type MovementUpdateBody, type ReceiptWithUpdateBody,
 } from '../api/movements'
 import { getProduct, listProducts } from '../api/products'
@@ -349,7 +356,8 @@ const saving = ref(false)
 const formRef = ref()
 const warehouses = ref<Warehouse[]>([])
 const movement = ref<MovementState>({ status: 'draft' })
-const { editing: bookedEditing, editable: bookedEditable, revision: bookedRevision, loaded: bookedLoaded } = useBookedEdit()
+const booked = useBookedEdit()
+const { editing: bookedEditing, editable: bookedEditable, revision: bookedRevision, loaded: bookedLoaded, stored, kept } = booked
 /**
  * FR-26.8.5: a session that writes transfers only (a Seller, `inventory.transfer` without
  * `inventory.write`). The server refuses it every other type (`movement.controller#transferRefusal`).
@@ -526,11 +534,13 @@ const partnerLabel = computed(() => t(
 const partners = useContactSearch({
   orgUrl: () => appStore.orgUrl(),
   type: () => partnerSide.value,
-  selected: () => [form.value.contactId],
+  selected: () => [form.value.contactId, kept.value ? stored.value?.contactId : ''],
 })
 watch(partnerSide, () => { void partners.search() })
 // A loaded, restored or imported movement names its contact by id: fetch it so it shows by name.
-watch(() => form.value.contactId, () => { void partners.ensureSelected() })
+watch([() => form.value.contactId, kept], () => { void partners.ensureSelected() })
+/** #1801: where the unsaved edit and the movement as it is now differ. */
+const keptDifferences = computed(() => (kept.value === 'changed' && stored.value ? movementDifferences(form.value, storedValues(stored.value), { costs: seesCosts.value }) : []))
 /** The chosen partner, once the list holds it (a loaded movement's after `ensureSelected`). */
 const chosenPartner = computed(() => partners.contacts.value.find(c => c._id === form.value.contactId) ?? null)
 // The toggle shows the side of the partner an adjustment names: a loaded supplier reads Supplier. `both` keeps the side.
@@ -582,8 +592,8 @@ function onGrSwitch(on: boolean | null) {
 // Auto-disable the toggle when type changes away from receipt.
 watch(() => form.value.type, (t) => { if (t !== 'receipt') grWithUpdate.value = false })
 
-const { lineValue, computedTotal, noteLoaded } = useMovementValues(() => appStore.currentOrg, () => form.value.lines)
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { lineValue, computedTotal, linesToSend, noteLoaded } = useMovementValues(() => appStore.currentOrg, () => form.value.lines)
+const { markSaved, markLoaded, tryRestore, discard, unsaved, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'stockMovement',
   icon: 'mdi-swap-horizontal',
@@ -591,36 +601,27 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   getFormData: () => ({ ...form.value, lines: form.value.lines.map(({ stockQty: _stockQty, ...line }: any) => line) }),
   // The pending-changes panel shows the values: the type by its name, not as „receipt".
   getPreviewFields: () => [
-    { label: t('common.type'), value: t(`warehouse.movementTypes.${form.value.type}`) },
+    { label: t('common.type'), value: movement.value.number || t(`warehouse.movementTypes.${form.value.type}`) },
+    { label: partnerLabel.value, value: contactTitle(chosenPartner.value) },
+    { label: t('warehouse.product'), value: firstLineText(form.value.lines) },
     { label: t('common.date'), value: form.value.date },
   ],
+  // #1801: what the edit was made on: opened again, its save names that revision.
+  getRecord: () => (isEdit.value ? { status: movement.value.status, revision: bookedRevision.value, editing: bookedEditing.value } : {}),
   // A draft saved before the warehouses became `null` when empty may carry ''.
   setFormData: (data) => {
     form.value = { ...form.value, ...data, fromWarehouseId: data.fromWarehouseId || null, toWarehouseId: data.toWarehouseId || null }
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string, reloadsOnIdChange: true,
+  record: { load: () => fetchItem(), read: async () => (await getMovement(route.params.id as string)).stockMovement, ownRule: () => stored.value?.status !== 'draft',
+    heldAs: { fromWarehouseId: ['fromWarehouseId', 'externalFromWarehouseId'], toWarehouseId: ['toWarehouseId', 'externalToWarehouseId'], toGuessed: null }, keptBack: entry => booked.keptBack(entry) }, // #1808: a draft's; a booked movement has its revision (`useBookedEdit`)
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
 
-/** FR-22.31a: why this receipt cannot be billed, in the words of the page. */
-const notBillableText = computed(() => {
-  const why = movement.value.notBillable
-  if (!why) return ''
-  // A voided document names itself; one that is gone has nothing to name.
-  if (why.code === 'receipt_not_billable' && !why.number) return t('warehouse.notBillable.orphan')
-  return t(`warehouse.notBillable.${why.code}`, { number: why.number || '' })
-})
-
-/** FR-22.61: why no invoice can be made from this dispatch, in the words of the page. */
-const notInvoiceableText = computed(() => {
-  const why = movement.value.notInvoiceable
-  if (!why) return ''
-  // A voided document names itself; one that is gone has nothing to name.
-  if (why.code === 'dispatch_not_invoiceable' && !why.number) return t('warehouse.notInvoiceable.orphan')
-  return t(`warehouse.notInvoiceable.${why.code}`, { number: why.number || '' })
-})
+const notBillableText = computed(() => notDocumentText(t, 'notBillable', movement.value))
+const notInvoiceableText = computed(() => notDocumentText(t, 'notInvoiceable', movement.value))
 
 /**
  * What the movement offers is `movement-actions.ts`, the rule its row in the movements list offers by too (owner,
@@ -634,14 +635,14 @@ const run: Record<MovementActionKey, () => void> = {
   'save-and-confirm': saveAndConfirm,
   'save': handleSubmit,
   'import': () => { importDialogOpen.value = true },
-  'incoming-invoice': () => invoicingPanel.value?.incomingInvoice({ id: String(route.params.id), needsSupplier: movement.value.needsSupplier }),
-  'sales-invoice': () => invoicingPanel.value?.salesInvoice({ id: String(route.params.id), needsCustomer: movement.value.needsCustomer }),
+  'incoming-invoice': () => onStored(() => invoicingPanel.value?.incomingInvoice({ id: String(route.params.id), needsSupplier: movement.value.needsSupplier })),
+  'sales-invoice': () => onStored(() => invoicingPanel.value?.salesInvoice({ id: String(route.params.id), needsCustomer: movement.value.needsCustomer })),
   'edit-booked': () => { bookedEditing.value = true },
   'booked-save': handleSubmit,
-  'booked-cancel': () => void fetchItem(),
-  'revert': () => reversalPanel.value?.ask(),
+  'booked-cancel': () => { discard(); void fetchItem() }, // #1801: without it the typed figures stayed, read-only, as if stored
+  'revert': () => onStored(() => reversalPanel.value?.ask()),
   // Owner, 2026-12-10: „Print Stock Movement" asks which prices to show (`MovementPrintDialog`), as the list's does.
-  'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId }),
+  'print': () => onStored(() => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId })),
   'party-save': saveParty,
 }
 /** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
@@ -654,7 +655,8 @@ const busy: Partial<Record<MovementActionKey, () => boolean>> = {
   'sales-invoice': () => !!invoicingPanel.value?.invoicing,
   'print': () => !!printing.value,
 }
-const formActions = computed<FormAction[]>(() => movementActionKeys({
+// #1808: a kept edit nobody can save any more is on the screen: nothing is offered that would act on the stored movement.
+const formActions = computed<FormAction[]>(() => kept.value && !bookedEditing.value && !movement.value.movesParty ? [] : movementActionKeys({
   saved: isEdit.value, status: movement.value.status, type: form.value.type, billable: movement.value.billable,
   invoiceable: movement.value.invoiceable, revert: movement.value.revert, editsBooked: bookedEditable.value, bookedEditing: bookedEditing.value,
   partyChanged: partyChanged(movement.value, form.value.contactId),
@@ -726,9 +728,8 @@ function syncGrWithUpdateFromLines() {
   if (any) grWithUpdate.value = true
 }
 
-/** Read the movement; true when read. #1391: `stateOnly` (a restore from Pending Changes) leaves the form's fields:
- *  without it a restored completed movement kept `{ status: 'draft' }` and offered Save with a full body. */
-async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
+/** Read the movement; true when read. A kept edit then goes over it (#1808): its status and what it offers are its own (#1391). */
+async function fetchItem(): Promise<boolean> {
   if (!isEdit.value) return false
   loading.value = true
   loadStarted()
@@ -737,7 +738,7 @@ async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
     // The page names the movement by its SM- number (FR-22.29): the one read sends it as `number` too.
     movement.value = movementStateOf(detail, viewer)
     bookedLoaded(detail); noteLoaded(detail)
-    if (opts?.stateOnly) return true
+    noteRead(detail)
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
     await markLoaded(async () => {
@@ -785,12 +786,7 @@ async function save(): Promise<string | null> {
     contactId: form.value.contactId || undefined,
     notes: form.value.notes || undefined,
     totalAmount: computedTotal.value,
-    lines: form.value.lines.filter((l: any) => l.productId).map((l: any) => ({
-      productId: l.productId,
-      quantity: l.quantity,
-      ...costToSend(l),
-      totalCost: lineValue(l),
-    })),
+    lines: linesToSend(),
   }
 
   if (grWithUpdate.value && form.value.type === 'receipt' && !bookedEditing.value) {
@@ -808,6 +804,7 @@ async function save(): Promise<string | null> {
     updateBody.toWarehouseId = form.value.toWarehouseId || null
     updateBody.contactId = form.value.contactId || null
     if (bookedEditing.value) updateBody.revision = bookedRevision.value
+    if (!(await mayWrite())) return null
     await updateMovement(route.params.id as string, updateBody)
     markSaved()
     return route.params.id as string
@@ -831,36 +828,51 @@ async function showSaved(id: string) {
 /** #1264 (owner, 2026-12-15): „Запази" and „Запази и потвърди" return to the movements list once they went through. */
 async function backToList() { await router.push({ name: 'inventory.movements' }) }
 
-async function handleSubmit() {
-  const { valid } = await formRef.value.validate()
-  if (!valid) return
+/** The movement may be saved as it is: its fields are valid, its warehouses fit, and none at all is what the person means. */
+async function fits(action: 'save' | 'confirm'): Promise<boolean> {
+  if (!(await checkForm(formRef.value)).valid) return false
   const misfit = warehouseRefusal()
-  if (misfit) { refused(misfit); return }
-  if (hasNoWarehouse() && !(await askNoWarehouse('save'))) return
+  if (misfit) { refused(misfit); return false }
+  return !hasNoWarehouse() || await askNoWarehouse(action)
+}
+async function saveFailed(e: unknown) {
+  refused(stockRefusalMessage(e as Error, t))
+  await booked.changedSince(e)
+}
+
+async function handleSubmit() {
+  if (!(await fits('save'))) return
   saving.value = true
   try {
-    await save()
+    if (!(await save())) return
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
     await backToList()
   } catch (e: any) {
-    refused(stockRefusalMessage(e, t))
+    await saveFailed(e)
   } finally {
     saving.value = false
   }
 }
 
 /** #1391: a completed movement no document holds saves its partner alone (`movesParty`): the body names nothing else. */
+async function putParty() {
+  await updateMovement(route.params.id as string, { contactId: form.value.contactId || null, revision: bookedRevision.value })
+  markSaved()
+}
+const onStored = useStoredFirst({
+  unsaved, saving, isDraft: () => movement.value.status === 'draft', partyMoved: () => partyChanged(movement.value, form.value.contactId),
+  fits: () => fits('save'), saveDraft: save, putParty, reload: () => fetchItem(), succeeded, failed: saveFailed,
+})
 async function saveParty() {
   saving.value = true
   try {
-    await updateMovement(route.params.id as string, { contactId: form.value.contactId || null })
-    markSaved()
+    await putParty()
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
     await backToList()
   } catch (e: any) {
-    refused(stockRefusalMessage(e, t))
+    await saveFailed(e)
   } finally {
     saving.value = false
   }
@@ -868,21 +880,16 @@ async function saveParty() {
 
 /** FR-22.29: save and book in one action, then the list (#1264). A refused confirm leaves the saved draft on screen. */
 async function saveAndConfirm() {
-  const { valid } = await formRef.value.validate()
-  if (!valid) return
-  const misfit = warehouseRefusal()
-  if (misfit) { refused(misfit); return }
-  if (hasNoWarehouse() && !(await askNoWarehouse('confirm'))) return
+  if (!(await fits('confirm'))) return
   saving.value = true
   let id: string | null = null
   try {
     id = await save()
-    if (!id) throw new Error(t('common.operationFailed'))
-    // FR-04 (#11): confirming a manual adjustment auto-creates its completed inventory
-    // count server-side (createCount is UI-only — imports/skills stay count-free).
-    await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
+    if (!id) return
+    // FR-04 (#11): a manual adjustment makes its completed inventory count (`createCount` is UI-only).
+    const done = await confirmMovement(id, form.value.type === 'adjustment' ? { createCount: true } : {})
     succeeded()
-    showSuccess(t('common.completedSuccessfully'))
+    showSuccess(t(done))
     await backToList()
   } catch (e: any) {
     refused(stockRefusalMessage(e, t))
@@ -1150,15 +1157,10 @@ function onUnitCostChange(idx: number) {
  */
 function applyNewReceiptDefaults() {
   if (form.value.type !== 'receipt') return
-  const pinned = pinnedWarehouseId()
   // A warehouse pinned before it was made external is no place to receive goods: it keeps no stock.
-  const candidate = (pinned && warehouses.value.some(w => w._id === pinned && !w.isExternal) ? pinned : '')
-    || warehouses.value.find(w => w.isDefault && !w.isExternal)?._id
-    || null
-  if (candidate && !form.value.toWarehouseId) {
-    form.value.toWarehouseId = candidate
-    form.value.toGuessed = true
-  }
+  const keeps = warehouses.value.filter(w => !w.isExternal)
+  const candidate = keeps.find(w => w._id === pinnedWarehouseId())?._id || keeps.find(w => w.isDefault)?._id
+  if (candidate && !form.value.toWarehouseId) Object.assign(form.value, { toWarehouseId: candidate, toGuessed: true })
   if (grSwitchMemory.read()) grWithUpdate.value = true
 }
 
@@ -1179,13 +1181,11 @@ async function prefillFromProduct(id: string) {
 
 onMounted(async () => {
   await Promise.all([fetchWarehouses(), partners.search(), fetchCategories()])
-  // #1391: a stored movement restored from the panel reads its state first, while the form takes no typing.
-  if (isEdit.value && route.query.restore && !(await fetchItem({ stateOnly: true }))) return
-  if (tryRestore()) return
-  if (isEdit.value) {
-    await fetchItem()
-    return
-  }
+  // #1391, #1808: a stored movement is read first, and a kept edit goes over it.
+  const entry = isEdit.value ? keptEntry(route.query.restore) : undefined
+  if (isEdit.value && !(await fetchItem())) return void tryRestore() // it waits for Retry (#1815)
+  if (tryRestore()) return entry && booked.keptBack(entry)
+  if (isEdit.value) return
   // A new receipt's defaults (and the article it was started from) are what it starts with, not an edit.
   const productId = typeof route.query.productId === 'string' ? route.query.productId : ''
   await markLoaded(async () => {

@@ -103,8 +103,14 @@ export interface BooksPart {
   reason: string
 }
 
-/** Whether an org keeps a legal entity's books, its own or a share of a split (FR-25 §3.1, R7). */
-export const keepsBooks = (org: { settings?: any } | null | undefined): boolean => org?.settings?.accounting?.books?.mode === 'books'
+const booksMode = (org: { settings?: any } | null | undefined) => org?.settings?.accounting?.books?.mode
+
+/**
+ * Whether an org's copy leaves a legal entity's books out: it keeps them, its own or a share of a split (FR-25 §3.1, R7),
+ * or it is a store whose books another org keeps (`branch`, #1718). Such a store should hold none, and a copy of what
+ * one still holds would put the company's ledger in a test org, where no later sync takes it out.
+ */
+export const keepsBooks = (org: { settings?: any } | null | undefined): boolean => ['books', 'branch'].includes(booksMode(org))
 
 /** What a copy of `source` never holds, and why: `NEVER_CLONED`, and the books when it keeps them. */
 export function neverClonedFor(source: { settings?: any } | null | undefined): Readonly<Record<string, string>> {
@@ -162,10 +168,11 @@ export const REFUSED_SOURCE_MODELS: readonly string[] = ['PersonalDataKey']
 /**
  * What refuses this source. Nothing, for an org that keeps books: its copy leaves out every model the
  * payroll keeps (`BOOKS_NEVER_CLONED`), so the key it holds seals nothing a copy would carry. Read
- * from the source's mode on every run: an org that stops keeping books is refused again.
+ * from the source's mode on every run: an org that stops keeping books is refused again, a store whose books another
+ * org keeps too: a key left in it is a payroll that was not taken out.
  */
 export function refusedSourceModels(source: { settings?: any } | null | undefined): readonly string[] {
-  return keepsBooks(source) ? [] : REFUSED_SOURCE_MODELS
+  return booksMode(source) === 'books' ? [] : REFUSED_SOURCE_MODELS
 }
 
 /**

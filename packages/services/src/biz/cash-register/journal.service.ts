@@ -16,12 +16,13 @@
 import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
-import { whyNotByHand } from './by-hand.js'
+import { numberOfDeviceLeft, slipDevicesOf, type SlipDevice } from './by-hand-device.js'
+import { whyNotByHand, mayTakeBackByHand } from './by-hand.js'
 import { alsoPrintedCorrectable, cameOutOf, mayHaveOf, mayTakeBack, typedAndReversed } from './own-receipt.js'
 import { receiptNumberCited, type CameOutAnswer } from './settle.service.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
-import { neverSent } from './unsent-sale.js'
+import { madeWithPrinterAway, neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
 import { isPendingNumber } from './pending-number.js'
 import { saleLines } from './storno-lines.js'
@@ -137,8 +138,16 @@ export interface JournalRow {
     moneyMissing?: boolean
     /** #1583: its receipt did not print, so whoever may settle can say that it was printed by hand. */
     failedReceipt?: boolean
+    /** #1742, on the page of such a sale made with the printer away: the devices its receipt by hand can be of. More than one: the person says which. */
+    slipDevices?: SlipDevice[]
+    /** #1751, on the page: the sale has no receipt, and its УНП is of this device, which does not stand in its warehouse any more. */
+    numberOf?: SlipDevice
     /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
     notSent?: boolean
+    /** #1712: it was made while the shop's printer was away, so its receipt may be one by hand: whoever prints it is asked first. */
+    printerAway?: boolean
+    /** #1712: that it was printed by hand can be taken back. */
+    byHandBack?: boolean
     /** #1553: its session is open, so its receipt can be printed: by this cashier, whose session it is, or who may settle. */
     printableBy?: string
   }
@@ -349,12 +358,12 @@ function fromDocument(doc: any, moved: Set<string>, takenBack: Set<string>): Jou
       ...(reg.fiscal?.inDoubt || (saleInDoubt(doc) && !neverSent(doc)) ? { inDoubt: true } : {}),
       ...(moneyMissing(doc) ? { moneyMissing: true } : {}),
       // #1553: proved, so nobody is asked: no receipt, nothing was sent.
-      ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
+      ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true, ...(madeWithPrinterAway(doc) ? { printerAway: true } : {}) } : {}),
       ...(momentTyped(doc) ? { momentTyped: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(numberUnread(doc) ? { numberUnread: true } : {}),
-      ...(printedByHand(doc) ? { byHand: true } : {}),
+      ...(printedByHand(doc) ? { byHand: true, ...(mayTakeBackByHand(doc) ? { byHandBack: true } : {}) } : {}),
       // The same number is the same slip: whoever typed it had LGR's own in hand.
       ...secondReceipt('alsoPrinted', reg.settled?.alsoPrinted, reg.settled?.receiptNumber),
       ...secondReceipt('mayHavePrinted', mayHaveOf(doc), reg.settled?.receiptNumber),
@@ -501,6 +510,10 @@ export async function getJournalDocument(orgId: string, id: string): Promise<Jou
   const typedWrong = await typedAndReversed(doc)
   if (typedWrong.length) journalRow.fiscal.takeBack = typedWrong
   if ((journalRow.fiscal.numberTyped || journalRow.fiscal.numberMissing) && await receiptNumberCited(doc)) journalRow.fiscal.numberCited = true
+  const slipDevices = journalRow.fiscal.failedReceipt ? await slipDevicesOf(doc) : null
+  if (slipDevices?.length) journalRow.fiscal.slipDevices = slipDevices
+  const numberOf = journalRow.fiscal.failedReceipt && journalRow.fiscal.notSent ? await numberOfDeviceLeft(doc) : null
+  if (numberOf) journalRow.fiscal.numberOf = numberOf
   const budget = doc.type === 'cash_sale' ? new Map(saleLines(doc).map(l => [l.index, l])) : null
   const lines: JournalLine[] = (doc.lines || []).map((l: any, i: number) => {
     const b = budget?.get(i)

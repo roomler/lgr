@@ -1,3 +1,5 @@
+import { isDuplicate } from 'services/biz/duplicate-words'
+import { isInternalError } from '../lib/server-error.js'
 import { Elysia, t } from 'elysia'
 import { randomUUID } from 'crypto'
 import { AuthService } from '../auth/auth.service.js'
@@ -318,6 +320,8 @@ export const oauthController = new Elysia({ prefix: '/oauth' })
           set.status = err.status
           return { message: err.message, code: err.code }
         }
+        // #1832: as `POST /auth/register`: the machinery's words are the app's own handler's.
+        if (isInternalError(err) || isDuplicate(err)) throw err
         set.status = 400
         return { message: err.message }
       }

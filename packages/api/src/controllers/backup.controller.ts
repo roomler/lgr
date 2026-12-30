@@ -1,12 +1,19 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { join } from 'node:path'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rename, stat } from 'node:fs/promises'
 import { AuthService } from '../auth/auth.service.js'
+import { BodyTooLargeError, receiveFormFile, type ReceivedFile } from '../lib/form-file.js'
+import { allowLongRequest } from '../lib/long-request.js'
 import { BackupRun, Org, RestoreRun } from 'db/models'
 import { mongoose } from 'db/connection'
-import { config } from 'config'
-import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
+import { config, nodeRole } from 'config'
+import { runBackupForOrg, toldRuns } from 'services/biz/backup/backup-runner.service'
 import { bundleDir, verifyBundle, BUNDLE_DATE_RE } from 'services/biz/backup/backup-bundle.service'
+import { admitUpload, safetyCopies, uploadName, uploadStagingDir } from 'services/biz/backup/backup-uploads'
+import { roomTold } from 'services/biz/backup/backup-status.service'
+import { asTold } from 'services/biz/backup/restore-alive'
+import { shownRuns } from 'services/biz/backup/restore-report'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isSysAdmin } from 'services/biz/sys-admin'
 import { can, grantOf } from 'services/biz/access/evaluate'
@@ -101,6 +108,9 @@ function requireSysAdmin(user: any, orgId: string, status: any) {
   return null
 }
 
+/** #1729: why a run got no place in line (`restore-queue.ts`). The page has its own words for each. */
+const IN_LINE = ['restore_in_line', 'restore_person_in_line', 'restore_line_full']
+
 /** Whether the caller passes `requireSysAdmin` in this org: the unbounded restore, an operator's (FR-13.26 P1). */
 function sysAdminHere(user: any, orgId: string): boolean {
   return requireSysAdmin(user, orgId, () => 'refused') === null
@@ -141,6 +151,27 @@ function requireRestorer(user: any, orgId: string, status: any) {
 /** A member of THIS org whose live grant holds the owner-granted `backup.restore` (FR-13.26 P2). */
 function restorerOf(user: any, orgId: string): boolean {
   return !!user && String(user.orgId || '') === String(orgId) && can(user, 'backup.restore')
+}
+
+/**
+ * On lgrai.app an uploaded bundle is the platform administrator's to restore (`isSysAdmin`), on request: every other
+ * restorer restores what this server made itself. On an on-prem master its own restorers upload as before.
+ */
+function uploadsAreTheOperators(user: any): boolean {
+  return nodeRole() === 'global' && !isSysAdmin(user)
+}
+
+/** Whether this restore is refused for that: what `source` names is not a bundle this server made (`isOwnBundle`). */
+async function refusedAsUpload(user: any, orgId: string, source: ReturnType<typeof sourceFromBody>): Promise<boolean> {
+  if (!uploadsAreTheOperators(user)) return false
+  const { isOwnBundle } = await import('services/biz/backup/own-bundle')
+  return !(await isOwnBundle(orgId, source))
+}
+
+/** The screen says it in the reader's language, by the `code`. */
+const UPLOAD_BY_ADMIN = {
+  code: 'backup_upload_by_admin',
+  message: "An uploaded backup is restored by the platform's administrator, on request",
 }
 
 /** A bundle a person asked for: `POST /create` gives each one a claim of its own, `manual-<variant>-<time>`. */
@@ -270,8 +301,8 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     if (denied) return denied
 
     const size = Math.min(Number(query.size) || 30, 100)
-    const runs = await BackupRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
-    return { runs, total: runs.length }
+    const runs = toldRuns(await BackupRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec())
+    return { runs, total: runs.length, room: await roomTold(orgId) }
   }, { isSignIn: true })
 
   /** Re-verify a stored bundle against its own manifest — proof, not assumption (FR-13.12). */
@@ -291,19 +322,25 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     }
   }, { isSignIn: true })
 
-  /** Stream the artifact. Authenticated, org-scoped, and audited (FR-13.24, FR-13.25). */
-  .get('/:id/download', async ({ params: { orgId, id }, user, status, set }) => {
-    const denied = guard(user, orgId, status)
+  /**
+   * Stream the artifact. Authenticated, org-scoped, and audited (FR-13.24, FR-13.25).
+   *
+   * `files`: the files bundle beside it (#1744), without which a restore elsewhere has the rows alone. ⚠ On a master it holds the whole
+   * upload tree, the exports of moves too, so it takes who may restore as well as the Administrator.
+   */
+  .get('/:id/download', async ({ params: { orgId, id }, query, user, status, set }) => {
+    const denied = guard(user, orgId, status) ?? (query.files ? requireRestorer(user, orgId, status) : null)
     if (denied) return denied
     if (badId(id)) return status(404, { message: 'No such backup' })
 
     const run: any = await BackupRun.findOne({ _id: id, orgId }).lean().exec()
-    if (!run?.filename) return status(404, { message: 'No such backup' })
+    const filename = query.files ? run?.filesFilename : run?.filename
+    if (!filename) return status(404, { message: 'No such backup' })
 
     // `bundleDir(orgId)` + the stored basename. The row is fetched by `{_id, orgId}`, so one
     // org cannot name another's artifact — and `buildBundle` now refuses to write a filename
     // that escapes this directory, so the stored value cannot point outside it either.
-    const absolute = join(bundleDir(orgId), run.filename)
+    const absolute = join(bundleDir(orgId), filename)
     try {
       await stat(absolute)
     } catch {
@@ -312,19 +349,19 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         message: run.artifactPruned
           ? 'This backup has been rotated out by retention'
           : 'The artifact is no longer on disk',
-        detail: run.filename,
+        detail: filename,
       })
     }
 
     createAuditEntry({
       orgId, userId: user!.id, action: 'export', module: 'admin',
-      entityType: 'backup', entityId: String(run._id), entityName: run.filename,
+      entityType: 'backup', entityId: String(run._id), entityName: filename,
     })
 
     set.headers['content-type'] = 'application/zstd'
-    set.headers['content-disposition'] = `attachment; filename="${run.filename}"`
+    set.headers['content-disposition'] = `attachment; filename="${filename}"`
     return Bun.file(absolute)
-  }, { isSignIn: true })
+  }, { isSignIn: true, query: t.Object({ files: t.Optional(t.Literal('1')) }) })
 
   /**
    * Mail the latest bundle's manifest to the CALLER ONLY, never to a configured list.
@@ -369,6 +406,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    * none, so it is absent for one. Nothing is authorised by this route.
    * `restore` (FR-13.26 P2): whether §5.7 answers this caller (`requireRestorer`): a system administrator, or a role
    * holding `backup.restore`. Such a role-holder who is not this org's Administrator is answered too, `create: false`.
+   * `upload`: whether that restorer may also restore a file of their own (`uploadsAreTheOperators`).
    */
   .get('/access', async ({ params: { orgId }, user, status }) => {
     const restorer = restorerOf(user, orgId)
@@ -381,6 +419,8 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       configured: config.backup.sysAdmins.length > 0,
       create: admin,
       restore: sysAdmin || restorer,
+      ...(sysAdmin || restorer ? { uploadMaxBytes: config.backup.restoreMaxUploadBytes } : {}),
+      upload: (sysAdmin || restorer) && !uploadsAreTheOperators(user),
       ...(sysAdmin || !admin ? {} : { createPerDay: config.backup.manualPerDay }),
     }
   }, { isSignIn: true })
@@ -463,7 +503,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
           }
           await completeJob(String(task.id), outcome as any)
         } catch (e: any) {
-          await failJob(String(task.id), e?.message || 'the backup failed')
+          await failJob(String(task.id), e ? errorWords(e) : 'the backup failed')
         }
       })()
 
@@ -532,43 +572,52 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    * upload fail on exactly the artifacts it exists to carry. Restoring the org's own most
    * recent bundle needs no upload at all — `restore/inspect` takes a `runId`.
    *
+   * ⚠ `parse: 'none'` (#1729): the body is not read until the caller is known, and then a piece at a time onto the disk
+   * (`receiveFormFile`), never whole in memory: so it takes one small place at the gate, with its own limit (`TO_DISK` in `lib/request-bodies.ts`).
+   *
    * The file lands in `backups/uploads/`, inside the tree `resolveSource` will accept and
    * outside the one nightly retention prunes.
    */
   .post(
     '/upload',
-    async ({ params: { orgId }, body, request, user, status }) => {
+    async ({ params: { orgId }, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      if (uploadsAreTheOperators(user)) return status(403, UPLOAD_BY_ADMIN)
+      allowLongRequest(server, request)
 
-      // Same shape as `api/src/files/controllers/file.controller.ts:40-51`: Elysia's `t.Files()`
-      // validator is brittle, so take what it parsed and otherwise re-read the form.
-      const raw = (body as any)?.file || (body as any)?.files
-      let file: File | null = raw instanceof File ? raw : Array.isArray(raw) && raw[0] instanceof File ? raw[0] : null
-      if (!file) {
-        try {
-          const form = await request.formData()
-          const got = form.get('file') || form.get('files')
-          if (got instanceof File) file = got
-        } catch { /* not multipart */ }
-      }
-      if (!file) return status(400, { message: 'No bundle was uploaded' })
-      if (file.size > config.backup.restoreMaxUploadBytes) {
-        return status(413, {
-          message: 'That bundle is larger than this server accepts',
-          detail: `${file.size} bytes; the limit is ${config.backup.restoreMaxUploadBytes}`,
-        })
-      }
-
-      const { uploadStagingDir } = await import('services/biz/backup/backup-restore.service')
       const dir = uploadStagingDir(orgId)
       await mkdir(dir, { recursive: true })
+      // Under a name of the server's own while it comes: what has not come whole is no bundle, and is taken away again.
+      const arriving = join(dir, `.${crypto.randomUUID()}.part`)
+      let file: ReceivedFile | null
+      // The disk is everybody's: one upload at a time for an organisation, which keeps the newest few.
+      let ended: () => void
+      try {
+        ended = await admitUpload(orgId, Number(request.headers.get('content-length')) || config.backup.restoreMaxUploadBytes)
+      } catch (e: any) {
+        if (!e?.code?.startsWith?.('backup_upload_')) throw e
+        return status(e.code === 'backup_upload_running' ? 409 : 507, { code: e.code, message: e.message, room: e.room })
+      }
+      try {
+        file = await receiveFormFile(request, arriving, config.backup.restoreMaxUploadBytes)
+      } catch (e) {
+        if (!(e instanceof BodyTooLargeError)) throw e
+        return status(413, {
+          code: 'backup_upload_too_large',
+          message: 'That bundle is larger than this server accepts',
+          detail: `the limit is ${Math.floor(e.max / 1024 / 1024)} MB`,
+          maxBytes: e.max,
+        })
+      } finally {
+        ended()
+      }
+      if (!file) return status(400, { message: 'No bundle was uploaded' })
       // The uploaded name is attacker-controlled text that becomes a path. Reduced to a safe
       // alphabet and stamped, so two uploads of `backup.zst` cannot silently replace each other.
-      const safe = String(file.name || 'bundle').replace(/[^A-Za-z0-9._-]/g, '-').slice(-120)
-      const filename = `${Date.now()}-${safe}`
-      const absolute = join(dir, filename)
-      await writeFile(absolute, Buffer.from(await file.arrayBuffer()))
+      const filename = uploadName(file.name)
+      const safe = filename.replace(/^\d+-/, '')
+      await rename(arriving, join(dir, filename))
 
       createAuditEntry({
         orgId, userId: user!.id, action: 'create', module: 'admin',
@@ -577,9 +626,9 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
 
       // The path is returned RELATIVE to the org's backup directory, which is the only form
       // `resolveSource` needs and the only one worth putting in front of a browser.
-      return { path: join('uploads', filename), filename: safe, bytes: file.size }
+      return { path: join('uploads', filename), filename: safe, bytes: file.bytes }
     },
-    { isSignIn: true },
+    { isSignIn: true, parse: 'none' },
   )
 
   /**
@@ -589,17 +638,19 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    */
   .post(
     '/restore/inspect',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      allowLongRequest(server, request)   // #1729: minutes over a large org
 
       const b = (body || {}) as any
       const { inspectBundle } = await import('services/biz/backup/backup-restore.service')
       try {
+        if (await refusedAsUpload(user, orgId, sourceFromBody(b))) return status(403, UPLOAD_BY_ADMIN)
         const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email }, { bounded: !sysAdminHere(user, orgId) })
         return forViewer(run, user, orgId)
       } catch (e: any) {
-        return status(422, { message: 'The bundle could not be inspected', detail: e?.message })
+        return status(422, { ...(IN_LINE.includes(e?.code) ? { code: e.code } : {}), message: 'The bundle could not be inspected', detail: e && errorWords(e) })
       }
     },
     {
@@ -623,14 +674,16 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
    */
   .post(
     '/restore/apply',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, request, server, user, status }) => {
       const denied = requireRestorer(user, orgId, status)
       if (denied) return denied
+      allowLongRequest(server, request)   // #1729: minutes over a large org
 
       const b = (body || {}) as any
       const mode = b.mode === 'replace' ? 'replace' : 'merge'
       const { applyRestore } = await import('services/biz/backup/backup-restore.service')
       try {
+        if (await refusedAsUpload(user, orgId, sourceFromBody(b))) return status(403, UPLOAD_BY_ADMIN)
         const run = await applyRestore(orgId, sourceFromBody(b), {
           mode,
           remap: b.remap === true,
@@ -647,11 +700,13 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         // live data is where it started — but the rollback state has to travel with it, since
         // "it failed" and "it failed and your data is back" are different facts.
         return status(422, {
+          ...(['restore_running', 'restore_way_back_failed', 'restore_files_no_room', 'restore_safety_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code, room: e.room } : {}),
           message: 'The restore did not complete',
-          detail: e?.message,
+          detail: e && errorWords(e),
           restoreRunId: e?.restoreRunId,
           rolledBack: e?.rolledBack,
           rollbackDetail: e?.rollbackDetail,
+          safetyFilename: e?.safetyFilename,
         })
       }
     },
@@ -677,16 +732,21 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     const denied = requireRestorer(user, orgId, status)
     if (denied) return denied
     const size = Math.min(Number(query.size) || 20, 100)
-    const runs = await RestoreRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
-    return { runs: runs.map(r => forViewer(r, user, orgId)), total: runs.length }
+    const newest = await RestoreRun.find({ orgId }, { _id: 1 }).sort({ startedAt: -1 }).limit(size).lean().exec()
+    const runs = await shownRuns(orgId, newest.map(r => r._id))
+    return { runs: (await asTold(runs)).map(r => forViewer(r, user, orgId)), total: runs.length }
   }, { isSignIn: true })
+
+  /** #1812: the safety copies that are there to be restored, for whoever may restore. Each is restored as every backup is: inspected first. */
+  .get('/safety-copies', async ({ params: { orgId }, user, status }) =>
+    requireRestorer(user, orgId, status) ?? { copies: await safetyCopies(orgId) }, { isSignIn: true })
 
   /** One restore's full report: counts, clamps, dangling files, rollback state. */
   .get('/restore/:id', async ({ params: { orgId, id }, user, status }) => {
     const denied = requireRestorer(user, orgId, status)
     if (denied) return denied
     if (badId(id)) return status(404, { message: 'No such restore' })
-    const run = await RestoreRun.findOne({ _id: id, orgId }).lean().exec()
+    const [run] = await shownRuns(orgId, [new mongoose.Types.ObjectId(id)])
     if (!run) return status(404, { message: 'No such restore' })
-    return forViewer(run, user, orgId)
+    return forViewer((await asTold([run]))[0], user, orgId)
   }, { isSignIn: true })

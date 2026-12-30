@@ -1,6 +1,6 @@
 ---
 paths:
-  - "packages/services/src/biz/{receipt-bill*,bill-*,dispatch-invoice*,issue-document*,invoicing.service.ts}"
+  - "packages/services/src/biz/{receipt-bill*,bill-*,dispatch-invoice*,issue-document*,invoicing.service.ts,average-history.ts}"
   - "packages/services/src/biz/document/**"
   - "packages/services/src/biz/doc-import/**"
   - "packages/services/src/biz/files/doc-delete.service.ts"
@@ -200,7 +200,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   holder refusal and the posted one (its valuation entry stays as posted, as the document's own entry does after an
   edit). A warehouse the document names no more gets its movement reverted (`revertMovement`, `forDocument`), one it
   names for the first time gets a movement booked. A dispatch or a return is compared by its quantities per article, a
-  receipt by its costs too: a price changed on an invoice books nothing again.
+  receipt by its costs too: a price changed on an invoice books nothing again, a rate or a currency changed on a bill books its
+  goods at the new one (#1784).
 - ⚠ **Only a document whose own movements are its booking and nothing else** follows: every movement with its id of
   the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
   document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
@@ -213,3 +214,49 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   would refuse, and, where the org allows no negative stock, goods a warehouse does not hold (`edit_short_stock`). A
   failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document
   edited before this is followed by `scripts/follow-document-stock.ts` (dry run first).
+
+## The goods of a bill come in at what it charges, its discounts off (2026-12-29, #1782)
+
+- ⚠ **What bought goods cost is `bill-net-price#netPriceOf(bill)(line)`, never a bill line's `unitPrice`**: the line's own
+  discount, and one of the whole bill (`config/document-discount`, #1784),
+  spread over its lines above zero by their worth. Lines whose prices the total was made with as they stand are net already. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
+  answers undefined where no discount touches the line, and then the price stands to its last digit. ⚠ Ask it with the
+  whole bill, never a part of its lines (`createInvoiceStockMovement`'s `whole`).
+- ⚠ **Never take a discount off an imported line**: the import worked it into the price (`discount: 0`, no `discountTotal`).
+- ⚠ **An edit that only gives or takes back a discount books the goods again** (`discountMoved`, `editBookedMovement`'s
+  `recost`: the movement's own columns read the same). It is told from the bill as it was, not from the movement, so a save
+  that changes nothing moves no average. A bill made from receipts re-costs nothing (D-2).
+- ⚠ **Such an edit, and one of the rate, writes `Invoice.recostDue` with itself** (`recostMark`, #1789), and only the re-booking
+  that finished takes it off, by its key: a save that finds one books the goods whatever it changed. In no answer (`select: false`).
+  ⚠ Only those whose cost is not the bill's: goods booked again at the cost they have move the average, once more of the
+  article was sold since than was there beside them.
+  Never set it on a document that no edit touched: goods booked before a discount counted would be costed again.
+
+## What a document brought in leaves at its own cost when it is voided (2026-12-29, #1822)
+
+- ⚠ **A void takes out what came in, each movement by its mirror** (`invoicing.service#takeBackOut`: a bill, a supplier's debit
+  note, a customer's credit note): at the movement's `resolvedUnitCost`, never at the average, and never read off the
+  document's lines again. The two name each other (`reversalOf`, `reversedBy`), so the entry is the first one's, swapped, and
+  whoever passes over a reverted movement passes over both. All of it is one transaction. ⚠ Not marked: one with an article in
+  layers or at a standard cost, which leaves at another cost than the entry says.
+- **A voided sale and a supplier's voided credit note are not marked**: their goods come back at what they left at, as ever.
+- ⚠ **At 0 or below a level holds no value to take a cost out of.** So a document's goods keep what they found
+  (`levelBefore`), and `average-history.ts` works the average out again over what was booked since: after a void, an edit
+  and a warehouse taken off. ⚠ It writes nothing where goods left since (the rule of a reverted receipt), nor where that story does not
+  give the level as it stood. An edit keeps the first `levelBefore`, never the one its own re-booking finds. A new writer
+  that takes back a document's goods calls `averagesAround` before, books each line at its `averageFor` where it answers one, and
+  calls its `settle` after, in its transaction.
+- ⚠ **Where goods left since and no value would remain, they leave at the average** (#1827, `averagesAround#averageFor`): a void, a
+  revert, an edit. Both movements are marked as ever, and the entry that undoes the first says the difference
+  (`average-history#worthMoreThan`, `createReversalEntry`'s `more`), so stock and books fall by the same. ⚠ A reader that passes
+  over a marked pair passes over that difference too. A removal in Files still takes its goods at their own cost.
+- ⚠ **What was booked since is read only where a level is or was at 0 or below**, or where something booked before was undone or edited since:
+  a new way for a level to dip under 0 between a document and its void has to be told there.
+
+## A line below zero on a sale brings its goods back at what they cost (2026-12-29, #1826)
+
+- ⚠ **Never at 0, never at its price** (`goods-back-cost.ts`, asked by `bookLines` for every dispatch: invoice, edit, till day, import).
+  The average that stands, where the document sells the article too or the shelf is empty; else what it was last sold at (cost);
+  else the average, else the purchase price. The page and the server still take such a line; the till refuses it.
+- ⚠ **Its `costingMethod` is what says it has a cost** (`saysItsReturn`). One booked before holds its price in `resolvedUnitCost` and came
+  in at 0: never read that as a cost. Taken back, it leaves at the average.

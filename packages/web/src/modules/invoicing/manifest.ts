@@ -108,10 +108,10 @@ export const manifest: ModuleManifest = {
       // ── Credit / Debit Notes (FR-01: merged into the sales grid + form) ──
       // Named redirects: old links, ★ favorites and router.push({ name }) callers keep working.
       { path: 'credit-notes', name: 'invoicing.credit-notes', redirect: { name: 'invoicing.sales', query: { type: 'credit_note' } } },
-      { path: 'credit-notes/new', name: 'invoicing.credit-notes.new', redirect: { name: 'invoicing.sales.new', query: { type: 'credit_note' } } },
+      { path: 'credit-notes/new', name: 'invoicing.credit-notes.new', redirect: (to) => ({ name: 'invoicing.sales.new', query: { ...to.query, type: 'credit_note' } }) },
       { path: 'credit-notes/:id/edit', name: 'invoicing.credit-notes.edit', redirect: (to) => ({ name: 'invoicing.sales.edit', params: { id: to.params.id } }) },
       { path: 'debit-notes', name: 'invoicing.debit-notes', redirect: { name: 'invoicing.sales', query: { type: 'debit_note' } } },
-      { path: 'debit-notes/new', name: 'invoicing.debit-notes.new', redirect: { name: 'invoicing.sales.new', query: { type: 'debit_note' } } },
+      { path: 'debit-notes/new', name: 'invoicing.debit-notes.new', redirect: (to) => ({ name: 'invoicing.sales.new', query: { ...to.query, type: 'debit_note' } }) },
       { path: 'debit-notes/:id/edit', name: 'invoicing.debit-notes.edit', redirect: (to) => ({ name: 'invoicing.sales.edit', params: { id: to.params.id } }) },
 
       // ── Cash Sales ──

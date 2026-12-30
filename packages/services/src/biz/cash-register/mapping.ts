@@ -171,7 +171,7 @@ export function fromPosTransaction(row: any, session: PosSessionInfo | null | un
       unp: row.unpNumber,
       fiscalReceiptNumber: row.fiscalReceiptNumber,
       printedAt: row.printedAt,
-      isFiscal: !!row.isFiscal,
+      isFiscal: !!row.isFiscal, ...(row.printerAway ? { printerAway: true } : {}),
       ...(row.fiscal ? { fiscal: row.fiscal } : {}),
       changeDue: row.changeDue || 0,
       sessionTotalsApplied: row.sessionTotalsApplied,

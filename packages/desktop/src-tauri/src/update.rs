@@ -846,7 +846,7 @@ pub enum Guard {
     Trial(u32),
     /// The kept installer put this version back in place of `from`, which crash-looped.
     RolledBack { from: String },
-    /// The crash loop's limit: run the kept installer of `fallback`, silently, and exit.
+    /// The crash loop's limit: run the kept installer of `fallback`, and exit.
     RollBack { fallback: String, starts: u32 },
     /// The crash loop's limit, and nothing here can put the last good version back: start as
     /// usual (it may well fail again) and report it.
@@ -858,7 +858,7 @@ pub enum Guard {
 pub struct StartEnv {
     /// A per-user install (`InstallKind::may_self_install`). A per-machine one only reports.
     pub may_self_install: bool,
-    /// This platform's installer can be re-run silently, per user: Windows' NSIS only.
+    /// This platform's installer can be re-run with no question, per user: Windows' NSIS only.
     pub can_roll_back: bool,
 }
 
@@ -5260,6 +5260,19 @@ mod turn_tests {
         // The same version starting again in its crash loop says nothing.
         let mut s = TurnState { held: Some(held(HeldStep::Started)), ..Default::default() };
         assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Nothing);
+    }
+
+    /// #1724: what the hub's `lateNotMade` rests on. ⚠ A number says the order only while the disk takes it: the hub
+    /// takes an equal one, and a lower one made after its yes by the till's clock, for a word of that yes.
+    #[test]
+    fn the_report_counter_repeats_on_a_disk_that_takes_nothing_and_begins_again_without_its_file() {
+        let dir = std::env::temp_dir().join(format!("lgr-1724-seq-{}-{}", std::process::id(), now_unix()));
+        assert_eq!((next_seq_at(&dir), next_seq_at(&dir)), (1, 1), "nothing kept: the question and the word are numbered the same");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!((next_seq_at(&dir), next_seq_at(&dir)), (1, 2));
+        std::fs::write(turn_path(&dir), "{").unwrap();
+        assert_eq!(next_seq_at(&dir), 1, "unreadable: it begins again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

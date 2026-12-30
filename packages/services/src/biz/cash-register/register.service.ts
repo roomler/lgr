@@ -37,9 +37,7 @@ import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { generateUNP } from '../sequence.service.js'
 import { getNextInvoiceNumber, issuableRefusal } from '../invoice-numbering.service.js'
-import { createInvoiceStockMovement, returnedUnitCost, reverseInvoiceStockMovement } from '../invoicing.service.js'
-import { createNumberedMovement } from '../movement-number.js'
-import { confirmMovement } from '../warehouse.service.js'
+import { createInvoiceStockMovement, reverseInvoiceStockMovement } from '../invoicing.service.js'
 import { PendingTransferError, confirmTransferMovements, discardPendingTransfers } from '../stock-transfer.service.js'
 import { IdempotencyError, LEASE_MS, assertSameRequest, clientKeyIs, keepLease, takeLease, waitForCompletion } from '../hot-path-key.js'
 import { exchangeRateFor, fromPosTransaction } from './mapping.js'
@@ -55,14 +53,16 @@ import { registerOpeningFloat } from './opening-float.js'
 import { budgetClaims, fitsBudget, printedByRate } from './refund-budget.js'
 import { asPlanRead, stornoLine, type StornoPlan } from './storno-lines.js'
 import { deviceTotals } from './receipt-lines.js'
-import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
+import { giveWayToACancel, NOTHING_SENT, PRINTER_AWAY, madeWithPrinterAway, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, assertLeaseOurs, assertOurs, beginPrint, endFailed, keepDrawn, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, noFurther, notOverPrinted, printingLater, sameAttempt, withMemory } from './unsent-sale.js'
 import { recordPrinted, recordUnproved } from './record-printed.js'
 import { takeBackReturned } from './storno-goods.js'
 import { giveWay, givingUp, putBackVoided, voidGivenUp } from './give-up.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
+import { itsDevice, receiptOf, type ReceiptAway } from './printer-away.js'
+import { returnStornoStock } from './storno-return.js'
+import { confirmMovement } from '../warehouse.service.js'
 
 export { PENDING_NUMBER, isPendingNumber }
 
@@ -163,6 +163,8 @@ export interface TillSaleInput {
   payments: { method: string; amount: number; reference?: string }[]
   /** The device the receipt prints on, which says how, in the sale's turn (`decideSaleMode`). */
   printer: RegisterPrinter | null
+  /** With none: the warehouse's, which is away (#1712). */
+  away?: ReceiptAway | null
 }
 
 /**
@@ -198,10 +200,7 @@ export async function tillSaleDocument(input: TillSaleInput): Promise<Record<str
     total: totals.total,
     payments: input.payments,
     changeDue: totals.changeDue,
-    ...(printer ? { fiscalDeviceNumber: printer.deviceNumber } : {}),
-    // Until its turn on the device, which decides (`decideSaleMode`).
-    isFiscal: !!printer,
-    fiscal: printer ? { state: 'pending', mode: 'fiscal' } : { state: 'none' },
+    ...receiptOf(printer, input.away),
     createdBy: oid(user.id),
     createdAt: now,
     updatedAt: now,
@@ -468,7 +467,7 @@ export async function asFiscal(c: RegisterContext, printer: RegisterPrinter, doc
   if (!operatorCode) throw new Error('This user has no operator code, and a fiscal receipt names its operator.')
   if ('fiscal.attemptedAt' in also) attemptIs(null)
   return setRegister(doc._id, {
-    isFiscal: true, 'fiscal.mode': 'fiscal', ...also,
+    isFiscal: true, 'fiscal.mode': 'fiscal', ...also, ...itsDevice(doc, printer),
     ...(doc.register?.unp ? {} : { unp: await generateUNP(c.orgId, printer.deviceNumber, operatorCode as string) }),
   }, sameAttempt(doc))
 }
@@ -496,16 +495,15 @@ export async function decideSaleMode(c: RegisterContext, printer: RegisterPrinte
     if (c.user.operatorCode || doc.register?.operatorCode) await asFiscal(c, printer, doc)
     return endFailed(doc, `The device could not say how it prints, so the receipt was not printed: ${e?.message}`)
   }
-  if (mode === 'text') return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text' }, sameAttempt(doc))
+  if (mode === 'text') return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text', ...itsDevice(doc, printer) }, sameAttempt(doc))
   if (!c.user.operatorCode && !doc.register?.operatorCode) return endFailed(doc, 'This user has no operator code, and a fiscal receipt names its operator.')
   return asFiscal(c, printer, doc, fiscal?.attemptedAt ? { 'fiscal.attemptedAt': null } : {})
 }
 
 /** The sale's receipt: fiscal or text, at most once. */
-export async function printSaleStep(c: RegisterContext, doc: any): Promise<any> {
-  const printer = c.printer
+export async function printSaleStep(c: RegisterContext, doc: any, printer = c.printer): Promise<any> {
   if (!printer) {
-    if (neverSent(doc)) return couldNotPrint(doc, NOTHING_SENT) // #1553: proved, so nobody is asked
+    if (neverSent(doc)) return couldNotPrint(doc, madeWithPrinterAway(doc) ? PRINTER_AWAY : NOTHING_SENT) // #1553: proved, so nobody is asked
     return setRegister(doc._id, { 'fiscal.state': 'unknown', receiptError: 'The fiscal device is no longer connected — check whether the receipt printed.' }, sameAttempt(doc))
   }
   if (doc.register?.fiscal?.mode === 'text') {
@@ -724,8 +722,8 @@ function reachedDeviceOrDrawer(doc: any): boolean {
  * Nor is one another run numbered since, or one with a УНП, whoever drew it: that one stays as it is, for its retry or its session's close (#1617). ⚠ A
  * sale this run numbered before its turn does go, and leaves a gap of one in CS (accepted, #1349).
  */
-export async function rollBack(doc: any): Promise<void> {
-  const gone = await Invoice.deleteOne({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc), 'register.unp': { $in: [null, ''] } }).exec()
+export async function rollBack(doc: any, only: Record<string, unknown> = {}): Promise<void> {
+  const gone = await Invoice.deleteOne({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc), 'register.unp': { $in: [null, ''] }, ...only }).exec()
   if (!gone.deletedCount && await Invoice.exists({ _id: doc._id, orgId: doc.orgId }).exec()) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
   await discardPendingTransfers(String(doc.orgId), doc.register?.transfersToConfirm)
 }
@@ -743,8 +741,7 @@ export async function giveWayToTheClose(doc: any, read = doc): Promise<never> {
 }
 
 /**
- * Run whatever the sale has not done yet, then mark it complete. Refuses — after removing the
- * document — only what failed before the sale reached the device or the drawer.
+ * Run whatever the sale has not done yet, then mark it complete. Refuses — after removing the document — only what failed before the sale reached the device or the drawer.
  *
  * ⚠ A session takes nothing new unless it is open, and the door's read says nothing about the moment after
  * it. So a sale looks at its session once it is written, as the close looks at the session's documents once
@@ -756,6 +753,7 @@ export async function giveWayToTheClose(doc: any, read = doc): Promise<never> {
 export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean; resumed?: boolean; kept?: boolean; leased?: any } = {}): Promise<any> {
   let doc: any = assertLeaseOurs(opts.leased, await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId) }).lean().exec())
   if (!doc) throw new RegisterRefusal(404, { message: 'Cash-register document not found' })
+  if (notStarted(doc)) await giveWayToACancel(doc, !!(opts.finishing || opts.resumed || opts.kept)) // FR-20.135, #1721
   if (!opts.finishing && notStarted(doc) && !(await sessionIsOpen(doc))) await (opts.kept ? keepUnsent : giveWayToTheClose)(doc)
 
   if (isPendingNumber(doc.invoiceNumber) && !numbersAfterStock(doc)) {
@@ -770,14 +768,15 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
   // One fiscal operation from the first command to the last, so a graceful stop cannot land
   // between "open receipt" and "close receipt" (FR-20.23). The device says how it prints in that turn.
   if (doc.register?.fiscal?.state === 'pending') {
-    const printer = c.printer
+    // #1712: made with the printer away, it prints when a person says that it has no receipt by hand (`kept`), never by its retry.
+    const printer = madeWithPrinterAway(doc) && !opts.kept ? null : c.printer
     doc = printer
       ? await printInTurn(printer, doc, async (fresh) => {
         if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await (opts.kept ? keepUnsent(fresh) : giveWayToTheClose(fresh, doc))
         const decided = assertOurs(fresh, await decideSaleMode(c, printer, fresh))
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
       }, { refuseOwedZ: opts.kept ? undefined : true, resumed: opts.resumed })
-      : await printSaleStep(c, doc)
+      : await printSaleStep(c, doc, null)
     assertDecided(doc)
   }
 
@@ -1286,85 +1285,6 @@ export async function releaseOrphanClaimsOfSession(orgId: string, sessionId: str
     { orgId: 1, register: 1 },
   ).lean().exec()
   for (const sale of claimed) await releaseOrphanClaims(sale)
-}
-
-/** A line of a storno's return: what it sold for, as FR-07 and the digest read `totalCost`, and what it cost apart. */
-interface ReturnedLine { productId: unknown; quantity: number; unitCost: number; totalCost: number; resolvedUnitCost: number }
-
-/**
- * The storno's return (D-7): the goods go back where they left from, at the cost they left at.
- *
- * The till restocked at the SALE price, which pulled `avgCost` towards the selling price. The
- * original dispatch recorded what each line cost when it left; the return brings it back at that
- * (`returnedUnitCost`), through `confirmMovement` like every movement. If the sale moved no stock,
- * neither does its storno. A crash after the return was created finds it again by the storno's id.
- * A part brings back what its own lines name, and nothing else (`partReturned`).
- *
- * ⚠ The cost goes in `resolvedUnitCost`, which stock, the layers and the valuation entry read, and
- * `unitCost` stays the price, as on every invoice-born line (#467). At cost there, FR-07 showed a
- * returned line's cost as its value, and the period's profit kept what the customer took back.
- */
-export async function returnStornoStock(userId: string, storno: any, original: any): Promise<string | undefined> {
-  const r = getRepos()
-  const existing: any[] = await StockMovement.find({ orgId: storno.orgId, invoiceId: storno._id, type: 'return' }).lean().exec()
-  if (existing.length) {
-    for (const m of existing) if (m.status === 'draft') await confirmMovement(String(m._id), r)
-    return String(existing[0]._id)
-  }
-  const dispatches: any[] = await StockMovement.find({
-    orgId: original.orgId, invoiceId: original._id, type: 'dispatch', status: 'completed',
-  }).lean().exec()
-  const orgId = String(storno.orgId)
-  let first: string | undefined
-  for (const d of dispatches) {
-    const lines: ReturnedLine[] = storno.register?.storno?.partial
-      ? await partReturned(orgId, d, storno, original.roundsLines === true)
-      : await Promise.all((d.lines || []).map(async (l: any) => {
-        const price = Number(l.unitCost) || 0
-        return {
-          productId: l.productId, quantity: l.quantity, unitCost: price, totalCost: movementLineValue(l.quantity, price, original.roundsLines === true),
-          resolvedUnitCost: await returnedUnitCost(orgId, String(l.productId), String(d.fromWarehouseId), [l], r),
-        }
-      }))
-    if (!lines.length) continue
-    const movement = await createNumberedMovement(r, String(storno.orgId), {
-      type: 'return',
-      status: 'draft',
-      date: new Date(),
-      toWarehouseId: d.fromWarehouseId,
-      ...(storno.contactId ? { contactId: storno.contactId } : {}),
-      invoiceId: storno._id,
-      lines,
-      totalAmount: round2(lines.reduce((s: number, l: any) => s + l.totalCost, 0)),
-      notes: `Storno ${storno.invoiceNumber} of ${original.invoiceNumber}`,
-      createdBy: userId,
-    })
-    await confirmMovement(movement.id, r)
-    first ??= movement.id
-  }
-  return first
-}
-
-/**
- * What a part brings back of one dispatch: the lines it names that left from there, at the cost that product left at.
- * A product the sale's dispatch does not carry (no stock kept on it) moved nothing, and comes back as nothing. Several
- * lines of one product are one cost, weighted, because which of them a part returns is not something the shelf knows.
- * Its price is its own line's, which is the sale's.
- */
-async function partReturned(orgId: string, dispatch: any, storno: any, rounds: boolean): Promise<ReturnedLine[]> {
-  const out: ReturnedLine[] = []
-  for (const l of storno.lines || []) {
-    if (!l.productId || (l.warehouseId && String(l.warehouseId) !== String(dispatch.fromWarehouseId))) continue
-    const left = (dispatch.lines || []).filter((x: any) => String(x.productId) === String(l.productId))
-    const quantity = left.reduce((s: number, x: any) => s + (Number(x.quantity) || 0), 0)
-    if (!(quantity > 0)) continue
-    const price = Number(l.unitPrice) || 0
-    out.push({
-      productId: l.productId, quantity: l.quantity, unitCost: price, totalCost: movementLineValue(l.quantity, price, rounds),
-      resolvedUnitCost: await returnedUnitCost(orgId, String(l.productId), String(dispatch.fromWarehouseId), left, getRepos()),
-    })
-  }
-  return out
 }
 
 /**

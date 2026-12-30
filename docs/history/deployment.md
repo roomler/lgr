@@ -35,3 +35,34 @@ kustomization.yaml` that puts a required `nodeAffinity` on every
 Deployment + StatefulSet. Hostname pins in `base/` are retained where
 the StatefulSet PVC uses node-local storage; the tier requirement is
 an *additional* constraint — both must match.
+
+## The test suite in five shards, by averaged times (2026-12-28, #1722)
+
+On 27 and 28 December three CI runs were cancelled at a shard's 20 minutes with no test failing. Measured on eight green
+runs of master (24 shards): the suite is about 44 minutes of a hosted 2-CPU runner (23 on 10 December), the longest of
+three shards took 15.8 to 19.3 minutes, and a shard's setup is half a minute. Three equal shards would be 15 each.
+
+- **The split was already by time**, but by the last run's alone. A runner is up to 25 % faster or slower than another
+  (0.77 to 1.17 of the median) and all files of a shard carry their runner's speed, so the next split gave a slow runner's
+  files too much room: shards meant to be equal held 11.7 to 17.2 minutes of work. The times are a moving average now.
+- **Five shards.** Replayed with the measured speeds, the longest shard is over 13 minutes in every run with three, in half
+  with four, in none with five (10.7 at the median). It costs about two billed minutes a run more than three
+  (47.4 to 49.5), one more than four.
+- **Each test file in exactly one shard** is checked after the shards, since each cuts the list for itself. Until then a
+  shard run again after master had left newer times could have cut at other borders, and nothing would have said so.
+
+## Master does not repeat a suite its tree already passed (2026-12-28, #1733)
+
+Since the suite runs in several shards, master ran it again after every merge: about 47 billed minutes and 11 to 19
+minutes before a deploy could start, though in the two weeks to 28 December 188 of 256 finished master runs had the tree of
+a pull request's run (the builds and the type-check already stood on it). The shortcut of 11 November (#653) was off for several shards
+because a shard's marker speaks for its own files alone.
+
+- **One question for all the shards**, asked by `same tree (ubuntu)` on master's first run of a commit. When a run passed
+  this tree, no shard starts, and `test (ubuntu, all shards)` is green and names that run. The release gate and the merge
+  scripts read the same names as before.
+- **The marker is left by `test (ubuntu, all shards)`**, after every shard passed and each test file ran in exactly one. It
+  names the tree and the runner image, and it counts only from a finished run of this repository, green at its first
+  attempt: seven of those 188 stood on a run that had failed or been run again, and would run everything.
+- **The measured times of the files are kept fresh by the runs that remain**: 75 of the 256, at least one on every day, the
+  longest gap 26 hours. The others leave the times as they are.

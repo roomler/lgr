@@ -34,7 +34,9 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { FencedImportItem, NodeState } from 'db/models'
 import { assertHomeIsHere, HomeElsewhereError, thisNode } from 'db/home/home'
+import { countWork } from '../../background/work-in-flight.js'
 import { logger } from '../../logger/logger.js'
+import { pieceOfRun, ServerStopsError } from '../../scheduler/registry.js'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
@@ -42,6 +44,7 @@ import { linkedFull } from '../replication/engine.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
 import { BSON } from '../replication/pages.js'
 import { finishRun, importMovement, importPlain, importSale, importSession, isListedByItsDocument, keyOf, noteListedMovements, record, type Ctx, type Outcome } from './fenced-import.service.js'
+import { FOR_A_PERSON, tallyOf } from './fenced-judge.js'
 import { KEPT_NAMED, type KeptSalesPage } from './kept-sales.service.js'
 import { readMoveBundle } from './move-bundle.js'
 import { MoveError } from './move.service.js'
@@ -97,9 +100,9 @@ async function stateOf(moveId: string): Promise<KeptImportState | null> {
   return row?.value?.state ? (row.value as KeptImportState) : null
 }
 
-/** What a run did not bring in, as a person is shown it: the first LISTED_MAX rows by kind and key. */
+/** What a run did not bring in, and what it brought in and a person still has to look at, as a person is shown it: the first LISTED_MAX rows by kind and key. */
 async function leftOf(runId: string) {
-  const rows = await FencedImportItem.find({ exportId: oid(runId), outcome: { $ne: 'imported' } }, { coll: 1, docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1 })
+  const rows = await FencedImportItem.find({ exportId: oid(runId), $or: [{ outcome: { $ne: 'imported' } }, FOR_A_PERSON] }, { coll: 1, docKey: 1, outcome: 1, reason: 1, detail: 1, number: 1 })
     .sort({ coll: 1, docKey: 1 })
     .limit(LISTED_MAX)
     .lean<Array<{ coll: string; docKey: string; outcome: string; reason?: string | null; detail?: string | null; number?: string | null }>>()
@@ -128,7 +131,7 @@ export async function keptOf(orgId: string) {
       // Only a re-seed that finished replaced the data; an aborted one put back what it held.
       done: phase?.phase === 'active',
       kept: phase?.kept ? { documents: phase.kept.documents ?? 0, onlyThere: phase.kept.onlyThere ?? 0, sales: phase.kept.sales ?? 0, salesNumbers: phase.kept.salesNumbers ?? [] } : null,
-      import: st ? { state: st.state, requestedAt: st.requestedAt, doneAt: st.doneAt ?? null, counts: st.counts ?? null, keptOnly: st.keptOnly ?? null, error: st.error ?? null } : null,
+      import: st ? { state: st.state, requestedAt: st.requestedAt, doneAt: st.doneAt ?? null, counts: st.counts ?? null, tally: st.counts ? tallyOf(st.counts) : null, keptOnly: st.keptOnly ?? null, error: st.error ?? null } : null,
       left: st ? await leftOf(moveId) : [],
     })
   }
@@ -250,6 +253,7 @@ export async function cloudKeptOf(orgId: string) {
       doneAt: st.doneAt ?? null,
       endedAt: st.endedAt ?? null,
       counts: st.counts ?? null,
+      tally: st.counts ? tallyOf(st.counts) : null,
       error: st.error ?? null,
       code: st.code ?? null,
       left: await leftOf(runId),
@@ -381,7 +385,7 @@ async function runKept(moveId: string, st: KeptImportState): Promise<{ counts: R
     if (doc.invoiceId || APPLIED.has(String(doc.status))) continue
     await handle('stockmovements', keyOf(doc._id), async () => ({ outcome: 'skipped', reason: 'kept_draft', detail: 'a movement that moved nothing on the site', ...(doc.movementNumber ? { number: String(doc.movementNumber) } : {}) }))
   }
-  const counts = await finishRun(orgId, runId, st.requestedBy)
+  const counts = await pieceOfRun('kept', () => finishRun(orgId, runId, st.requestedBy))
   return { counts, keptOnly }
 }
 
@@ -390,7 +394,7 @@ async function onceEach(ctx: Ctx) {
   const done = new Set(((await FencedImportItem.find({ exportId: ctx.runId }, { coll: 1, docKey: 1 }).lean()) as any[]).map(i => `${i.coll}|${i.docKey}`))
   return async (coll: string, docKey: string, run: () => Promise<Outcome>, sessionKey?: string): Promise<void> => {
     if (done.has(`${coll}|${docKey}`)) return
-    await record(ctx, coll, docKey, await run(), sessionKey)
+    await pieceOfRun('kept', async () => record(ctx, coll, docKey, await run(), sessionKey))
     done.add(`${coll}|${docKey}`)
   }
 }
@@ -514,7 +518,7 @@ async function runCloudKept(key: string, st: KeptImportState, fetchImpl: typeof 
     if (after !== undefined && next <= after) throw new Error('lgrai.app answered a page that does not move on.')
     after = next
   }
-  return { counts: await finishRun(orgId, runId, st.requestedBy), keptOnly: {} }
+  return { counts: await pieceOfRun('kept', () => finishRun(orgId, runId, st.requestedBy)), keptOnly: {} }
 }
 
 let running = false
@@ -548,6 +552,12 @@ export async function keptImportTick(now = new Date(), fetchImpl: typeof fetch =
       logger.warn({ orgId: st.orgId, moveId, source: cloud ? 'cloud' : 'reseed', counts, keptOnly }, 'Kept import: what was kept is in the books here, the rest listed for a person')
       return 1
     } catch (e: any) {
+      if (e instanceof ServerStopsError) {
+        // Let go of at once: the next process goes on with it, past every document that has its row.
+        await countWork('import', 'kept', () => NodeState.updateOne({ _id: row._id }, { $set: { 'value.leaseUntil': null } }))
+        logger.info({ orgId: st.orgId, moveId }, 'Kept import: this server stops; the next one goes on with it')
+        return 0
+      }
       if (e instanceof CloudTooOld) {
         // Not waited for: the run ends, out of the tick's reach, and its state says what a person does first.
         logger.warn({ orgId: st.orgId, moveId, code: e.code }, 'Kept import: lgrai.app is too old to answer; the run ends')

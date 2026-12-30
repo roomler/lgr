@@ -7,11 +7,12 @@
         <span class="text-overline text-medium-emphasis">{{ $t('invoicing.documentType') }}</span>
         <v-btn-toggle
           v-if="!isEdit"
-          v-model="apiType"
+          :model-value="apiType"
           mandatory
           density="comfortable"
           variant="outlined"
           divided
+          @update:model-value="pickType"
         >
           <v-btn v-for="t in TYPES" :key="t" :value="t" size="small">{{ $t(`invoicing.docType.${t}`) }}</v-btn>
         </v-btn-toggle>
@@ -31,6 +32,7 @@ import { useRoute, useRouter } from 'vue-router'
 import DocumentForm from '../components/document-form/DocumentForm.vue'
 import { DOCUMENT_CONFIGS } from '../composables/document-form/configs'
 import { useDocumentRouteKey } from '../composables/document-form/useDocumentRouteKey'
+import { newDocumentType } from '../composables/document-form/kept-type'
 import { handOverDocument, takeHandedDocument } from '../composables/document-form/document-preread'
 import type { DocType } from '../composables/document-form/types'
 import { getDocument } from '../api/documents'
@@ -53,7 +55,8 @@ const apiType = ref<PurchaseApiType>('invoice')
 const ready = ref(false)
 
 function typeFromQuery(): PurchaseApiType {
-  const q = String(route.query.type || '')
+  // #1793: a kept document is what its entry says, though its address may not.
+  const q = newDocumentType(route.query, 'incoming')
   return (TYPES as string[]).includes(q) ? (q as PurchaseApiType) : 'invoice'
 }
 
@@ -80,6 +83,14 @@ async function resolveType() {
     apiType.value = typeFromQuery()
   }
   ready.value = true
+}
+
+/**
+ * The type buttons over a new document. The address moves first and the form follows it (the watch on the type below), so
+ * the open form asks about what was typed in it, as on any leave (#1801): another type is another document.
+ */
+function pickType(type: PurchaseApiType) {
+  void router.replace({ query: { ...route.query, type: type === 'invoice' ? undefined : type } })
 }
 
 onMounted(resolveType)

@@ -380,6 +380,27 @@ pub(crate) fn system_tar() -> Result<PathBuf> {
     }
 }
 
+/// Whether `a` and `b`, or what is there of their paths, lie on one disk (a volume, on Windows). Unknown is yes.
+pub fn same_disk(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    fn disk(p: &Path) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        p.ancestors().find_map(|p| std::fs::metadata(p).ok()).map(|m| m.dev())
+    }
+    #[cfg(windows)]
+    fn disk(p: &Path) -> Option<Vec<u16>> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut volume = vec![0u16; 1024];
+        // SAFETY: both buffers live through the call, and the second's length is the one given.
+        (unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(wide.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) } != 0).then_some(volume)
+    }
+    match (disk(a), disk(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
 /// Unpack `bundle` into `into` (a fresh directory). GNU tar and bsdtar both refuse a member that is
 /// absolute or climbs out with `..`; what they let through is checked by [`verify_home`] anyway.
 fn unpack(bundle: &Path, into: &Path) -> Result<()> {
@@ -1725,6 +1746,14 @@ mod tests {
         // A version's own home answers for itself, whatever else is installed.
         let old = t.path().join(VERSIONS_DIR).join("0.1.0");
         assert_eq!(runtime_bin(&old), old.join("bin"));
+    }
+
+    #[test]
+    fn two_folders_of_one_disk_are_on_one_disk_there_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(same_disk(dir.path(), &dir.path().join("not").join("there")));
+        #[cfg(target_os = "linux")]
+        assert!(!same_disk(dir.path(), Path::new("/proc/self")));
     }
 
     #[test]

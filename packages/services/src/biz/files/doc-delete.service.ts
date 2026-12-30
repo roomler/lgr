@@ -1,5 +1,6 @@
+import { errorWords } from '../duplicate-words.js'
 import { stornoDeliveriesOfDocument } from '../deliveries/delivery.service.js'
-import { DocFile, File as FileModel, Invoice, StockMovement, Product, StockLevel } from 'db/models'
+import { DocFile, Invoice, StockMovement, Product, StockLevel } from 'db/models'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { reverseInvoiceStockMovement } from '../invoicing.service.js'
@@ -8,6 +9,7 @@ import { releaseReceiptLinks } from '../receipt-bill.service.js'
 import { releaseDispatchLinks } from '../dispatch-invoice.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { isImmutableRegisterDocument, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
+import { isImportedDocument } from '../cash-register/imported-document.js'
 import { freezeRefusal } from '../cash-register/payment-receipt.service.js'
 import { removalReversalNote } from 'config/movement-notes'
 import type { IStockMovement } from 'dal/entities'
@@ -19,9 +21,9 @@ import { createNumberedMovement } from '../movement-number.js'
 import { inTransaction } from '../transaction.js'
 import { averagesOf } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
+import { unmarkByHand } from './doc-keep.js'
 import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
-import { trashDocumentFile } from './doc-store.service.js'
-import { toStored } from './stored-path.js'
+import { removeDocument } from './doc-trash.js'
 
 /**
  * Files app — batch removal of uploaded documents WITH rollback of everything their commit
@@ -119,7 +121,7 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
 
   // ── invoices + movements this document booked ──
   for (const id of ids) {
-    const inv: any = await Invoice.findOne({ orgId, _id: id }).select('invoiceNumber type status total issueDate createdAt register.origin register.stornoState').lean()
+    const inv: any = await Invoice.findOne({ orgId, _id: id }).select('invoiceNumber type direction reference statusHistory status total issueDate createdAt register.origin register.stornoState').lean()
     if (inv) {
       const stale = uploadedAt && inv.createdAt && new Date(inv.createdAt) < uploadedAt
       if (stale) plan.provenanceMismatch = true
@@ -142,17 +144,21 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
           action = 'skip'
         }
       }
+      if (action === 'void' && inv.direction === 'outgoing' && isImportedDocument(inv) && /^\d+$/.test(String(inv.reference ?? '')) && String(inv.invoiceNumber).endsWith(`-${inv.reference}`)) plan.warnings.push(numberStaysTaken(inv.invoiceNumber))
       plan.invoices.push({
         id: String(inv._id), number: inv.invoiceNumber, status: inv.status, total: inv.total, issueDate: dstr(inv.issueDate),
         action,
       })
       continue
     }
+    // #1763: a person entered it, and the file is only kept with it: it stays, whatever else goes.
+    const hand = (doc.handIds ?? []).some((h: unknown) => String(h) === id)
     const mv: any = await StockMovement.findOne({ orgId, _id: id }).select('movementNumber type status date lines createdAt invoiceId reversedBy').lean()
     if (mv) {
-      const stale = uploadedAt && mv.createdAt && new Date(mv.createdAt) < uploadedAt
+      const stale = !hand && uploadedAt && mv.createdAt && new Date(mv.createdAt) < uploadedAt
+      if (hand) plan.warnings.push(`${mv.movementNumber}: entered by hand, it stays as it is`)
       if (stale) plan.provenanceMismatch = true
-      let action: DocDeleteAction = mv.status === 'cancelled' || mv.reversedBy ? 'already_reversed' : !opts.rollback ? 'skip' : stale && !opts.force ? 'skip' : 'reverse'
+      let action: DocDeleteAction = hand ? 'skip' : mv.status === 'cancelled' || mv.reversedBy ? 'already_reversed' : !opts.rollback ? 'skip' : stale && !opts.force ? 'skip' : 'reverse'
       // FR-22 §5.4: a live document that took this movement as its stock — a bill made from the
       // receipt (`stockSource`, FR-22.31), an invoice converted from the note — moved nothing
       // itself. Reversing the movement under it would leave that document standing on goods
@@ -325,6 +331,15 @@ async function voidInvoice(orgId: string, userId: string, invId: string): Promis
   await stornoDeliveriesOfDocument(orgId, invId, userId)
 }
 
+/** #1812: a removal of which a newer version came while it took back the bookings; #1818: or left them standing. */
+export const newerStays = (docNumber: string) => `${docNumber}: a newer version of it was uploaded meanwhile, and stays as a document that is not booked`
+export const newerStaysBooked = (docNumber: string) => `${docNumber}: a newer version of it was uploaded meanwhile, and stays; what was booked before was not taken back`
+/** #1818: what of its paper's file the person has to know of. */
+export const fileDamaged = (docNumber: string) => `${docNumber}: its file was damaged, and is in the trash folder as it was`
+export const fileNotTrashed = (docNumber: string) => `${docNumber}: file bytes could not be moved to the trash folder`
+/** #1818: a sale of its own number (`persist.ts#numberTaken`). Said in the plan, before it is done. */
+export const numberStaysTaken = (number: string) => `${number}: it is voided and keeps its number, so this document cannot be imported again`
+
 /** Plan only — reads nothing but the manifest. */
 export async function planDeleteDocFiles(orgId: string, docFileIds: string[], opts: DocDeleteOptions = {}): Promise<DocDeleteResult> {
   return deleteDocFiles(orgId, '', docFileIds, { ...opts, execute: false })
@@ -376,12 +391,14 @@ export async function deleteDocFiles(
           await Product.updateOne({ orgId, _id: p.id } as any, { $set: { isActive: false, deactivatedAt: new Date() } })
           deactivated.push(p.sku || p.id)
         }
-        const trashed = await trashDocumentFile(orgId, doc).catch(() => null)
-        if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
-        // The File row follows the bytes into the trash, where a wrong deletion is recovered from (#180).
-        else if (doc.fileId) await FileModel.updateOne({ orgId, _id: doc.fileId } as any, { $set: { storagePath: toStored(trashed) } })
         // HARD delete: the unique {orgId,docType,docNumber} index must not block a corrected re-upload.
-        await DocFile.deleteOne({ orgId, _id: plan.docFileId } as any)
+        const standing = [...plan.invoices, ...plan.movements].filter(b => b.action === 'skip').map(b => b.id)
+        const { trashed, newer, damaged } = await removeDocument(orgId, doc, standing)
+        // ⚠ Not of a newer version: its row still names the delivery entered by hand.
+        if (!newer) await unmarkByHand(orgId, userId, doc)
+        if (newer) warnings.push((standing.length ? newerStaysBooked : newerStays)(plan.docNumber))
+        else if (damaged) warnings.push(fileDamaged(plan.docNumber))
+        else if (!trashed) warnings.push(fileNotTrashed(plan.docNumber))
         deleted.push(plan.docNumber)
         createAuditEntry({
           orgId, userId, action: 'delete', module: 'files', entityType: 'DocFile', entityId: plan.docFileId, entityName: plan.originalName,
@@ -394,7 +411,7 @@ export async function deleteDocFiles(
         })
       })
     } catch (e: any) {
-      warnings.push(e instanceof DocFileBusyError || e instanceof DocClaimLostError ? e.message : `${planned.docNumber}: ${String(e?.message || e)}`)
+      warnings.push(e instanceof DocFileBusyError || e instanceof DocClaimLostError ? e.message : `${planned.docNumber}: ${errorWords(e)}`)
     } finally {
       onProgress?.(++done, plans.length, planned.docNumber)
     }

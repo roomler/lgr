@@ -75,6 +75,8 @@ export interface IPayrollRun extends Document {
   ledger?: 'shadow'
   /** The date the law's parameters were read on, `YYYY-MM-DD`. */
   parametersAsOf?: string
+  /** #1814: the period and the currency the stored amounts were calculated for. Approval needs them to be the run's own. */
+  calculatedFor?: { from: Date; to: Date; currency: string }
   sealedItems: IPayrollRunSealedItem[]
   /** The month's обр. 6 as filed, one sealed JSON: it names the person who files it. */
   filed?: string
@@ -172,6 +174,7 @@ const payrollRunSchema = new Schema<IPayrollRun>(
     source: { type: String, enum: ['engine', 'imported'] },
     ledger: { type: String, enum: ['shadow'] },
     parametersAsOf: String,
+    calculatedFor: { type: new Schema({ from: Date, to: Date, currency: String }, { _id: false }) },
     sealedItems: [payrollRunSealedItemSchema],
     filed: String,
     fileVersion: String,

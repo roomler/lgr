@@ -41,6 +41,8 @@ export interface StatusStep {
 export interface LineConfig {
   /** Emit a `discount` key and apply discount-aware tax math. */
   hasDiscount: boolean
+  /** #1784: only on a line that has one, and the request speaks of discounts only while the document has or had one (a bill). */
+  discountWhereGiven?: boolean
   /** Emit an `accountId` key (sales invoice only). */
   hasAccountId: boolean
   /** Emit `unit || 'pcs'` (true) vs the raw `unit` value (false → sales invoice). */
@@ -51,6 +53,8 @@ export interface LineConfig {
 export interface TotalsConfig {
   /** Render the discount row in the totals card. */
   showDiscountRow: boolean
+  /** #1784: the totals card always offers the discount of the whole document (a bill). Another type shows it only on a document that has one. */
+  takesWholeDiscount?: boolean
   /** Emit a top-level `discountTotal` (sales invoice and the credit/debit notes). */
   emitDiscountTotal: boolean
   /** Emit a top-level `taxTotal` (sales invoice only). */

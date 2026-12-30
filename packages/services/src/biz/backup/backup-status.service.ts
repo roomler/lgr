@@ -18,7 +18,8 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { config } from 'config'
-import { BackupRun } from 'db/models'
+import { BackupRun, type IBackupRoom } from 'db/models'
+import { toldRuns } from './backup-runner.service.js'
 import type {
   DigestArchiveTrigger,
   DigestBackups,
@@ -145,6 +146,24 @@ export async function readBackupStatus(maxAgeHours = config.backup.statusMaxAgeH
   return out
 }
 
+export interface RoomTold extends IBackupRoom {
+  /** `short`: the disk has room for fewer nights than are set. `none`: the last night, or the backup before an update, found none. */
+  state: 'short' | 'none'
+  of: 'night' | 'update'
+}
+
+/**
+ * #1790: what is to be said of the room for an organisation's backups on its own server, or null: by its last night or backup before an update.
+ * What a person asked for by hand is told where they asked.
+ */
+export async function roomTold(orgId: string): Promise<RoomTold | null> {
+  const run: any = await BackupRun.findOne({ orgId, room: { $exists: true }, claimKey: { $not: /^manual-/ }, status: { $ne: 'running' } }).sort({ startedAt: -1 }).lean().exec()
+  if (!run) return null
+  const of = String(run.claimKey).startsWith('pre-update-') ? 'update' : 'night'
+  if (run.status === 'failed' && run.reasonCode === 'no_room') return { ...run.room, state: 'none', of }
+  return run.room.fits < run.room.keep ? { ...run.room, state: 'short', of } : null
+}
+
 /**
  * This org's own most recent Layer-2 bundle run.
  *
@@ -159,11 +178,13 @@ export async function readBackupStatus(maxAgeHours = config.backup.statusMaxAgeH
  */
 export async function readOrgBackupRun(orgId: string): Promise<DigestOrgBackupRun | undefined> {
   try {
-    const run: any = await BackupRun.findOne({ orgId })
+    const held: any = await BackupRun.findOne({ orgId })
       .sort({ startedAt: -1 })
       .lean()
       .exec()
-    if (!run) return undefined
+    if (!held) return undefined
+    // As the page tells it (#1744): one whose server ended does not go on saying that it is running.
+    const run: any = toldRuns([held])[0]
 
     const started = new Date(run.startedAt).getTime()
     return {
@@ -174,6 +195,8 @@ export async function readOrgBackupRun(orgId: string): Promise<DigestOrgBackupRu
       documentCount: run.documentCount || undefined,
       sha256: run.sha256 || undefined,
       reason: run.reason || undefined,
+      ...(run.reasonCode === 'no_room' ? { noRoom: run.room ?? {} } : {}),
+      ...(run.status !== held.status ? { serverEnded: true } : {}),
       attempts: run.attempts || undefined,
       maxAttempts: config.backup.maxAttemptsPerDay,
       emailed: run.emailed,
@@ -294,7 +317,7 @@ export async function readOrgRestores(orgId: string, from: Date, to: Date): Prom
 
     return rows.map((r): DigestRestore => ({
       mode: r.mode === 'replace' ? 'replace' : r.mode === 'merge' ? 'merge' : 'inspect',
-      status: r.status === 'completed' ? 'completed'
+      status: r.status === 'completed' || r.status === 'incomplete' ? r.status
         : r.status === 'rolled_back' ? 'rolled_back'
         : r.status === 'failed' ? 'failed'
         : 'running',

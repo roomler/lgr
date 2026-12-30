@@ -32,7 +32,11 @@
             <v-btn v-cap="'servers.manage'" size="small" color="error" variant="tonal" prepend-icon="mdi-delete-outline" data-test="old-copy-ask" @click="askOldCopy">{{ $t('serverStatus.oldCopy.action') }}</v-btn>
           </template>
           <p v-else-if="oldCopySaid.state === 'moving'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.moving') }}</p>
-          <p v-else-if="oldCopySaid.state === 'fenced'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
+          <template v-else-if="oldCopySaid.state === 'fenced'">
+            <p class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.fenced') }}</p>
+            <p v-for="line in oldCopySaid.sent" :key="line" class="text-body-2 mb-2" data-test="old-copy-sent">{{ line }}</p>
+            <LeftOutList v-if="oldCopySaid.leftOutUrl" :url="oldCopySaid.leftOutUrl" class="mb-2" />
+          </template>
           <p v-else-if="oldCopySaid.state === 'nothing_here'" class="text-body-2 mb-2">{{ $t('serverStatus.oldCopy.nothingHere') }}</p>
           <template v-if="oldCopySaid.last">
             <div class="text-subtitle-2 mt-3">{{ $t('serverStatus.oldCopy.lastTitle') }}</div>
@@ -145,6 +149,13 @@
                 <dt>{{ $t('serverStatus.home') }}</dt><dd>{{ s.org.home?.here ? $t('serverStatus.homeHere', { state: s.org.home.state }) : $t('serverStatus.homeElsewhere') }}</dd>
                 <dt>{{ $t('serverStatus.numbering') }}</dt><dd>{{ s.org.home?.numberingLocked ? $t('servers.numberingLocked') : $t('serverStatus.numberingOpen') }}</dd>
                 <dt>{{ $t('serverStatus.backup') }}</dt><dd>{{ s.org.lastBackupAt ? when(s.org.lastBackupAt) : $t('servers.alarm.backup_none') }}</dd>
+                <template v-if="backupRoom">
+                  <dt>{{ $t('serverStatus.backupRoom') }}</dt>
+                  <dd :class="backupRoom.none ? 'text-error' : 'text-warning'" data-test="server-backup-room">
+                    {{ backupRoom.title }}
+                    <div class="text-caption text-medium-emphasis">{{ backupRoom.hint }}</div>
+                  </dd>
+                </template>
                 <dt>{{ $t('serverStatus.licence') }}</dt><dd>{{ licenceText }}</dd>
                 <dt>{{ $t('serverStatus.desktops') }}</dt><dd>{{ $t('serverStatus.desktopsText', { online: s.org.desktops.online, active: s.org.desktops.active }) }}</dd>
               </dl>
@@ -205,7 +216,7 @@
                   {{ run.import.state === 'done' ? $t('serverStatus.kept.done', { when: when(run.import.doneAt) }) : run.import.state === 'running' ? $t('serverStatus.kept.running') : $t('serverStatus.kept.requested') }}
                 </p>
                 <v-alert v-if="run.import.error" type="warning" variant="tonal" density="compact" class="mb-2">{{ $t('serverStatus.kept.error', { error: run.import.error }) }}</v-alert>
-                <p v-if="run.import.counts" class="text-body-2 mb-1">{{ keptCounts(run.import.counts) }}</p>
+                <p v-if="run.import.tally" class="text-body-2 mb-1">{{ keptCounts(run.import.tally, $t) }}</p>
                 <p v-if="run.import.keptOnly && Object.keys(run.import.keptOnly).length" class="text-caption text-medium-emphasis mb-2">
                   {{ $t('serverStatus.kept.keptOnly', { list: Object.entries(run.import.keptOnly).map(([k, n]) => `${k} ${n}`).join(', ') }) }}
                 </p>
@@ -234,7 +245,7 @@
               <div v-for="run in keptCloudRuns" :key="run.runId" class="mt-2" data-test="kept-cloud-run">
                 <p class="text-body-2 mb-1">{{ run.said.state }}</p>
                 <v-alert v-if="run.said.error" type="warning" variant="tonal" density="compact" class="mb-2">{{ run.said.error }}</v-alert>
-                <p v-if="run.counts" class="text-body-2 mb-1">{{ keptCounts(run.counts) }}</p>
+                <p v-if="run.tally" class="text-body-2 mb-1">{{ keptCounts(run.tally, $t) }}</p>
                 <v-table v-if="run.rows.length" density="compact" data-test="kept-cloud-left">
                   <thead><tr><th>{{ $t('serverStatus.kept.leftTitle') }}</th><th>{{ $t('serverStatus.kept.reasonHeader') }}</th></tr></thead>
                   <tbody>
@@ -350,7 +361,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDateTime } from 'ui-shared/format'
+import { formatDateTime, formatNumber } from 'ui-shared/format'
 import { computed, onMounted, onBeforeUnmount, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -358,10 +369,12 @@ import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
+import LeftOutList from './LeftOutList.vue'
+import { roomLine } from '../admin/backup-room-line'
 import { updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
-import { keptCloudLeft, keptCloudRefusal, keptCloudRun, type KeptCloudRun } from './kept-cloud'
-import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopyShown, type OldCopy } from './old-copy-card'
+import { keptCloudLeft, keptCloudRefusal, keptCloudRun, keptCounts, type KeptCloudRun } from './kept-cloud'
+import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopySent, oldCopyShown, type OldCopy } from './old-copy-card'
 
 /**
  * A master's own status page (FR-20.98, FR-20.50, plan step P3-8b): on the server, for the org's
@@ -416,6 +429,9 @@ const retention = computed(() => {
   if (r.reason === 'command_failed') parts.push(t('serverStatus.oplogRetentionCommandFailed'))
   return { text: parts.join(' · '), alarm: r.kept !== true || r.reason != null || error != null, error }
 })
+
+/** #1790: room on the disk for fewer nights than are set, or for none. */
+const backupRoom = computed(() => (s.value?.org?.backupRoom ? roomLine(s.value.org.backupRoom, t) : null))
 
 const diskText = computed(() => {
   const d = s.value?.supervisor?.disk
@@ -580,10 +596,6 @@ const keptDialog = ref(false)
 const askingKept = ref(false)
 const keptError = ref('')
 const keptRun = ref<any | null>(null)
-function keptCounts(c: Record<string, number>) {
-  const sum = (prefix: string) => Object.entries(c).filter(([k]) => k === prefix || k.startsWith(`${prefix}:`)).reduce((n, [, v]) => n + v, 0)
-  return t('serverStatus.kept.counts', { imported: sum('imported'), skipped: sum('skipped'), failed: sum('failed') })
-}
 function keptReason(l: any) {
   return l.reason && te(`serverStatus.kept.reason.${l.reason}`) ? t(`serverStatus.kept.reason.${l.reason}`) : (l.detail ?? l.reason ?? '—')
 }
@@ -659,6 +671,8 @@ const oldCopySaid = computed(() => {
   const { open, last } = copy
   return {
     state: copy.state,
+    sent: oldCopySent(copy.sent, t, formatNumber),
+    leftOutUrl: copy.sent?.leftOut ? `/org/${appStore.currentOrg?.id}/server/old-copy/left-out` : null,
     open: open ? { line: oldCopyLine(open, t, when), tried: oldCopyLastTry(open.reportTry, t, when) } : null,
     last: last
       ? {

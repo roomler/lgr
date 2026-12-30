@@ -310,8 +310,9 @@ import {
 } from '../composables/movement-actions'
 import { billHref, saleHref } from '../composables/movement-links'
 import {
-  confirmMovement as confirmStockMovement, deleteMovement, getMovement, type MovementReverted, type StockMovementDetail,
+  deleteMovement, getMovement, type MovementReverted, type StockMovementDetail,
 } from '../api/movements'
+import { confirmMovement as confirmStockMovement } from '../composables/confirm-delivery'
 import { listProducts } from '../api/products'
 import { listProductCategories } from '../api/product-categories'
 import { listWarehouses } from '../api/warehouses'
@@ -320,7 +321,7 @@ interface Item { _id: string; number?: string; type: string; date: string; fromW
 interface Warehouse { _id: string; name: string; isExternal?: boolean }
 const { t } = useI18n()
 const appStore = useAppStore()
-const { showSuccess, showError } = useSnackbar()
+const { showSuccess, showError, withdraw } = useSnackbar()
 const { formatCurrency } = useCurrency()
 
 /**
@@ -469,11 +470,10 @@ async function handleKanbanMove(itemId: string, from: string, to: string) {
     if (!item || !writesMovement(item)) return
     try {
       // FR-04 (#11): same createCount opt-in as the list/form confirm actions.
-      await confirmStockMovement(itemId, item.type === 'adjustment' ? { createCount: true } : {})
-      showSuccess(t('common.completedSuccessfully'))
+      showSuccess(t(await confirmStockMovement(itemId, item.type === 'adjustment' ? { createCount: true } : {})))
       await fetchItems()
     } catch (e: any) {
-      showError(e?.response?.data?.message || t('common.operationFailed'))
+      showError(stockRefusalMessage(e, t))
     }
   }
 }
@@ -608,9 +608,11 @@ watch(selectedProducts, (prods) => {
 async function confirmMovement(item: Item) {
   try {
     // FR-04 (#11): manual adjustments auto-create their completed inventory count.
-    await confirmStockMovement(item._id, item.type === 'adjustment' ? { createCount: true } : {})
+    const done = await confirmStockMovement(item._id, item.type === 'adjustment' ? { createCount: true } : {})
     await fetchItems()
-    showSuccess(t('common.completedSuccessfully'))
+    // #1763: asked again and answered: that nothing was booked is no longer true.
+    withdraw(t('warehouse.refusals.delivery_booked'))
+    showSuccess(t(done))
   } catch (e: any) {
     showError(stockRefusalMessage(e, t))
   }

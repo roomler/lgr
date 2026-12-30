@@ -1442,8 +1442,23 @@ impl Supervisor {
                                 Some((socket, secret)) => {
                                     tokio::spawn(async move {
                                         let answer = match crate::control::call(&socket, &secret, "POST", "/backup", Duration::from_secs(2 * 3600)).await {
+                                            Ok((code, body)) => backup_answer(code, &body),
+                                            Err(e) => Response::error(format!("{e:#}")),
+                                        };
+                                        let _ = reply.send(answer);
+                                    });
+                                }
+                            }
+                        }
+                        // #1799: old backups may give way for it, each removal waited for: off this loop.
+                        Request::UpdateRoom { peak, stays } => {
+                            match self.api_control() {
+                                None => { let _ = reply.send(Response::error("the API is not running: it cannot say how much room there is")); }
+                                Some((socket, secret)) => {
+                                    tokio::spawn(async move {
+                                        let answer = match crate::control::call(&socket, &secret, "POST", &format!("/backup/room?peak={peak}&stays={stays}"), Duration::from_secs(110)).await {
                                             Ok((200, body)) => Response::status(serde_json::from_str(&body).unwrap_or_default()),
-                                            Ok((code, body)) => Response::error(format!("the backup failed ({code}): {}", body.chars().take(2000).collect::<String>())),
+                                            Ok((code, _)) => Response::error(format!("the API does not say how much room there is ({code})")),
                                             Err(e) => Response::error(format!("{e:#}")),
                                         };
                                         let _ = reply.send(answer);
@@ -1574,6 +1589,17 @@ where
     code
 }
 
+/// The API's answer to a backup. One that failed names each organisation and why (`runs`), whatever its code:
+/// passed on whole, so that who asked says it in words (#1799).
+fn backup_answer(code: u16, body: &str) -> Response {
+    let said: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    match said {
+        Some(said) if code == 200 || said["runs"].is_array() => Response::status(said),
+        None if code == 200 => Response::status(serde_json::Value::Null),
+        _ => Response::error(format!("the backup failed ({code}): {}", body.chars().take(2000).collect::<String>())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1621,6 +1647,17 @@ mod tests {
         spec.args = vec!["--exact".into(), "supervisor::tests::child_sleeps".into(), "--ignored".into()];
         spec.env.insert("LGR_SERVER_TEST_SLEEP".into(), "1".into());
         spec
+    }
+
+    #[test]
+    fn a_backup_that_failed_is_passed_on_with_whose_and_why() {
+        let runs = r#"{"ok":false,"runs":[{"slug":"one","status":"failed","reason":"no room"}]}"#;
+        let said = backup_answer(500, runs);
+        assert!(said.ok && said.status.as_ref().unwrap()["runs"][0]["reason"] == "no room" && said.status.unwrap()["ok"] == false);
+        assert!(backup_answer(200, r#"{"ok":true,"runs":[]}"#).ok);
+        let broken = backup_answer(500, r#"{"code":"x"}"#);
+        assert_eq!((broken.ok, broken.error.as_deref()), (false, Some(r#"the backup failed (500): {"code":"x"}"#)));
+        assert!(!backup_answer(502, "no").ok);
     }
 
     #[test]
