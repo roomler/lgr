@@ -64,7 +64,7 @@ import { VCombobox, VSelect } from 'vuetify/components'
 import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption } from '../composables/usePriceOptions'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, parseTypedPrice, roundPrice } from '../composables/price-precision'
 import { latestOnly } from '../composables/latest-only'
-import { PRICE_LOOKUP_DELAY_MS, waitingPriceLookup } from '../composables/price-lookups'
+import { PRICE_LOOKUP_DELAY_MS, priceQuestion, waitingPriceLookup } from '../composables/price-lookups'
 
 const props = withDefaults(defineProps<{
   modelValue: number
@@ -86,6 +86,11 @@ const props = withDefaults(defineProps<{
    * Select-price icon beside it) can be chosen; a price already on the line still shows as it is.
    */
   typed?: boolean
+  /**
+   * #1833: the line has its answer to this very question already (`answered`), from this field before its row was
+   * scrolled away. Drawn again, it asks nothing until it is opened or its question changes.
+   */
+  answered?: boolean
 }>(), {
   currency: 'EUR',
   quantity: 1,
@@ -103,6 +108,8 @@ const emit = defineEmits<{
    * `update:modelValue` cannot say so: a resolved price arrives by it too.
    */
   'chosen': []
+  /** The resolved price for this question (`priceQuestion`) is on the line, or there is none. */
+  'answered': [question: string]
 }>()
 
 const { t, locale } = useI18n()
@@ -172,6 +179,7 @@ async function loadOptions() {
     return
   }
   loading.value = true
+  const question = priceQuestion(props.productId, props.contactId, props.quantity)
   const answer = await lookup(props.orgUrl, props.productId, props.contactId, props.quantity, props.all)
   // A newer lookup owns the options and the spinner.
   if (!answer.latest) return
@@ -182,6 +190,7 @@ async function loadOptions() {
   // Auto-select the resolved option and emit its price
   await nextTick()
   autoSelectResolved()
+  emit('answered', question)
 }
 
 /**
@@ -198,6 +207,7 @@ function lookupNow(): Promise<void> {
   return deferred() ? Promise.resolve() : loadOptions()
 }
 function lookupAfterTyping() {
+  answeredBefore = false
   if (deferred()) return
   if (quantityTimer) clearTimeout(quantityTimer)
   quantityTimer = setTimeout(() => { void lookupNow() }, PRICE_LOOKUP_DELAY_MS)
@@ -327,7 +337,9 @@ function onValueClick() {
  * of options as it opened, none of which could change a price. A line that applies the resolved price asks at once.
  */
 const opened = ref(false)
-const deferred = () => !props.autoApplyResolved && !opened.value
+/** Only as drawn: after a change of the article, the customer or the quantity it is a field like any other. */
+let answeredBefore = props.answered
+const deferred = () => (!props.autoApplyResolved || answeredBefore) && !opened.value
 function onFocused(focused: boolean) {
   if (!focused || opened.value) return
   opened.value = true
@@ -339,12 +351,17 @@ function maybeLoad() {
 }
 
 // Watch for prop changes that should trigger re-fetch + auto-select
-watch(() => props.productId, maybeLoad)
-watch(() => props.contactId, maybeLoad)
-watch(() => props.all, maybeLoad)
+function askAgain() {
+  answeredBefore = false
+  maybeLoad()
+}
+
+watch(() => props.productId, askAgain)
+watch(() => props.contactId, askAgain)
+watch(() => props.all, askAgain)
 watch(() => props.quantity, lookupAfterTyping, { flush: 'post' })
 // A line that starts applying the resolved price (a change of contact re-resolves every line) asks now.
-watch(() => props.autoApplyResolved, (on) => { if (on) void loadOptions() })
+watch(() => props.autoApplyResolved, (on) => { if (on) { answeredBefore = false; void loadOptions() } })
 
 onMounted(maybeLoad)
 </script>
