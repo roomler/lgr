@@ -68,7 +68,7 @@ import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption 
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, readPrice, roundPrice } from '../composables/price-precision'
 import { useTypedText } from '../composables/typed-figures'
 import { latestOnly } from '../composables/latest-only'
-import { PRICE_LOOKUP_DELAY_MS, waitingPriceLookup } from '../composables/price-lookups'
+import { PRICE_LOOKUP_DELAY_MS, priceAsked, waitingPriceLookup } from '../composables/price-lookups'
 
 const props = withDefaults(defineProps<{
   modelValue: number
@@ -180,7 +180,13 @@ function typeColor(type?: string) {
 const lookup = latestOnly((signal, orgUrl: string, productId: string, contactId: string | undefined, quantity: number | undefined, all: boolean) =>
   fetchPriceOptions(orgUrl, productId, contactId, quantity, all, signal))
 
-async function loadOptions() {
+/** Which question a save waits for (#1895): the latest, and none once the person gave the price or the line is gone. */
+let question = 0
+function loadOptions(): Promise<void> {
+  const mine = ++question
+  return priceAsked(readOptions, () => mine === question && !!props.autoApplyResolved)
+}
+async function readOptions() {
   if (!props.productId) {
     lookup.cancel()
     loading.value = false
@@ -198,6 +204,7 @@ async function loadOptions() {
   // Auto-select the resolved option and emit its price
   await nextTick()
   autoSelectResolved()
+  if (answer.value.failed) throw new Error('no answer')
 }
 
 /**
@@ -222,6 +229,7 @@ function lookupAfterTyping() {
 onBeforeUnmount(() => {
   if (quantityTimer) clearTimeout(quantityTimer)
   stopWaiting?.()
+  question++
   lookup.cancel()
 })
 
@@ -306,7 +314,7 @@ function onValueChange(val: any) {
   if (price === null || Number.isNaN(price) || price < 0) return
 
   wrong.clear()
-  emit('chosen')
+  gaveIt()
   emit('update:modelValue', price)
 
   // Build full price explanation chain
@@ -367,7 +375,11 @@ function onFocused(focused: boolean) {
  */
 function keepTyped() {
   const typed = readPrice(field.value?.$el?.querySelector('input')?.value)
-  if (props.typed && typed !== null && !Number.isNaN(typed) && roundPrice(typed) === props.modelValue) emit('chosen')
+  if (props.typed && typed !== null && !Number.isNaN(typed) && roundPrice(typed) === props.modelValue) gaveIt()
+}
+function gaveIt() {
+  question++
+  emit('chosen')
 }
 function maybeLoad() {
   if (deferred()) return

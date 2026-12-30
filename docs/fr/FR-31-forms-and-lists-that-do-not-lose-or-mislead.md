@@ -364,6 +364,12 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - An answer does not take the cursor out of the line's price or quantity.
 - An answer neither replaces a typed text that is no price nor takes its mark away. The line gets its price under the text, and shows it once the text is emptied.
 
+**FR-31.27 — A save waits for the price that was asked for (MUST, #1895).**
+- Save, Confirm, Print and the Save under the cash sale's cart wait for a price on its way, as for a scanned code. A typed price is not waited over. With nothing asked they run in the very click.
+- No answer (an error, or ten seconds): it says so and stores nothing. The next press goes on with what the page shows.
+- In the back-office cash sale a code still looked up is waited for too.
+- Built: `price-lookups.ts#priceAsked`, `useAfterScans`. Tests: `unit/latest-only`, e2e `save-waits-for-price.spec.ts`.
+
 **FR-31.23 — Contracts that do not move (MUST).**
 - Route names stay: the per-user column choice is keyed by them and the e2e suite navigates by them.
 - No payload changes: `_key` and the formatter are display only. The document, movement and count payload tests pass unmodified.

@@ -56,6 +56,15 @@ export function useSnackbar() {
     else show(next)
   }
 
+  /**
+   * Why what was just pressed did not run (#1895), before an error that stands there: queued behind it, it was read after
+   * the next press had gone on. The error comes back once this has gone.
+   */
+  function showFirst(text: string, color: string, timeout: number) {
+    if (snackbar.visible && snackbar.color === 'error') snackbar.queue.unshift({ message: snackbar.message, color: 'error', timeout: ERROR_TIMEOUT })
+    show({ message: text, color, timeout })
+  }
+
   function showError(text: string) {
     showSnackbar(text, 'error', ERROR_TIMEOUT)
   }
@@ -75,5 +84,5 @@ export function useSnackbar() {
     if (snackbar.visible && snackbar.message === text) snackbar.visible = false
   }
 
-  return { snackbar, showSnackbar, showError, showSuccess, hideSnackbar, withdraw }
+  return { showFirst, snackbar, showSnackbar, showError, showSuccess, hideSnackbar, withdraw }
 }

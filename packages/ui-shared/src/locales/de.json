@@ -10,6 +10,9 @@
     "notRun": "{where}: „{text}“ ist keine Zahl, daher wurde nichts ausgeführt. Korrigieren Sie die Eingabe und drücken Sie dann erneut.",
     "onLine": "Zeile {line}, {field}"
   },
+  "linePrice": {
+    "notRun": "Nicht ausgeführt: Der Server hat für eine Zeile keinen Preis geliefert. Angezeigt wird der bisherige Preis. Prüfen Sie ihn und drücken Sie dann erneut, um damit fortzufahren."
+  },
   "lineScan": {
     "unknown": "Der gescannte Code {code} wurde nicht übernommen: Er gehört zu keinem oder zu mehreren Artikeln. Suchen Sie den Artikel nach seinem Namen.",
     "failed": "Der gescannte Code {code} wurde nicht übernommen: Der Server hat nicht geantwortet. Scannen Sie ihn erneut.",

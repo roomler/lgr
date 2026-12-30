@@ -8,6 +8,7 @@ import { ref, computed } from 'vue'
 import { tierLabel } from 'config/price-tiers'
 import { getLastPrices, resolvePrice, type LastPricesParams, type PriceResolveParams } from '../../../api/pricing'
 import { fetchPriceOptions, type PriceOption } from 'ui-shared/composables/usePriceOptions'
+import { priceAsked } from 'ui-shared/composables/price-lookups'
 import { rememberedFlag } from 'ui-shared/composables/useUserDefaults'
 import { resolvesSalesPrice } from '../document-payload'
 import { BASE_CHOICE, collectDocPriceChoices, mapLimit, optionForChoice, type DocPriceChoice } from '../doc-price'
@@ -27,8 +28,9 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     if (!line.productId || !resolvesSalesPrice(config)) return
     const latest = asks.question(line)
     const quantity = line.quantity
-    try {
-      const params: PriceResolveParams = { productId: line.productId }
+    const params: PriceResolveParams = { productId: line.productId }
+    // No answer: the line keeps its price, and a save says so (#1895).
+    await priceAsked(async () => {
       if (form.contactId) params.contactId = form.contactId
       if (line.quantity) params.quantity = String(line.quantity)
       const data = await resolvePrice(params)
@@ -38,9 +40,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
       line.unitPrice = data.finalPrice
       line.priceExplanation = data.steps
       line.resolvedPrice = data.finalPrice
-    } catch {
-      /* keep existing price */
-    }
+    }, () => latest() && stillAsked())
   }
 
   /** The person typed this line's price, or picked it in its list: no answer asked for before comes over it. */
@@ -109,12 +109,13 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
 
   /** A product's options for this contact and quantity — shared by every line that needs them. */
   const priceOptionsCache = new Map<string, PriceOption[]>()
-  async function lineOptions(line: Line): Promise<PriceOption[]> {
+  async function lineOptions(line: Line, strict = false): Promise<PriceOption[]> {
     const qty = Number(line.quantity) || 1
     const cacheKey = `${line.productId}|${form.contactId || ''}|${qty}`
     const hit = priceOptionsCache.get(cacheKey)
     if (hit) return hit
-    const { options } = await fetchPriceOptions(orgUrl(), line.productId, form.contactId || undefined, qty, true)
+    const { options, failed } = await fetchPriceOptions(orgUrl(), line.productId, form.contactId || undefined, qty, true)
+    if (failed && strict) throw new Error('no answer')
     // An empty list is also what a failed request returns: never cache it, so a retry can work.
     if (options?.length) priceOptionsCache.set(cacheKey, options)
     return options || []
@@ -164,11 +165,14 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     const key = docPriceKey.value
     if (!key || !line.productId) return false
     const contact = form.contactId
-    const option = optionForChoice(await lineOptions(line), key)
     // The choice, the customer (its change applies the choice again) or the line may have changed while they loaded.
-    if (!option || docPriceKey.value !== key || form.contactId !== contact || !stillAsked()) return false
-    setChosenPrice(line, option)
-    return true
+    const wanted = () => docPriceKey.value === key && form.contactId === contact && stillAsked()
+    return await priceAsked(async () => {
+      const option = optionForChoice(await lineOptions(line, true), key)
+      if (!option || !wanted()) return false
+      setChosenPrice(line, option)
+      return true
+    }, wanted) ?? false
   }
 
   async function applyDocPrice(key: string | null, asked = asks.sinceAll()) {
@@ -241,34 +245,42 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     const lines = form.lines.filter((l) => l.productId && asked(l))
     if (!lines.length) return
     const contactAtStart = form.contactId
+    // The customer, or the choice itself, may have changed while the prices were loading.
+    const chosen = () => form.contactId === contactAtStart && useLastPrice.value
+    const wanted = () => chosen() && lines.some((l) => asked(l)?.())
     lastPriceLoading.value = true
-    try {
-      const prices = await fetchLastPrices(lines.map((l) => l.productId as string))
-      // The customer, or the choice itself, may have changed while the prices were loading.
-      if (form.contactId !== contactAtStart || !useLastPrice.value) return
-      let applied = 0
-      for (const l of lines) {
-        const lp = prices[l.productId as string]
-        if (lp && asked(l)?.()) { setLastPrice(l, lp); applied++ }
+    await priceAsked(async () => {
+      try {
+        const prices = await fetchLastPrices(lines.map((l) => l.productId as string))
+        if (!chosen()) return
+        let applied = 0
+        for (const l of lines) {
+          const lp = prices[l.productId as string]
+          if (lp && asked(l)?.()) { setLastPrice(l, lp); applied++ }
+        }
+        if (quiet) return
+        if (applied === lines.length) showSuccess(t('invoicing.lastPrice.applied', { n: applied }))
+        else showSnackbar(t('invoicing.lastPrice.partial', { n: applied, total: lines.length }), 'warning', 8000)
+      } catch (e: any) {
+        if (!quiet) showError(e?.response?.data?.message || t('common.operationFailed'))
+        throw e
+      } finally {
+        lastPriceLoading.value = false
       }
-      if (quiet) return
-      if (applied === lines.length) showSuccess(t('invoicing.lastPrice.applied', { n: applied }))
-      else showSnackbar(t('invoicing.lastPrice.partial', { n: applied, total: lines.length }), 'warning', 8000)
-    } catch (e: any) {
-      if (!quiet) showError(e?.response?.data?.message || t('common.operationFailed'))
-    } finally {
-      lastPriceLoading.value = false
-    }
+    }, wanted)
   }
 
   /** One line, as a product is picked while the checkbox is on. */
   async function applyLastPriceToLine(line: Line, stillAsked = asks.since(line)) {
     if (!useLastPrice.value || !form.contactId || !line.productId) return
     const contact = form.contactId
-    try {
-      const lp = (await fetchLastPrices([line.productId]))[line.productId]
-      if (lp && useLastPrice.value && form.contactId === contact && stillAsked()) setLastPrice(line, lp)
-    } catch { /* the line keeps the price it resolved to */ }
+    const article = line.productId
+    const wanted = () => useLastPrice.value && form.contactId === contact && stillAsked()
+    // No answer: the line keeps the price it resolved to.
+    await priceAsked(async () => {
+      const lp = (await fetchLastPrices([article]))[article]
+      if (lp && wanted()) setLastPrice(line, lp)
+    }, wanted)
   }
 
   async function onUseLastPriceChange(on: boolean | null) {
@@ -294,6 +306,10 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
    */
   async function reResolveLinePrices() {
     const asked = asks.sinceAll()
+    // One wait for all of it: between two of its questions nothing else is on its way.
+    await priceAsked(() => repriceLines(asked), () => form.lines.some((l) => l.productId && asked(l)?.()))
+  }
+  async function repriceLines(asked: ReturnType<typeof asks.sinceAll>) {
     await Promise.all(form.lines.map((l) => {
       // #1339: a note's line copied from the document it corrects keeps that document's price.
       if (!l?.productId || l.chargedPrice !== undefined) return undefined

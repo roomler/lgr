@@ -252,10 +252,11 @@ import DecimalField from '../DecimalField.vue'
 import { FISCAL_QTY_DECIMALS, formatQtyText, readFigure, roundTo } from '../../composables/price-precision'
 import { SCAN_KEY_GAP_MS, SCAN_PACE_MS, paceOf, type KeyRun } from '../../composables/scan-burst'
 import { textOf } from '../../composables/typed-insert'
-import { computed, nextTick, onMounted, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDisplay } from 'vuetify'
 import { httpClient } from '../../composables/useHttpClient'
+import { listensToScans } from '../../composables/pending-scans'
 import { useSnackbar } from '../../composables/useSnackbar'
 import TagInput from '../TagInput.vue'
 import PriceSelectButton from '../PriceSelectButton.vue'
@@ -505,6 +506,8 @@ const page = ref(1)
 const totalPages = ref(1)
 const catalogLoading = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+/** A code waits for the grid of the one before it, and a save for the code (#1895): neither for ever. */
+const LOOKUP_MS = 10_000
 
 /** The grid's own parameters, besides the search: a code looked up on Enter is counted with them. */
 function gridParams(): Record<string, any> {
@@ -538,7 +541,7 @@ async function fetchCatalog(p = 0) {
   try {
     const params: Record<string, any> = { page: p, size: 24, ...gridParams() }
     if (text) params.search = text
-    const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog`, { params })
+    const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog`, { params, timeout: LOOKUP_MS })
     // An answer older than the one on screen (a debounced search answering after Enter has added
     // the article and cleared the search) must not put back a grid the user has left.
     if (seq < catalogShown) return
@@ -574,8 +577,27 @@ async function fetchCategories() {
 // in the search; the first takes only its own text out, so the second finds just its code.
 let enterQueue: Promise<void> = Promise.resolve()
 function onSearchEnter() {
+  looking.value++
   enterQueue = enterQueue.then(addTypedCode, addTypedCode)
 }
+
+// #1895: a save of the cart waits for the article of a code still looked up (`useAfterScans`), and says so if none came.
+const looking = ref(0)
+let missed = false
+async function lookUp(code: string): Promise<RegisterCatalogProduct | null> {
+  const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code }, timeout: LOOKUP_MS })
+  return data?.product ?? null
+}
+const settled = () => {
+  if (!looking.value) return null
+  missed = false
+  return new Promise<boolean>((done) => {
+    const stop = watch(looking, (n) => { if (!n) { stop(); done(!missed) } }, { flush: 'sync' })
+  })
+}
+let unlisten = () => {}
+onMounted(() => { unlisten = listensToScans({ settled }) })
+onBeforeUnmount(() => unlisten())
 
 /**
  * The article made with New Product, into the cart as the till sells it: read through the catalog's own lookup (by its
@@ -586,8 +608,7 @@ async function addCreated(created: { sku?: string; barcode?: string } | null) {
   if (!code || props.readonly || props.active === false) return
   let product: RegisterCatalogProduct | null = null
   try {
-    const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code } })
-    product = data?.product ?? null
+    product = await lookUp(code)
   } catch { /* made, and the grid offers it: the clerk picks it there */ }
   if (product) await pick([product])
   await fetchCatalog(0)
@@ -596,19 +617,19 @@ async function addCreated(created: { sku?: string; barcode?: string } | null) {
 async function addTypedCode() {
   const typed = search.value || ''
   const code = typed.trim()
-  if (!code || props.readonly || props.active === false) return
+  if (!code || props.readonly || props.active === false) { looking.value--; return }
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   let product: RegisterCatalogProduct | null = null
   try {
-    const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code } })
-    product = data?.product ?? null
+    product = await lookUp(code)
   } catch { /* the grid is the answer */ }
   if (product) {
     emit('add', product)
     const now = search.value || ''
     search.value = now.startsWith(typed) ? now.slice(typed.length) : now
     searchField.value?.focus()
-  }
+  } else missed = true
+  looking.value--
   if ((search.value || '') !== gridSearch) await fetchCatalog(0)
 }
 

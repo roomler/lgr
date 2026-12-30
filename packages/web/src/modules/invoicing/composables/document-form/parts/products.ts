@@ -6,6 +6,7 @@
 import { computed } from 'vue'
 import { lineForScan } from 'ui-shared/composables/line-scan'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
+import { priceAsked } from 'ui-shared/composables/price-lookups'
 import type { FormState } from './state'
 import type { FormPricing } from './pricing'
 import type { FormProductUpdate } from './product-update'
@@ -56,11 +57,14 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     line.unit = product.unit || line.unit
     if (config.resetDiscountOnProductSelect) line.discount = 0
     line.taxRate = product.taxRate ?? line.taxRate
-    if (line.productId) await resolvePriceForLine(line, stillAsked)
-    // A document-wide price covers products added after it was chosen, too.
-    if (docPriceKey.value && line.productId) await applyDocPriceToLine(line, stillAsked)
-    // …and the customer's last price (#145), which wins over it.
-    if (useLastPrice.value && line.productId) await applyLastPriceToLine(line, stillAsked)
+    // One wait for a save (#1895), over all that is asked in turn.
+    await priceAsked(async () => {
+      if (line.productId) await resolvePriceForLine(line, stillAsked)
+      // A document-wide price covers products added after it was chosen, too.
+      if (docPriceKey.value && line.productId) await applyDocPriceToLine(line, stillAsked)
+      // …and the customer's last price (#145), which wins over it.
+      if (useLastPrice.value && line.productId) await applyLastPriceToLine(line, stillAsked)
+    }, stillAsked)
     if (line.productId !== article) return // picked again meanwhile: that pick finishes the line
     if (grColumnsVisible.value && line.productId) await seedLineProductUpdate(line, priceAtPick)
     // Lines may have come and gone while the answers were awaited: this one's place now, or none.

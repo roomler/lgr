@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { scansSettled } from './pending-scans'
+import { pricesSettled } from './price-lookups'
 import { useFigures } from './typed-figures'
 import { useSnackbar } from './useSnackbar'
 
@@ -9,11 +10,12 @@ import { useSnackbar } from './useSnackbar'
  * its line. It does not run, and says so, when the code got none: the document would go without the article. With no code
  * waiting it runs in the very click. One at a time: a second press while the first waits is nothing.
  *
- * Nor does it run over a text that is no figure (#1882), unless it is `anyway`: a delete saves nothing.
+ * Nor does it run over a text that is no figure (#1882), nor before a price that was asked for (#1895), unless it is
+ * `anyway`: a delete saves nothing. The figures first: what stands in a field may be the price, or ask for one.
  */
 export function useAfterScans() {
   const { t } = useI18n()
-  const { showSnackbar } = useSnackbar()
+  const { showFirst } = useSnackbar()
   const { figuresRead } = useFigures()
   /** What waits now, by its id: its button turns. */
   const held = ref<string | null>(null)
@@ -22,16 +24,26 @@ export function useAfterScans() {
 
   function afterScans(action: () => void, id = 'save', anyway = false) {
     if (held.value) return
-    const run = () => { if (anyway || figuresRead()) action() }
-    const waits = scansSettled()
-    if (!waits) return run()
-    held.value = id
-    void waits.then((taken) => {
-      held.value = null
-      if (gone) return
-      if (taken) run()
-      else showSnackbar(t('lineScan.notRun'), 'warning', 8000)
-    })
+    const after = (waits: Promise<boolean>, go: () => void, notRun: string) => {
+      held.value = id
+      void waits.then((came) => {
+        held.value = null
+        if (gone) return
+        if (came) go()
+        else showFirst(t(notRun), 'warning', 8000)
+      })
+    }
+    const priced = () => {
+      if (anyway) return action()
+      if (!figuresRead()) return
+      const prices = pricesSettled()
+      // From the start again: a code may have been read, or a figure typed, during the wait.
+      if (prices) after(prices, () => afterScans(action, id), 'linePrice.notRun')
+      else action()
+    }
+    const scans = scansSettled()
+    if (scans) after(scans, priced, 'lineScan.notRun')
+    else priced()
   }
 
   return { held, afterScans }
