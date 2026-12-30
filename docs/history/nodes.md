@@ -211,7 +211,8 @@ says `started`, gives it back, or 2 minutes pass with no `installing`, nothing p
 nothing for 15 minutes after its `installing` is seen on the Desktops page, where an administrator releases its devices.
 Built: the question, its words and the word that the till sells (`till-yes-alone.service.ts`, `websocket/desktop.ts`;
 [the protocol](../architecture/the-turn-protocol.md), section 3). The Desktops page shows such a till from its `installing`; once it has
-said nothing for 15 minutes, as silent, and an administrator releases its devices (`till-yes-end.ts`). **Not built yet:** the shell's end, the installer's own
+said nothing for 15 minutes, as silent, and an administrator releases its devices (`till-yes-end.ts`). While its yes stands no device is
+moved onto it, and a late copy of an earlier question ends nothing (the shell's own numbers, 15 minutes past `installing`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)

@@ -5,8 +5,9 @@ import { devicesOfTill } from './till-bridges.service'
 import { TurnDeadlineError, within } from './till-turn-deadline.js'
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, SEAL_MS, boundedStepFailed, type ConfirmCtx } from './till-turn-confirm.service'
 import { whySells } from './till-turn-left'
+import { olderThanYes } from './till-turn-shut'
 import { TAKE_BACK_MS, YES_BUDGET_MS, busyNo, no, recordOf, same, type Till, type TurnAnswer, type TurnWord, type WordTaken } from './till-turn.service'
-import { NO_END, yesInstalls } from './till-yes-end'
+import { ALONE_SILENT_MS, NO_END, yesInstalls } from './till-yes-end'
 
 /**
  * FR-20 B59: the second question of a till that somebody else installs (the per-machine build), which takes no turn.
@@ -25,19 +26,28 @@ const ms = (d: Date | string | null | undefined): number => (d == null ? 0 : new
 
 const cut = (left: () => number) => Math.max(1, Math.floor(left()))
 
-/** Every yes of this till on any version but `except`, ended: it asks, so nothing of an earlier question installs. */
-async function endEarlier(orgId: string, till: Till, except: string, maxTimeMS: number): Promise<void> {
-  await DesktopRollout.updateMany(
-    { orgId, yeses: { $elemMatch: { desktopId: till._id, name: { $ne: except } } } },
-    { $pull: { yeses: { desktopId: till._id, name: { $ne: except } } }, $inc: { rev: 1 } },
-  ).maxTimeMS(maxTimeMS)
+/**
+ * Every yes of this till on any version but `except`, ended: it asks, so nothing of an earlier question installs. False,
+ * and nothing ended, when this question is the earlier one: a copy that came late (row 90), by the shell's own numbers.
+ *
+ * ⚠ Past `installing` for as long as its till may be at work (15 minutes), not the 2 of a yes: a copy that ended it would
+ * open the device of a till that is shut. After them a till whose numbers began again is heard.
+ * ⚠ Ended by the names read here: a later question kept meanwhile stays.
+ */
+async function endEarlier(orgId: string, till: Till, except: string, seq: number | undefined, now: number, left: () => number): Promise<boolean> {
+  const rows = await DesktopRollout.find({ orgId, 'yeses.desktopId': till._id }, { yeses: 1 }).maxTimeMS(cut(left)).lean<IDesktopRollout[]>().exec()
+  const others = rows.flatMap(r => r.yeses.filter(y => same(y.desktopId, till._id) && y.name !== except))
+  if (others.some(y => olderThanYes(seq, y, now, yesInstalls(y) ? ALONE_SILENT_MS : TAKE_BACK_MS))) return false
+  const its = { desktopId: till._id, name: { $in: others.map(y => y.name) } }
+  if (others.length) await DesktopRollout.updateMany({ orgId, yeses: { $elemMatch: its } }, { $pull: { yeses: its }, $inc: { rev: 1 } }).maxTimeMS(cut(left)).exec()
+  return true
 }
 
 /**
  * Yes only when the till does not sell, the server is not on its own trial, and no receipt is open on a device the
  * till carries. The same question asked again (its answer was lost) is answered by the yes it has, while that stands.
  */
-export async function confirmAlone(orgId: string, till: Till, input: { question: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
+export async function confirmAlone(orgId: string, till: Till, input: { question: string; version: string; seq?: number }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const clock = ctx.clock ?? (() => performance.now())
   const arrived = ctx.arrived ?? clock()
   const answerLeft = () => CONFIRM_ANSWER_MS - (clock() - arrived)
@@ -69,7 +79,7 @@ export async function confirmAlone(orgId: string, till: Till, input: { question:
     const sells = await bounded(ctx.sells(AbortSignal.timeout(cut(answerLeft))))
     if (!sells || sells.sells) return no('sells', { ...about, why: whySells(sells) })
     if ((await bounded(ctx.serverOnTrial())) !== false) return no('server_on_trial', about)
-    await bounded(endEarlier(orgId, till, name, cut(answerLeft)))
+    if (!(await bounded(endEarlier(orgId, till, name, input.seq, now(), answerLeft)))) return no('stale', about)
     // Made only for a yes: a version somebody else installs may be one this hub never offered.
     const r = await bounded(recordOf(orgId, input.version))
 
@@ -78,7 +88,7 @@ export async function confirmAlone(orgId: string, till: Till, input: { question:
     const at = new Date(now())
     const put = await bounded(DesktopRollout.updateOne(
       { _id: r._id, orgId, 'yeses.name': { $ne: name } },
-      { $push: { yeses: { name, desktopId: till._id, deviceIds, at, until: new Date(at.getTime() + RECORD_PART_MS) } }, $inc: { rev: 1 } },
+      { $push: { yeses: { name, desktopId: till._id, deviceIds, at, until: new Date(at.getTime() + RECORD_PART_MS), ...(input.seq === undefined ? {} : { seq: input.seq }) } }, $inc: { rev: 1 } },
     ).maxTimeMS(cut(answerLeft)).exec())
     // The same question raced itself: neither copy ends what the other keeps.
     if (!put.matchedCount) { record = null; return busyNo('kept_yes_met', about) }

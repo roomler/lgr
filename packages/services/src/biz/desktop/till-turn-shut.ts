@@ -1,4 +1,5 @@
 import { Desktop, DesktopRollout, type IDesktop, type IDesktopRollout, type IRolloutTurn } from 'db/models'
+import { quietAlone } from './till-yes-end'
 
 /**
  * #1540: **the hub sells on no till whose printer it has reason to believe shut.** A yes the hub sealed may have been
@@ -70,7 +71,8 @@ export async function freeTakenBack(orgId: string, desktopId: unknown, seq: numb
 /**
  * #1540: whether the till's refusal ends only by its own word or an admin's hand: a yes taken back, a turn ended, or one
  * still refusing whose last word is older than the 2 minutes (`quiet`), at `installing` and `going_back` too: a till
- * stuck there is told where to turn, not to try again in a minute for ever.
+ * stuck there is told where to turn, not to try again in a minute for ever. FR-20 B59: so is one whose `installing` with no
+ * turn is that old.
  */
 export async function refusalWaits(orgId: string, who: { deviceId?: string; desktopId?: string }, quiet: (t: IRolloutTurn) => boolean): Promise<boolean> {
   const kept: Record<string, unknown>[] = [
@@ -79,6 +81,7 @@ export async function refusalWaits(orgId: string, who: { deviceId?: string; desk
   ]
   if (!kept.length) return false
   if (await DesktopRollout.exists({ orgId, silentRefused: { $elemMatch: { $or: kept } } })) return true
+  if (await quietAlone(orgId, who)) return true
   const its: Record<string, unknown>[] = [
     ...(who.deviceId ? [{ 'turn.deviceIds': who.deviceId }] : []),
     ...(who.desktopId ? [{ 'turn.desktopId': who.desktopId, 'turn.step': { $in: ['installing', 'going_back'] } }] : []),
