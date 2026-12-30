@@ -50,7 +50,7 @@ import { deviceTurn } from 'fiscal/device-turn'
 import { getDeviceStatus, getPrinter, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { IslResponseCollector } from 'ui-shared/composables/fiscalIslResponse'
 import {
-  DeviceRefusalUnreadError, DeviceUpdatingError, REFUSAL_READ_MS, YES_PART_MS, deviceTurn, giveYesPart, ASKING_WAIT_MS, TILL_SHUT_WORDS, setTurnRefusal, takeYesPartBack, yesPartHolds,
+  DeviceRefusalUnreadError, DeviceUpdatingError, REFUSAL_READ_MS, YES_PART_MS, deviceTurn, giveYesPart, TILL_SHUT_WORDS, setTurnRefusal, takeYesPartBack, yesPartHolds,
 } from 'fiscal/device-turn'
 import { createApiApp } from '../../../api/src/api.js'
 import { receiptOpenOn, tillSellsHere } from '../../../api/src/lib/till-receipts.js'
@@ -1170,21 +1170,21 @@ describe('#1540: no sale on a till whose shell may still keep its printer shut; 
     // The bridge's own answer, through the hub's handler and the driver, to a sale the door let through.
     const ws = await bridge(w, w.tillA)
     let asked = 0
-    const real = performance.now
-    ws.send = (s: string) => {
+    ws.send = async (s: string) => {
       const msg = JSON.parse(s)
       if (msg.type !== 'fiscal:command') return
-      // #1845: the sale asks again for 20 s, for a shell that has not heard yet that its question is over. They pass at once here.
-      if (++asked === 5) performance.now = () => real.call(performance) + ASKING_WAIT_MS
+      // #1845: the sale asks again, for a shell that has not heard yet that its question is over. A yes that was said ends that at once.
+      if (++asked === 5) {
+        const at = new Date()
+        await DesktopRollout.create({ orgId: w.orgId, version: OFFER.version, yeses: [{ name: 'said', desktopId: w.tillA.id, deviceIds: [w.deviceId], at, until: new Date(+at + 120_000) }] } as any)
+      }
       void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
     }
-    try {
-      const sold = await w.sell()
-      const said = JSON.stringify(sold.body)
-      expect(said).toContain(TILL_SHUT_WORDS)
-      expect(said).not.toContain('115200')
-      expect(asked).toBeGreaterThanOrEqual(5)
-    } finally { performance.now = real }
+    const sold = await w.sell()
+    const said = JSON.stringify(sold.body)
+    expect(said).toContain(TILL_SHUT_WORDS)
+    expect(said).not.toContain('115200')
+    expect(asked).toBeGreaterThanOrEqual(5)
     await handleClose(ws)
   })
 
