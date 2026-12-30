@@ -259,8 +259,21 @@ mod platform {
     }
 }
 
-/// No service configuration to read here: the helper only updates a master systemd or Windows runs.
-#[cfg(not(any(target_os = "linux", windows)))]
+/// macOS: the LaunchDaemon's `EnvironmentVariables`, which an administrator may add to.
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+
+    pub fn configured(key: &str) -> Result<Option<Setting>> {
+        let plist = crate::launchd::plist_of(crate::launchd::LABEL);
+        let out = std::process::Command::new("/usr/bin/plutil").args(["-extract", &format!("EnvironmentVariables.{key}"), "raw", "-o", "-"]).arg(&plist).output()?;
+        // No such key, or no such file: not set there.
+        Ok(out.status.success().then(|| Setting { value: String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string(), named_by: plist.display().to_string() }))
+    }
+}
+
+/// No service configuration to read here: the helper only updates a master systemd, launchd or Windows runs.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod platform {
     use super::*;
 

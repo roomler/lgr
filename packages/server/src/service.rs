@@ -7,7 +7,8 @@
 //!   administrators alone (FR-20.14), and the service may modify it.
 //! - **Linux:** `lgr-server.service`, `User=lgr`, `Restart=always`, and `RestartPreventExitStatus=7 8`:
 //!   a configuration error or a deliberate refusal is not retried by systemd either.
-//! - **macOS:** the LaunchDaemon `ai.lgrai.server`, as `_lgrserver`.
+//! - **macOS:** the LaunchDaemon `ai.lgrai.server`, as `_lgrserver`, and beside it the update helper's
+//!   (`launchd.rs`). `packaging/macos/` holds both, as `service install` writes them.
 //!
 //! The MSI (plan step P1-7) calls `service install --no-start` from a deferred custom action and
 //! starts the service itself afterwards (roomler's `wix-perMachine`: a service started inside the
@@ -201,6 +202,27 @@ pub fn systemd_unit(exe: &Path, user: &str, data: &Path) -> String {
     )
 }
 
+/// macOS: the folders `service install` makes under `data`, each given (`give`) to the service's user with
+/// its mode. ⚠ The package sets the owner of what it made, not of all below it: what the service made is its
+/// own already, and what an administrator put there (`config/`) stays theirs, as with the Linux package.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn give_folders(data: &Path, give: &mut dyn FnMut(&Path, u32) -> Result<()>) -> Result<()> {
+    give(data, 0o750)?;
+    give(&data.join("keys"), 0o700)?;
+    give(&data.join("run"), 0o755)
+}
+
+/// One folder's owner and mode. A folder only, and itself: what a link names is refused.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn give_folder(folder: &Path, uid: u32, gid: u32, mode: u32) -> Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::{fchown, OpenOptionsExt, PermissionsExt};
+    let open = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder).with_context(|| format!("{} is not a folder of its own", folder.display()))?;
+    fchown(&open, Some(uid), Some(gid)).with_context(|| format!("giving {} to the service's user", folder.display()))?;
+    open.set_permissions(std::fs::Permissions::from_mode(mode)).with_context(|| format!("setting the mode of {}", folder.display()))
+}
+
 /// The LaunchDaemon for `exe`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn launchd_plist(exe: &Path, user: &str, data: &Path) -> String {
@@ -218,11 +240,20 @@ pub fn launchd_plist(exe: &Path, user: &str, data: &Path) -> String {
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
+  <!-- The most launchd honours; above it, it says 60 all the same. -->
+  <key>ExitTimeOut</key><integer>{exit}</integer>
+  <!-- As the systemd unit's LimitNOFILE: launchd's own is 256, and the database asks for 64000. -->
+  <key>SoftResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>{files}</integer></dict>
+  <key>HardResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>{files}</integer></dict>
 </dict>
 </plist>
 "#,
-        exe = exe.display(),
-        data = data.display(),
+        exe = crate::launchd::xml(&exe.display().to_string()),
+        data = crate::launchd::xml(&data.display().to_string()),
+        exit = crate::launchd::EXIT_LIMIT.as_secs(),
+        files = UNIT_OPEN_FILES,
     )
 }
 
@@ -521,7 +552,7 @@ pub mod platform {
     use anyhow::Context;
 
     #[cfg(target_os = "macos")]
-    const USER: &str = "_lgrserver";
+    const USER: &str = crate::launchd::USER;
     #[cfg(not(target_os = "macos"))]
     const USER: &str = "lgr";
 
@@ -537,23 +568,96 @@ pub mod platform {
         std::process::Command::new("id").arg(user).output().map(|o| o.status.success()).unwrap_or(false)
     }
 
+    /// The service's own account and group: hidden, no password, no shell, no home. With the id that owns
+    /// the data of an earlier install where that one is free, so the account made again reads it.
+    #[cfg(target_os = "macos")]
+    fn create_user(data: &Path) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let list = |what: &str, key: &str| -> Result<String> {
+            Ok(String::from_utf8_lossy(&std::process::Command::new("/usr/bin/dscl").args([".", "-list", what, key]).output().context("running dscl")?.stdout).into_owned())
+        };
+        let id = crate::launchd::free_id(&list("/Users", "UniqueID")?, &list("/Groups", "PrimaryGroupID")?, std::fs::metadata(data).ok().map(|m| m.uid())).context("no free id for the service's account")?.to_string();
+        let (user, group) = (&*format!("/Users/{USER}"), &*format!("/Groups/{USER}"));
+        for args in [
+            vec![group],
+            vec![group, "PrimaryGroupID", &id],
+            vec![user],
+            vec![user, "UniqueID", &id],
+            vec![user, "PrimaryGroupID", &id],
+            vec![user, "UserShell", "/usr/bin/false"],
+            vec![user, "NFSHomeDirectory", "/var/empty"],
+            vec![user, "RealName", DISPLAY_NAME],
+            vec![user, "IsHidden", "1"],
+        ] {
+            sh("/usr/bin/dscl", &[&[".", "-create"], args.as_slice()].concat())?;
+        }
+        Ok(())
+    }
+
+    /// An id of the service's account: `-u` its user's, `-g` its group's.
+    #[cfg(target_os = "macos")]
+    fn id(flag: &str) -> Result<u32> {
+        let out = std::process::Command::new("/usr/bin/id").args([flag, USER]).output().context("running id")?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().context("the service's account has no id")
+    }
+
+    /// launchd refuses a definition others than root may write.
+    #[cfg(target_os = "macos")]
+    fn write_plist(file: &Path, text: &str) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
+        Ok(std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))?)
+    }
+
     pub fn install(data: &Path, start: bool) -> Result<()> {
-        let exe = std::env::current_exe()?;
+        let exe = crate::install::this_exe()?;
         if !user_exists(USER) {
             #[cfg(target_os = "macos")]
-            anyhow::bail!("the service user {USER} does not exist: the installer creates it (plan step P1-7)");
+            create_user(data)?;
             #[cfg(not(target_os = "macos"))]
             sh("useradd", &["--system", "--home-dir", &data.to_string_lossy(), "--shell", "/usr/sbin/nologin", USER])?;
         }
         std::fs::create_dir_all(data.join("keys"))?;
-        sh("chown", &["-R", &format!("{USER}:{USER}"), &data.to_string_lossy()])?;
-        sh("chmod", &["0750", &data.to_string_lossy()])?;
-        sh("chmod", &["0700", &data.join("keys").to_string_lossy()])?;
+        // The folder of the file launchd wakes the helper by: there before launchd looks for it.
+        #[cfg(target_os = "macos")]
+        std::fs::create_dir_all(data.join("run"))?;
         #[cfg(target_os = "macos")]
         {
-            let plist = "/Library/LaunchDaemons/ai.lgrai.server.plist";
-            std::fs::write(plist, launchd_plist(&exe, USER, data))?;
-            sh("launchctl", &["bootstrap", "system", plist])?;
+            let (uid, gid) = (id("-u")?, id("-g")?);
+            super::give_folders(data, &mut |folder, mode| super::give_folder(folder, uid, gid, mode))?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            sh("chown", &["-R", &format!("{USER}:{USER}"), &data.to_string_lossy()])?;
+            sh("chmod", &["0750", &data.to_string_lossy()])?;
+            sh("chmod", &["0700", &data.join("keys").to_string_lossy()])?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use crate::launchd::{helper_plist, live::launchctl, load, plist_of, HELPER_LABEL, LABEL};
+            // Before the definitions: with one there, the next boot starts the server, which would find no
+            // secret and write its node key plain. Root's to make, the service's to read.
+            let uid = id("-u")?;
+            if !crate::keychain::make(uid)? {
+                println!("{}", crate::keychain::anothers_word(USER, uid, data));
+            }
+            let clock = &mut crate::helper::Wall(std::time::Instant::now());
+            // An installed server is named by its links, so a switch moves them and never the plist.
+            let root = crate::install::Root::here();
+            let program = root.as_ref().map_or(exe, |r| r.0.join("current").join(crate::install::exe_name()));
+            let plist = plist_of(LABEL);
+            write_plist(&plist, &launchd_plist(&program, USER, data))?;
+            if let Some(root) = &root {
+                let helper = plist_of(HELPER_LABEL);
+                write_plist(&helper, &helper_plist(&root.0.join("lkg").join(crate::install::exe_name()), &root.0, data))?;
+                if start {
+                    load(&mut launchctl, HELPER_LABEL, &helper, clock)?;
+                }
+            }
+            // Not started: launchd loads both at the next boot.
+            if start {
+                load(&mut launchctl, LABEL, &plist, clock)?;
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -576,8 +680,10 @@ pub mod platform {
     pub fn uninstall() -> Result<()> {
         #[cfg(target_os = "macos")]
         {
-            let _ = sh("launchctl", &["bootout", "system/ai.lgrai.server"]);
-            let _ = std::fs::remove_file("/Library/LaunchDaemons/ai.lgrai.server.plist");
+            // The helper first: it would start the service again.
+            crate::pointer::remove_helper()?;
+            crate::launchd::bootout(&mut crate::launchd::live::launchctl, crate::launchd::LABEL, &mut crate::helper::Wall(std::time::Instant::now()))?;
+            let _ = std::fs::remove_file(crate::launchd::plist_of(crate::launchd::LABEL));
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -595,6 +701,8 @@ pub mod platform {
     /// What systemd or launchd starts: the supervisor in the foreground, stopped by SIGTERM. It
     /// starts again in place, as the same process, for a library a security update replaced (#370).
     pub fn run() -> Result<()> {
+        #[cfg(target_os = "macos")]
+        crate::launchd::live::clear_leftovers();
         let code = crate::night_restart::run_or_reexec(|| {
             crate::run_supervisor_blocking(async {
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
@@ -618,6 +726,51 @@ mod tests {
         // packaging/linux/lgr-server.service ships in the .deb; it must not drift from this.
         let packaged = include_str!("../packaging/linux/lgr-server.service").replace("\r\n", "\n");
         assert_eq!(packaged, systemd_unit(&PathBuf::from("/opt/lgr-server/current/lgr-server"), "lgr", &PathBuf::from("/var/lib/lgr")));
+    }
+
+    /// macOS: three folders by name, and nothing that lies in them (the Mac lane installs again over an
+    /// administrator's file and looks at its owner).
+    #[test]
+    fn an_install_gives_the_service_the_folders_it_made_and_nothing_below_them() {
+        let mut given = vec![];
+        give_folders(Path::new("/data"), &mut |f, mode| {
+            given.push((f.to_path_buf(), mode));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(given, [(PathBuf::from("/data"), 0o750), (Path::new("/data").join("keys"), 0o700), (Path::new("/data").join("run"), 0o755)]);
+        let source = include_str!("service.rs").replace("\r\n", "\n");
+        let install = &source[source.find("    pub fn install(data: &Path, start: bool)").unwrap()..];
+        let recursive = install.find("sh(\"chown\", &[\"-R\"").expect("Linux's");
+        assert!(install[..recursive].ends_with("#[cfg(not(target_os = \"macos\"))]\n        {\n            "), "never on a Mac");
+    }
+
+    /// macOS: a secret that cannot be made ends the install with no definition written, so no boot starts a
+    /// server without it.
+    #[test]
+    fn the_node_keys_secret_is_made_before_launchd_has_a_definition() {
+        let source = include_str!("service.rs").replace("\r\n", "\n");
+        let install = &source[source.find("    pub fn install(data: &Path, start: bool)").unwrap()..];
+        assert!(install.find("crate::keychain::make(uid)?").unwrap() < install.find("write_plist(&").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_given_itself_and_never_what_a_link_names() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link, file) = (dir.path().join("real"), dir.path().join("link"), dir.path().join("file"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&file, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let me = std::fs::metadata(&real).unwrap();
+        let mode = || std::fs::metadata(&real).unwrap().mode() & 0o777;
+        assert!(give_folder(&link, me.uid(), me.gid(), 0o700).is_err());
+        assert!(give_folder(&file, me.uid(), me.gid(), 0o700).is_err());
+        assert_eq!(mode(), 0o755);
+        give_folder(&real, me.uid(), me.gid(), 0o700).unwrap();
+        assert_eq!(mode(), 0o700);
     }
 
     #[test]
@@ -748,7 +901,7 @@ mod tests {
         assert!(removal < postrm.find("systemctl daemon-reload").unwrap(), "before the reload");
         // #1414 (F1): the helper's own restart, the same way.
         let helper = "/etc/systemd/system/lgr-server-update.service.d/restart.conf";
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         assert_eq!(helper, crate::pointer::HELPER_RESTART_DROPIN);
         assert!(uninstall.contains("super::remove_stop_limit(Path::new(crate::pointer::HELPER_RESTART_DROPIN));"), "{uninstall}");
         let block = format!("if [ \"$1\" = remove ] || [ \"$1\" = purge ] || [ \"$1\" = 0 ]; then\n  rm -f {helper}\n  rmdir {} 2>/dev/null || true\nfi\n", Path::new(helper).parent().unwrap().display());
@@ -823,5 +976,17 @@ mod tests {
         assert!(plist.contains("<key>KeepAlive</key><true/>"));
         assert!(plist.contains("<key>UserName</key><string>_lgrserver</string>"));
         assert!(plist.contains("<string>service</string><string>run</string>"));
+        assert_eq!(plist.matches("<key>NumberOfFiles</key><integer>65536</integer>").count(), 2);
+        assert!(plist.contains("<key>ExitTimeOut</key><integer>60</integer>"), "what launchd caps it at");
+    }
+
+    /// The two LaunchDaemons the package carries are the ones `service install` writes.
+    #[test]
+    fn the_packaged_launch_daemons_are_the_ones_install_writes() {
+        let (root, data) = (Path::new("/opt/lgr-server"), Path::new("/Library/Application Support/LGR"));
+        let server = include_str!("../packaging/macos/ai.lgrai.server.plist").replace("\r\n", "\n");
+        assert_eq!(server, launchd_plist(Path::new("/opt/lgr-server/current/lgr-server"), "_lgrserver", data));
+        let helper = include_str!("../packaging/macos/ai.lgrai.server.update.plist").replace("\r\n", "\n");
+        assert_eq!(helper, crate::launchd::helper_plist(Path::new("/opt/lgr-server/lkg/lgr-server"), root, data));
     }
 }

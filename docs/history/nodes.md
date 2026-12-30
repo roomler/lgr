@@ -7,6 +7,28 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The server under launchd (2026-12-29, FR-20.141, B26, #1065)
+
+**The requirement (FR-20.141):** on macOS 13 or later on Apple silicon the server installs itself as a LaunchDaemon, runs its database
+and its API as its own user, and switches versions and goes back by the same rules as under systemd and the Windows service manager.
+
+Until now the crate compiled for a Mac and could write one LaunchDaemon. The helper ended at once there ("no systemd"), nothing
+pointed at a version, and a started path was taken for the version's own folder, which on a Mac is a link that a switch moves.
+
+- `launchd.rs`: launchd's answers in the words the helper already judges by. No rule of an update changed, and its tests run on all three.
+- Measured on macOS 26.7 before it was written: `ExitTimeOut` is capped at 60 s, a crash after 5 s is started again at once,
+  `kickstart` waits out the throttle, `bootout` returns before the process has ended. Each is in the module's head.
+- A request held at a switch whose client goes is never sent on (FR-20.124): nothing watched the client on a Mac, which the first run
+  of the crate's tests there showed. The connection's own state is asked there now.
+- The node key is sealed with the System keychain (`keychain.rs`, FR-20.2). A plain key from before is sealed once, and one that does
+  not open is a refusal, as on Windows. The lane asks for the secret as `nobody`, as the runner, as root, and as the service's user.
+- After its review: the package sets the owner of what it made, not of all below it. A version installed and not started has a helper that
+  waits for its start (launchd has no `Wants=`). A process names the version it was started as, also after the link moved. What a killed
+  supervisor left ends the API first, then the database. The keychain's secret is made before a definition is written, and one bound to
+  another user id is said at the install, with the way out.
+- `.github/workflows/server-macos.yml`: the crate's lint and tests on a Mac, then `scripts/macos-service-lane.sh`: installed, a switch
+  confirmed, a crashing version gone back from, a killed supervisor, removed with the data kept. A Mac starts once for each content of the crate.
+
 ## LGR Desktop opened again while its update installs (2026-12-28, FR-20.131, B58, #1752)
 
 **The requirement (FR-20.131, a third part):** LGR Desktop opened again, once or many times, at any moment of its own install ends as one

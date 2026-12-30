@@ -777,8 +777,8 @@ fn raw_sock(tcp: &TcpStream) -> RawSock {
     std::os::windows::io::AsRawSocket::as_raw_socket(tcp)
 }
 
-/// How often the client's socket of a held request is looked at on Windows (see [`peer_closed`]).
-#[cfg(windows)]
+/// How often the client's socket of a held request is looked at on Windows and macOS (see [`peer_closed`]).
+#[cfg(any(windows, target_os = "macos"))]
 const WATCH_EVERY: Duration = Duration::from_millis(50);
 
 /// A connection's client, watched below hyper while one of its requests is held (FR-20.124, #1404).
@@ -909,8 +909,34 @@ async fn peer_closed(socket: RawSock) {
     }
 }
 
+/// Ends when the peer of `socket` has sent its FIN or reset the connection: macOS (FR-20.141).
+///
+/// The connection's own state, asked every [`WATCH_EVERY`]: it leaves ESTABLISHED at the peer's FIN,
+/// whatever lies unread before it, and at a reset. macOS has no `POLLRDHUP`, and its `POLLHUP` waits for
+/// both sides to be shut. Nothing is read from the socket.
+#[cfg(target_os = "macos")]
+async fn peer_closed(socket: RawSock) {
+    /// `TCPS_ESTABLISHED` of `<netinet/tcp_fsm.h>`, which libc does not carry.
+    const ESTABLISHED: u8 = 4;
+    loop {
+        // SAFETY: a plain struct of numbers, written by the call within `len`, for an open socket
+        // (`ClientWatch::gone`).
+        let (rc, state) = unsafe {
+            let mut info: libc::tcp_connection_info = std::mem::zeroed();
+            let mut len = std::mem::size_of_val(&info) as libc::socklen_t;
+            let rc = libc::getsockopt(socket, libc::IPPROTO_TCP, libc::TCP_CONNECTION_INFO, (&mut info as *mut libc::tcp_connection_info).cast(), &mut len);
+            (rc, info.tcpi_state)
+        };
+        // Refused: the connection was reset, and the socket has none any more.
+        if rc != 0 || state != ESTABLISHED {
+            return;
+        }
+        tokio::time::sleep(WATCH_EVERY).await;
+    }
+}
+
 /// Elsewhere (no target of the server's) the client is not watched: hyper's own look is all.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 async fn peer_closed(_socket: RawSock) {
     std::future::pending().await
 }

@@ -4,9 +4,10 @@
 //! Kept in `keys/node.key`:
 //! - **Windows:** sealed with DPAPI at machine scope. The bytes on disk open on this machine only,
 //!   by the service, whatever the file's ACL lets someone copy.
-//! - **Linux and macOS:** a `0600` file, in a data directory only root can read. FR-20.2 asks for
-//!   the System keychain on macOS. The macOS server waits on its signing identity (Q6) and on
-//!   macOS this is the same `0600` file until then.
+//! - **macOS:** sealed with a secret in the System keychain that only the service's user is handed
+//!   (`keychain.rs`). A key from before that, or of a server run by hand, is a plain `0600` file, and
+//!   is sealed at its next load once the secret is there.
+//! - **Linux:** a `0600` file, in a data directory only root can read.
 //!
 //! ⚠ Never derived from the host name (cloned shop PCs share one), and never in a bundle or backup:
 //! a new key means registering again, which an admin does from lgrai.app's Servers page.
@@ -15,6 +16,7 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
+use crate::keychain::Secret;
 use std::path::Path;
 
 /// Ed25519's SPKI DER header: the 12 bytes before the 32-byte public key.
@@ -35,6 +37,11 @@ impl NodeKey {
     /// ⚠ A file that is there but does not open is a refusal, never a reason to make a new key: a
     /// new key would leave the master registered with one it no longer holds.
     pub fn load_or_create(data: &Path) -> Result<Self> {
+        Self::load_or_create_with(data, &crate::keychain::secret)
+    }
+
+    /// `secret`: what the System keychain holds for it, asked only where it is needed.
+    fn load_or_create_with(data: &Path, secret: &dyn Fn() -> Result<Option<Secret>>) -> Result<Self> {
         let file = data.join("keys").join("node.key");
         match std::fs::read_to_string(&file) {
             Ok(text) => {
@@ -42,7 +49,16 @@ impl NodeKey {
                 let sealed = B64.decode(stored["key"].as_str().unwrap_or_default()).with_context(|| format!("{} holds no key", file.display()))?;
                 let pkcs8 = match stored["protection"].as_str() {
                     Some("dpapi-machine") => unseal(&sealed).with_context(|| format!("{} does not open on this machine", file.display()))?,
-                    Some("file") => sealed,
+                    Some("keychain-system") => {
+                        let secret = secret()?.with_context(|| format!("{} was sealed with a secret this Mac's keychain does not hold", file.display()))?;
+                        crate::keychain::open(&secret, &sealed).with_context(|| format!("{} does not open on this machine", file.display()))?
+                    }
+                    Some("file") => {
+                        if let Err(e) = seal_what_was_plain(&file, &sealed, secret) {
+                            tracing::warn!(error = %format!("{e:#}"), "the node key stays in its plain file: it could not be sealed");
+                        }
+                        sealed
+                    }
                     other => bail!("{} is protected by {other:?}, which this build does not know", file.display()),
                 };
                 let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|e| anyhow::anyhow!("{} is not an Ed25519 key: {e}", file.display()))?;
@@ -50,8 +66,11 @@ impl NodeKey {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| anyhow::anyhow!("no randomness for a node key"))?;
-                let (protection, stored) = seal(pkcs8.as_ref())?;
-                crate::config::write_private(&file, &serde_json::json!({ "v": 1, "protection": protection, "key": B64.encode(stored) }).to_string())?;
+                let (protection, stored) = match secret()? {
+                    Some(secret) => ("keychain-system", crate::keychain::seal(&secret, pkcs8.as_ref())?),
+                    None => seal(pkcs8.as_ref())?,
+                };
+                store(&file, protection, &stored)?;
                 let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|e| anyhow::anyhow!("a fresh node key does not load: {e}"))?;
                 tracing::info!(protection, "this master's node key was made");
                 Ok(Self { pair })
@@ -95,6 +114,23 @@ impl NodeKey {
         let signature = self.pair.sign(format!("{header}.{payload}").as_bytes());
         format!("{header}.{payload}.{}", B64URL.encode(signature.as_ref()))
     }
+}
+
+fn store(file: &Path, protection: &str, key: &[u8]) -> Result<()> {
+    crate::config::write_private(file, &serde_json::json!({ "v": 1, "protection": protection, "key": B64.encode(key) }).to_string())
+}
+
+/// The plain file of a Mac from before the keychain, sealed in its place, once. ⚠ What was sealed is
+/// opened again before the plain one goes: the file is replaced whole, or not at all.
+fn seal_what_was_plain(file: &Path, plain: &[u8], secret: &dyn Fn() -> Result<Option<Secret>>) -> Result<()> {
+    let Some(secret) = secret()? else { return Ok(()) };
+    let sealed = crate::keychain::seal(&secret, plain)?;
+    if crate::keychain::open(&secret, &sealed)? != plain {
+        bail!("what was sealed does not open as the key");
+    }
+    store(file, "keychain-system", &sealed)?;
+    tracing::info!("this master's node key is sealed with the System keychain now");
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -197,6 +233,36 @@ mod tests {
         std::fs::write(&file, r#"{"v":1,"protection":"dpapi-machine","key":"AAAA"}"#).unwrap();
         assert!(NodeKey::load_or_create(dir.path()).is_err());
         assert!(file.exists(), "the file is left for an operator to look at");
+    }
+
+    /// macOS (B26), on every system: sealed when it is made, a plain one sealed once and still the same
+    /// key, and one the keychain does not open is a refusal, never a new key.
+    #[test]
+    fn the_keychains_secret_seals_the_key_and_a_plain_one_is_sealed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("keys").join("node.key");
+        let stored = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let (none, ours, other) = (|| Ok(None), || Ok(Some([7u8; 32])), || Ok(Some([8u8; 32])));
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        store(&file, "file", pkcs8.as_ref()).unwrap();
+        let plain = NodeKey::load_or_create_with(dir.path(), &none).unwrap();
+        assert_eq!(stored()["protection"], "file");
+        // The keychain refuses: the key still loads, and stays as it was.
+        assert!(NodeKey::load_or_create_with(dir.path(), &|| bail!("-25293")).is_ok());
+        assert_eq!(stored()["protection"], "file");
+        let moved = NodeKey::load_or_create_with(dir.path(), &ours).unwrap();
+        assert_eq!((stored()["protection"].as_str(), moved.public_spki_b64()), (Some("keychain-system"), plain.public_spki_b64()));
+        assert!(!B64.decode(stored()["key"].as_str().unwrap()).unwrap().windows(16).any(|w| w == &pkcs8.as_ref()[16..32]), "not the key's bytes");
+        assert_eq!(NodeKey::load_or_create_with(dir.path(), &ours).unwrap().public_spki_b64(), plain.public_spki_b64());
+        let before = stored();
+        assert!(NodeKey::load_or_create_with(dir.path(), &other).is_err() && NodeKey::load_or_create_with(dir.path(), &none).is_err());
+        assert_eq!(stored(), before, "left for an operator to look at");
+        // Made where the secret is there; and never plain because the keychain refused.
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(NodeKey::load_or_create_with(fresh.path(), &|| bail!("-25293")).is_err());
+        assert!(!fresh.path().join("keys").join("node.key").exists());
+        NodeKey::load_or_create_with(fresh.path(), &ours).unwrap();
+        assert!(std::fs::read_to_string(fresh.path().join("keys").join("node.key")).unwrap().contains("keychain-system"));
     }
 
     #[test]

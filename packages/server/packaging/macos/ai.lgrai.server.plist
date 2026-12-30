@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.lgrai.server</string>
+  <key>ProgramArguments</key>
+  <array><string>/opt/lgr-server/current/lgr-server</string><string>service</string><string>run</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>LGR_SERVER_DATA</key><string>/Library/Application Support/LGR</string></dict>
+  <key>UserName</key><string>_lgrserver</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <!-- The most launchd honours; above it, it says 60 all the same. -->
+  <key>ExitTimeOut</key><integer>60</integer>
+  <!-- As the systemd unit's LimitNOFILE: launchd's own is 256, and the database asks for 64000. -->
+  <key>SoftResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+  <key>HardResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+</dict>
+</plist>

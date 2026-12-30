@@ -54,7 +54,7 @@ impl Paths {
     pub fn resolve() -> Result<Self> {
         let home = match std::env::var_os("LGR_SERVER_HOME") {
             Some(h) => PathBuf::from(h),
-            None => std::env::current_exe()
+            None => crate::install::this_exe()
                 .context("locating lgr-server")?
                 .parent()
                 .map(Path::to_path_buf)
@@ -507,6 +507,8 @@ pub const FISCAL_WAIT_ENV: &str = "LGR_FISCAL_STOP_WAIT_MS";
 /// `packaging/docker/compose.yaml`, `k8s.yaml`; a Linux with no systemd; a console's `run`) both are
 /// the stop's own wait, as before B44. On Linux the test the update helper and the update status make
 /// (`pointer::has_systemd`, `updates.rs#Elsewhere`, `helper.rs#begin`).
+/// ⚠ False under launchd too: it honours no `ExitTimeOut` above 60 s (`launchd.rs`), so a shutdown
+/// would cut the long stop.
 #[cfg(unix)]
 pub fn service_manager_runs_this() -> bool {
     crate::pointer::has_systemd()

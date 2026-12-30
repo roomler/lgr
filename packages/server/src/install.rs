@@ -29,6 +29,7 @@ use crate::version;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The update state's file under `update/`.
 pub const STATE_FILE: &str = "state.json";
@@ -51,9 +52,29 @@ pub fn this_target() -> &'static str {
         "linux-x64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "linux-arm64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
     } else {
         "unsupported"
     }
+}
+
+/// This program's own file, inside its `versions/<v>`. ⚠ macOS answers with the path it was started by,
+/// `current/lgr-server`: a link, which a switch moves under a process that still runs. Linux's
+/// `/proc/self/exe` has followed it. So there the link is followed once, by `main`'s first line, and that
+/// answer stands for the process: a reload in place after a switch stays in the version that runs.
+pub fn this_exe() -> std::io::Result<PathBuf> {
+    static STARTED_AS: OnceLock<PathBuf> = OnceLock::new();
+    if cfg!(target_os = "macos") { kept(&STARTED_AS, || std::env::current_exe()?.canonicalize()) } else { std::env::current_exe() }
+}
+
+/// The first answer of `ask`, whatever it would say later. One that failed is asked again.
+fn kept(first: &OnceLock<PathBuf>, ask: impl FnOnce() -> std::io::Result<PathBuf>) -> std::io::Result<PathBuf> {
+    if let Some(p) = first.get() {
+        return Ok(p.clone());
+    }
+    let p = ask()?;
+    Ok(first.get_or_init(|| p).clone())
 }
 
 pub fn exe_name() -> &'static str {
@@ -112,7 +133,7 @@ impl Root {
         if let Some(r) = std::env::var_os("LGR_SERVER_ROOT") {
             return Some(Root(PathBuf::from(r)));
         }
-        Root::of_exe(&std::env::current_exe().ok()?)
+        Root::of_exe(&this_exe().ok()?)
     }
 
     /// The version directories that are complete installs, newest first.
@@ -2276,6 +2297,56 @@ mod tests {
         std::fs::remove_file(root.version_dir("0.2.0").join("bin").join("bun")).unwrap();
         assert_eq!(install_bundle(&root, &bundle).unwrap(), Installed::New("0.2.0".into()));
         assert!(verify_home(&root.version_dir("0.2.0")).is_ok());
+    }
+
+    /// macOS: a process started through `current` names the version it was started as, also after a
+    /// switch has moved the link under it.
+    #[test]
+    fn a_process_names_the_version_it_was_started_as() {
+        let first = OnceLock::new();
+        assert!(kept(&first, || Err(std::io::ErrorKind::NotFound.into())).is_err());
+        for now in ["versions/1.0.0/lgr-server", "versions/1.0.1/lgr-server"] {
+            assert_eq!(kept(&first, || Ok(PathBuf::from(now))).unwrap(), Path::new("versions/1.0.0/lgr-server"));
+        }
+    }
+
+    /// The same with a real process and a real link ([`says_what_it_runs_from`] is what it runs).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_under_a_process_does_not_move_its_version() {
+        use std::io::{BufRead, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().canonicalize().unwrap());
+        let link = |v: &str| {
+            let _ = std::fs::remove_file(root.0.join("current"));
+            std::os::unix::fs::symlink(Path::new(VERSIONS_DIR).join(v), root.0.join("current")).unwrap();
+        };
+        for v in ["1.0.0", "1.0.1"] {
+            std::fs::create_dir_all(root.version_dir(v)).unwrap();
+            std::fs::copy(std::env::current_exe().unwrap(), root.exe_of(v)).unwrap();
+        }
+        link("1.0.0");
+        let mut child = std::process::Command::new(root.0.join("current").join(exe_name()))
+            .args(["--exact", "install::tests::says_what_it_runs_from", "--ignored", "--nocapture"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(std::result::Result::ok).filter_map(|l| l.split_once("runs from: ").map(|(_, p)| PathBuf::from(p)));
+        assert_eq!(said.next().unwrap(), root.exe_of("1.0.0"));
+        link("1.0.1");
+        child.stdin.take().unwrap().write_all(b"moved\n").unwrap();
+        assert_eq!(said.next().unwrap(), root.exe_of("1.0.0"), "the link was moved, not the process");
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "what a_link_moved_under_a_process_does_not_move_its_version starts"]
+    fn says_what_it_runs_from() {
+        println!("runs from: {}", this_exe().unwrap().display());
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        println!("runs from: {}", this_exe().unwrap().display());
     }
 
     #[test]

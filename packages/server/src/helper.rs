@@ -757,8 +757,8 @@ fn own_way_back_wait(ask: &mut dyn FnMut() -> InFlight, clock: &mut dyn Clock, s
     match quiet {
         Quiet::Idle => tracing::info!("nothing fiscal and no background task in flight: the way back goes on"),
         Quiet::NoAnswer => tracing::info!("the API gives no answer, so nothing in flight can be waited for: the way back goes on at once"),
-        // The API's stop waits for each fiscal operation in flight (`graceful-stop.ts`, up to 1710 s).
-        Quiet::GaveUp { fiscal, tasks } => tracing::warn!(fiscal, tasks, secs = limit.as_secs(), "still in flight after the wait's limit: the way back goes on, and the API's stop waits for each fiscal operation in flight"),
+        // The API's stop waits for each fiscal operation in flight (`graceful-stop.ts`, up to 1710 s; 25 s under launchd).
+        Quiet::GaveUp { fiscal, tasks } => tracing::warn!(fiscal, tasks, secs = limit.as_secs(), "still in flight after the wait's limit: the way back goes on, and the API's stop waits for each fiscal operation in flight, as long as this system lets it"),
         Quiet::Stopped => tracing::info!("the helper is being stopped: the way back goes on without waiting"),
     }
     quiet
@@ -793,6 +793,11 @@ trait World {
     /// ([`handed_over`]: a run holds its mark of a run, or `taken` says the mark was taken up), started
     /// once more if not. `Err`: its first start was refused.
     fn hand_over(&self, root: &Root, taken: &dyn Fn() -> bool) -> Result<HandedOver>;
+    /// macOS: the service of an installed server starts with no helper beside it, as systemd's `Wants=`
+    /// starts one. The MSI starts the helper itself. So a package's install starts it here, and it waits.
+    fn starts_unwatched(&self) -> bool;
+    /// macOS: launchd has the service loaded: it runs, or was tried.
+    fn loaded(&self) -> bool;
     /// What a first install leaves when it is rolled back: no service, no helper, no firewall rule.
     fn unregister(&self) -> Result<()>;
     /// What the running server says its data is compatible with ([`data_compatibility`]).
@@ -867,6 +872,18 @@ impl World for Live {
     }
     fn hand_over(&self, root: &Root, taken: &dyn Fn() -> bool) -> Result<HandedOver> {
         handed_over(&mut pointer::start_helper, &mut || Lock::helper_runs(root).unwrap_or(false), taken, &mut Wall(Instant::now()))
+    }
+    fn starts_unwatched(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return crate::launchd::live::starts_unwatched();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+    fn loaded(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return crate::launchd::live::loaded();
+        #[cfg(not(target_os = "macos"))]
+        true
     }
     fn unregister(&self) -> Result<()> {
         let _ = crate::service::platform::uninstall();
@@ -1410,7 +1427,7 @@ fn watch_after_a_way_back(t: &Tuning, version: &str) {
 
 /// Remove what the state does not keep, and what an interrupted install left beside the versions.
 fn prune(root: &Root, state: &UpdateState) {
-    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let here = install::this_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
     for v in install::to_prune(&root.installed(), state) {
         let dir = root.version_dir(&v);
         if here.as_deref() == Some(dir.as_path()) {
@@ -2278,11 +2295,46 @@ fn owed_restart(root: &Root, world: &dyn World, now: &dyn Fn() -> i64) -> Result
     }
 }
 
+/// macOS: a version a package installed and did not start is waited for, as long as it takes: until
+/// launchd has the service loaded and the version before does not answer. `true`: it starts, or was
+/// tried, and is watched by the update's numbers. `false`: the state changed meanwhile (another install, a
+/// person's way back): the run takes its turn again.
+/// ⚠ A service nobody has loaded is not one that is down: a person's `bootout` before the version ever
+/// ran fails nothing.
+fn wait_for_its_start(root: &Root, attempt: &Attempt, world: &dyn World, clock: &mut dyn Clock) -> Result<bool> {
+    let marked = UpdateState::load(root)?;
+    let mut said = false;
+    loop {
+        if marked.attempting.as_ref() != Some(attempt) || UpdateState::load(root)? != marked {
+            return Ok(false);
+        }
+        // Stopped: the watch it goes on to ends at its first look.
+        if STOP.load(Ordering::SeqCst) || (world.loaded() && world.answering().is_none_or(|v| v == attempt.version)) {
+            return Ok(true);
+        }
+        if !said {
+            said = true;
+            tracing::info!(version = %attempt.version, "installed by a package, and not started yet: waiting for the service's next start");
+        }
+        // A second while a restart just asked for goes on; then a look that costs a shop's Mac nothing.
+        clock.sleep(Duration::from_secs(if clock.elapsed() < Duration::from_secs(60) { 1 } else { 5 }));
+    }
+}
+
+/// macOS: a package's version marked while a run ended on something else (the watch after a way back)
+/// has no other run to come for it, since its start brings none: this run takes its turns (`again`) again.
+fn again_for_a_package(root: &Root, world: &dyn World, mut ran: Result<()>, again: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+    while ran.is_ok() && !STOP.load(Ordering::SeqCst) && world.starts_unwatched() && UpdateState::load(root)?.attempting.is_some_and(|a| a.by == "package") {
+        ran = again();
+    }
+    ran
+}
+
 /// The helper's work: watch the switch in flight, if there is one, to its end.
 pub fn run(root: &Root) -> Result<()> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     let systemd = pointer::has_systemd();
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     let systemd = true;
     if !begin(systemd, &mut keep_unit_stop_limit) {
         return Ok(());
@@ -2290,6 +2342,7 @@ pub fn run(root: &Root) -> Result<()> {
     // B46-W3: held to the run's end, its watch included: `update settle` refuses while it is.
     let _run = hold_run(root);
     let ran = turns(root);
+    let ran = again_for_a_package(root, &Live, ran, &mut || turns(root));
     // #1414 (F1): kept on while the state still marks what a run must take up (an error ends this one,
     // and it is started again), off once nothing is.
     keep_restart(root, &mut pointer::keep_helper_restart);
@@ -2394,6 +2447,10 @@ fn turns(root: &Root) -> Result<()> {
                 Turn::Attempt(a) => a,
             }
         };
+        // macOS: nothing starts this helper with the service, so it is here when the version starts.
+        if attempt.by == "package" && Live.starts_unwatched() && !wait_for_its_start(root, &attempt, &Live, &mut Wall(Instant::now()))? {
+            continue;
+        }
         tracing::info!(version = %attempt.version, from = %attempt.from, by = %attempt.by, "watching an update");
         // FR-20.140 (row 56): a person may go back from a version handed over to while it is watched: this run makes it.
         let over = UpdateState::load(root).is_ok_and(|s| s.watched_after_a_handover() == Some(&attempt));
@@ -2975,7 +3032,7 @@ type Marked = (String, Option<HandedOver>, install::GoingBack);
 fn back_word(state: &UpdateState, to: &str, now: i64, restarts: bool) -> String {
     let v = &state.current;
     let since = state.confirmation.as_ref().filter(|c| c.version == *v).map(|c| span(now.saturating_sub(c.at).max(0) as u64)).map_or_else(String::new, |s| format!(", confirmed {s} ago"));
-    let stop = if cfg!(windows) { "`Stop-Service LGRServerUpdate`" } else { "`systemctl stop lgr-server-update`" };
+    let stop = if cfg!(windows) { "`Stop-Service LGRServerUpdate`" } else if cfg!(target_os = "macos") { "`launchctl bootout system/ai.lgrai.server.update`" } else { "`systemctl stop lgr-server-update`" };
     let unwoken = match (wakes_for_a_mark(to), restarts) {
         (true, _) => String::new(),
         (false, true) => format!(
@@ -3285,10 +3342,10 @@ fn apply_ended(state: &UpdateState, version: &str, from: &str) -> Option<String>
 }
 
 /// B47 mend 5 (F5): how a person starts the service by hand, on this platform.
-const START_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServer` in an administrator's PowerShell" } else { "`sudo systemctl start lgr-server`" };
+const START_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServer` in an administrator's PowerShell" } else if cfg!(target_os = "macos") { "`sudo launchctl bootstrap system /Library/LaunchDaemons/ai.lgrai.server.plist`, or `sudo launchctl kickstart system/ai.lgrai.server` where it is loaded" } else { "`sudo systemctl start lgr-server`" };
 
 /// B47 mend 5 (F5): how a person starts the update helper by hand, on this platform.
-const HELPER_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServerUpdate` in an administrator's PowerShell" } else { "`sudo systemctl start lgr-server-update`" };
+const HELPER_BY_HAND: &str = if cfg!(windows) { "`Start-Service LGRServerUpdate` in an administrator's PowerShell" } else if cfg!(target_os = "macos") { "`sudo launchctl bootstrap system /Library/LaunchDaemons/ai.lgrai.server.update.plist`, or `sudo launchctl kickstart system/ai.lgrai.server.update` where it is loaded" } else { "`sudo systemctl start lgr-server-update`" };
 
 /// #1414 (F1): the first release whose supervisor wakes the update helper for a mark
 /// (`updates.rs#spawn_wake`: a person's way back since B47, `update apply`'s switch since #1414, both
@@ -3862,7 +3919,7 @@ fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoabl
     }
     // What follows the plan, in order (`package_steps`): after a refusal, nothing.
     let running = start && world.running();
-    let steps = package_steps(&plan, start, running);
+    let steps = package_steps(&plan, start, running, world.starts_unwatched());
     // B47 mend 7 (F3): the service pointed by the package, or its switch handed to the helper: what the
     // helper recorded of an earlier pointing (and start) is over, and is never said again; a start
     // made here records its own (`ensure_serving`).
@@ -3962,7 +4019,9 @@ enum Step {
 ///   own stop waited up to `pointer::HELPER_STOP_WAIT` on Windows, and a console killed in it left
 ///   nothing running and nothing to start it. With nothing running (a first install too) there is no
 ///   stop to wait for: pointed and started here ([`Step::Start`]), then the helper.
-fn package_steps(plan: &Plan, start: bool, running: bool) -> Vec<Step> {
+/// - macOS (`unwatched`, [`World::starts_unwatched`]): the helper is started without `--start` too, after
+///   the pointer moved, and waits for the version's start ([`wait_for_its_start`]).
+fn package_steps(plan: &Plan, start: bool, running: bool, unwatched: bool) -> Vec<Step> {
     if matches!(plan, Plan::Refused(_)) {
         return Vec::new();
     }
@@ -3972,6 +4031,8 @@ fn package_steps(plan: &Plan, start: bool, running: bool) -> Vec<Step> {
     let mut steps = vec![Step::Save, Step::PointService { first: *plan == Plan::First }, Step::PointHelper];
     if start {
         steps.extend([Step::Start, Step::HandOver]);
+    } else if unwatched && matches!(plan, Plan::Attempt { .. }) {
+        steps.push(Step::HandOver);
     }
     steps
 }
@@ -4380,6 +4441,10 @@ pub fn entry() -> Result<i32> {
     {
         log_to(&root);
         run(&root)?;
+        // launchd starts the helper again while its mark is there, whatever the run ended with; systemd
+        // only after an abnormal end. A run that ended well takes the mark away; the next one sets it.
+        #[cfg(target_os = "macos")]
+        pointer::keep_helper_restart(false)?;
         Ok(0)
     }
 }
@@ -5520,26 +5585,33 @@ mod tests {
         use Step::*;
         for refused in [Plan::Refused("its database is mongod 9.0.1, which opens data compatible with 8.0 and 9.0".into()), Plan::Refused("1.0.0 is not newer than 1.1.0: an update is never a downgrade".into())] {
             for start in [false, true] {
-                assert_eq!(package_steps(&refused, start, start), Vec::<Step>::new(), "{refused:?}, --start: {start}");
+                assert_eq!(package_steps(&refused, start, start, false), Vec::<Step>::new(), "{refused:?}, --start: {start}");
             }
         }
         // A package's own install (no --start): the attempt is marked before the pointer moves, and
         // nothing is stopped or started.
         let attempt = Plan::Attempt { from: "1.0.0".into() };
-        assert_eq!(package_steps(&attempt, false, false), vec![Save, PointService { first: false }, PointHelper]);
+        assert_eq!(package_steps(&attempt, false, false, false), vec![Save, PointService { first: false }, PointHelper]);
         // #1414 (F5): with --start while the service runs, never a stop here: marked, the helper
         // pointed, and the switch handed to it (it stops, points and restarts the service).
-        assert_eq!(package_steps(&attempt, true, true), vec![Save, PointHelper, HandOver]);
+        assert_eq!(package_steps(&attempt, true, true, false), vec![Save, PointHelper, HandOver]);
         // With nothing running: pointed and started here, then the helper.
-        assert_eq!(package_steps(&attempt, true, false), vec![Save, PointService { first: false }, PointHelper, Start, HandOver]);
+        assert_eq!(package_steps(&attempt, true, false, false), vec![Save, PointService { first: false }, PointHelper, Start, HandOver]);
+        // macOS: no helper comes with the service's start, so the package starts it, once the pointer moved;
+        // and only for a version that is to be watched.
+        assert_eq!(package_steps(&attempt, false, false, true), vec![Save, PointService { first: false }, PointHelper, HandOver]);
+        assert_eq!(package_steps(&attempt, true, true, true), package_steps(&attempt, true, true, false));
+        for plan in [Plan::Same, Plan::First, Plan::Refused("older".into())] {
+            assert_eq!(package_steps(&plan, false, false, true), package_steps(&plan, false, false, false));
+        }
         // The same version again is pointed at again (a repair), and a first install is the one
         // that sets up the data directory with the service.
-        assert_eq!(package_steps(&Plan::Same, false, false), vec![Save, PointService { first: false }, PointHelper]);
-        assert_eq!(package_steps(&Plan::First, false, false), vec![Save, PointService { first: true }, PointHelper]);
-        assert_eq!(package_steps(&Plan::First, true, false), vec![Save, PointService { first: true }, PointHelper, Start, HandOver]);
+        assert_eq!(package_steps(&Plan::Same, false, false, false), vec![Save, PointService { first: false }, PointHelper]);
+        assert_eq!(package_steps(&Plan::First, false, false, false), vec![Save, PointService { first: true }, PointHelper]);
+        assert_eq!(package_steps(&Plan::First, true, false, false), vec![Save, PointService { first: true }, PointHelper, Start, HandOver]);
         // While the service runs, --start never points it here: the helper does, after its own stop.
         for plan in [attempt, Plan::Same] {
-            let steps = package_steps(&plan, true, true);
+            let steps = package_steps(&plan, true, true, false);
             assert!(steps.ends_with(&[HandOver]) && !steps.iter().any(|s| matches!(s, PointService { .. } | Start)), "{plan:?}: {steps:?}");
         }
     }
@@ -5715,6 +5787,9 @@ mod tests {
         /// #1414 (W2): what the caller's `taken` answered at each hand-over, in order. It is asked at
         /// every hand-over the helper's start was not refused at.
         taken: std::cell::RefCell<Vec<bool>>,
+        /// macOS: `starts_unwatched`, and `loaded` when it is asked.
+        unwatched: bool,
+        loaded: Box<dyn Fn() -> bool>,
     }
 
     impl Recorded {
@@ -5756,6 +5831,8 @@ mod tests {
                 not_taken: false,
                 helper_run: None,
                 taken: Default::default(),
+                unwatched: false,
+                loaded: Box::new(|| true),
             }
         }
 
@@ -5902,6 +5979,12 @@ mod tests {
                 (None, _) if self.not_taken => HandedOver::NotTaken,
                 (None, _) => HandedOver::TakenUp,
             })
+        }
+        fn starts_unwatched(&self) -> bool {
+            self.unwatched
+        }
+        fn loaded(&self) -> bool {
+            (self.loaded)()
         }
         fn unregister(&self) -> Result<()> {
             self.note("unregister");
@@ -8338,6 +8421,66 @@ mod tests {
         let s = UpdateState::load(&root).unwrap();
         assert_eq!((s.current.as_str(), s.serving), ("1.3.0", None));
         assert_eq!(*world.hours.borrow(), [false], "a later one says so, for a server from before the hours");
+    }
+
+    /// macOS: a package's version is watched from its first start, whenever that is. Its install starts the
+    /// helper, once the pointer moved, and the helper waits: while the version before answers, and while
+    /// nobody has the service loaded. A version that crashes before it can answer is thus gone back from.
+    #[test]
+    fn a_version_a_package_did_not_start_has_a_helper_waiting_for_it() {
+        struct Fake<'a>(Duration, &'a dyn Fn(u64));
+        impl Clock for Fake<'_> {
+            fn elapsed(&self) -> Duration {
+                self.0
+            }
+            fn sleep(&mut self, d: Duration) {
+                self.0 += d;
+                (self.1)(self.0.as_secs());
+            }
+        }
+        let (dir, root) = installed(&HOMES, &UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() });
+        let deb = bundle(dir.path(), "1.3.0", "7.0.30", &["6.0", "7.0"]);
+        let on = || Recorded { unwatched: true, ..Recorded::on(&root).saying(Data::said("7.0")) };
+        let world = on();
+        assert_eq!(install_package(&root, &deb, Path::new("data"), false, false, &world).map_err(|e| format!("{e:#}")), Ok(0));
+        let asked = world.asked();
+        assert!(asked.ends_with(&["point-service 1.3.0".into(), "point-helper 1.0.0".into(), "start-helper".into()]), "{asked:?}");
+        assert_eq!(world.asked_without_the_lock(), ["start-helper"], "the helper's run takes the lock");
+        let marked = UpdateState::load(&root).unwrap();
+        let attempt = marked.attempting.clone().unwrap();
+
+        let waits = |world: &Recorded, then: &dyn Fn(u64)| {
+            let mut clock = Fake(Duration::ZERO, then);
+            (wait_for_its_start(&root, &attempt, world, &mut clock).unwrap(), clock.0.as_secs())
+        };
+        // Marked while a run ended on something else: that run takes its turn again; elsewhere it ends.
+        for (world, turns) in [(on(), 1), (Recorded { unwatched: false, ..on() }, 0)] {
+            let mut again = 0;
+            again_for_a_package(&root, &world, Ok(()), &mut || {
+                again += 1;
+                UpdateState { attempting: None, ..marked.clone() }.save(&root)
+            })
+            .unwrap();
+            assert_eq!(again, turns);
+            marked.save(&root).unwrap();
+        }
+        // Started, or tried: nothing answers yet, or the version itself does.
+        assert_eq!(waits(&on(), &|_| {}), (true, 0));
+        assert_eq!(waits(&Recorded { answers: Some("1.3.0".into()), ..on() }, &|_| {}), (true, 0));
+        // Taken out by a person, and loaded again two hours later.
+        let now = std::rc::Rc::new(std::cell::Cell::new(0));
+        let at = now.clone();
+        let away = Recorded { loaded: Box::new(move || at.get() >= 7200), ..on() };
+        assert_eq!(waits(&away, &|t| now.set(t)), (true, 7200));
+        // The version before goes on answering: waited for, until the state says otherwise.
+        let before = Recorded { answers: Some("1.0.0".into()), ..on() };
+        let another = |t: u64| {
+            if t >= 7200 {
+                UpdateState { attempting: None, ..marked.clone() }.save(&root).unwrap();
+            }
+        };
+        assert_eq!(waits(&before, &another), (false, 7200));
+        assert_eq!(waits(&on(), &|_| {}), (false, 0), "an attempt the state no longer marks");
     }
 
     /// B47 mend 7 (N3): a state that cannot be read after a stop of the helper's own never keeps the
