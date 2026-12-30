@@ -82,6 +82,7 @@ describe('where a scanned article goes', () => {
   })
   it('else the next free line under it, never between two; with none, a new one at the end', () => {
     expect(at(['a', 'b', ''], 0)).toEqual({ idx: 2, lines: ['a', 'b', ''] })
+    expect(at(['', 'a', ''], 1)).toEqual({ idx: 2, lines: ['', 'a', ''] })
     expect(at(['a', 'b'], 0)).toEqual({ idx: 2, lines: ['a', 'b', ''] })
     expect(at(['a', ''], null)).toEqual({ idx: 1, lines: ['a', ''] })
     expect(at([], null)).toEqual({ idx: 0, lines: [''] })
