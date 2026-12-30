@@ -168,8 +168,8 @@ describe('a server\'s own status page (FR-20.130)', () => {
       const t = wordsOf(lang)
       for (const lastStep of [true, false]) {
         const u = { state: 'deferred', available: '0.1.20', reason: 'outside the maintenance window', lastStep, blockedWindows: 7, alarm: true }
-        const lines = ['tills', 'desktop', 'backup', 'off', 'other'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
-        expect(new Set(lines).size).toBe(5)
+        const lines = ['tills', 'desktop', 'backup', 'off', 'other', 'backupRuns'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
+        expect(new Set(lines).size).toBe(6)
         for (const [i, line] of lines.entries()) {
           expect(line).toContain('7')
           expect(line).not.toContain('servers.')
@@ -183,6 +183,10 @@ describe('a server\'s own status page (FR-20.130)', () => {
         // A word of a newer server; and an older one that says none.
         expect(updateLine({ ...u, inTheWay: { by: 'moon', why } }, t)).toBe(lines[4])
         expect(updateLine({ ...u, inTheWay: null }, t).endsWith(t(lastStep ? 'servers.updateLastStepAlarm' : 'servers.updateAlarm', { n: 7 }))).toBe(true)
+        // FR-20.150: a switch that is called off each night fails each time: the nights and what to do stand beside the failure.
+        const failing = { ...u, state: 'failing', error: 'was not handed over to', nextTryAt: null, inTheWay: { by: 'backupRuns', why } }
+        const quiet = updateLine({ ...failing, alarm: false }, t).split(' · ')
+        expect(updateLine(failing, t).split(' · ')).toEqual([quiet[0]!, ...lines[5]!.split(' · ').slice(1), quiet[1]!])
         // Before the alarm the line is what it was.
         expect(updateLine({ ...u, alarm: false, inTheWay: { by: 'tills', why } }, t)).toBe(updateLine({ ...u, alarm: false }, t))
       }

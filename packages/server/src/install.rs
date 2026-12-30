@@ -706,7 +706,15 @@ pub struct Held {
     pub since: Option<i64>,
 }
 
+/// How the helper says that a handover was not made (`helper/by_handover.rs`), and what follows is why.
+pub const NOT_HANDED_OVER: &str = "was not handed over to: ";
+
 impl Preparing {
+    /// FR-20.150: whether a backup held the last try, a scheduled one or one that a person asked for.
+    pub fn held_by_a_backup(&self) -> bool {
+        self.held.iter().any(|h| h.name.contains("backup"))
+    }
+
     /// FR-20.140 (row 60): a try in the update window of `day` begins. What was still at work at the last call-off of a
     /// window before is not waited for any more, in every try of this one.
     pub fn in_window(mut self, day: Option<&str>) -> Self {

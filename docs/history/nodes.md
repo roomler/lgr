@@ -7,6 +7,22 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## An update by a handover waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
+
+**The requirement (FR-20.150):** a switch by a handover does not begin while a backup is at work, and begins once it has ended, inside the
+window. A window in which every try was called off counts for the alarm, and the server's page says why. A backup never waits for an
+update and is never cut by one; a switch by a restart keeps its own gate.
+
+- **Before**, a nightly backup longer than the drain's 5 s called the handover off, and the next try came an hour after that wake. A
+  short window at the backup's hour could pass so every night, and nobody was told: the gate was open at each look, so no window counted.
+- The API says the backups at work in its status (`backupsInWork`, `backups-in-work.ts`): the night's from its first organisation to its
+  last as one, and one that a person asked for. Not the one the helper takes before an update: it would shut the gate on itself.
+- The handover's gate is shut while one runs (`By::BackupRuns`), before memory is asked. The first look after it wakes the helper, at most
+  five minutes later (`updates.rs#spent_on_a_backup`), once for each backup met. Whatever else called a try off keeps its hour.
+- A try called off counts its window by what the state and the last attempt say (`updates.rs#called_off`), and the page says the nights
+  beside "fails to install" too.
+- **Not yet seen**: a real night on a guest. The loop's look, the gate and the count are held by tests.
+
 ## A Mac is offered its updates, and its lane takes them (2026-12-30, FR-20.149, B28, #1067)
 
 **The requirement (FR-20.149):** lgrai.app offers each platform its own build of a release and none that the release does not carry. A

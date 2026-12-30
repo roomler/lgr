@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pruneUploads } from './backup-uploads.js'
+import { backupBegins } from './backups-in-work.js'
 import { buildBundle, bundleDir, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { pruneBundles } from './backup-retention.js'
 import { isNoRoom, NoRoomError, roomForBackup, roomOfNights, whyItFailed, type BackupRoom } from './backup-room.js'
@@ -212,7 +213,17 @@ async function takeBack(orgId: string, made: MadeSoFar, noRoom: boolean): Promis
  * Returns `null` when another runner holds the claim — the caller treats that as "not mine",
  * not as an error.
  */
-export async function runBackupForOrg(
+export const runBackupForOrg: typeof takeBackup = async (orgId, date, opts) => {
+  // FR-20.150: counted while it runs, but for the one an update waits for itself.
+  const over = opts?.reason === 'pre-update' ? undefined : backupBegins()
+  try {
+    return await takeBackup(orgId, date, opts)
+  } finally {
+    over?.()
+  }
+}
+
+async function takeBackup(
   orgId: string,
   date: string,
   opts: {
@@ -691,6 +702,16 @@ export async function mailExistingRun(
  * repeat, no multi-day backfill.
  */
 export async function backupTick(now = new Date()): Promise<{ checked: number; ran: number }> {
+  // FR-20.150: one backup from the first organisation's to the last's: an update that began between two of them would be called off.
+  let over: (() => void) | undefined
+  try {
+    return await backUpTheDue(now, () => { over ??= backupBegins() })
+  } finally {
+    over?.()
+  }
+}
+
+async function backUpTheDue(now: Date, begins: () => void): Promise<{ checked: number; ran: number }> {
   // ⚠ Opt-in, and the query is where that is enforced. 73 of the 80 orgs in production are
   // `e2e-*` test tenants; bundling all of them nightly would put artifacts nobody will ever
   // read on the PV that §2.4 identifies as the only resource under real pressure. The gate is
@@ -738,6 +759,7 @@ export async function backupTick(now = new Date()): Promise<{ checked: number; r
         if (live) continue
       }
 
+      begins()
       const outcome = await runBackupForOrg(String(org._id), today)
       if (outcome) {
         ran++

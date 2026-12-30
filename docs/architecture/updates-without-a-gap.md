@@ -631,6 +631,11 @@ Built (FR-20.137): the two gates, the wake, and the kind in the update state (`u
 does since FR-20.146; one from before it has today's gate alone. One shut for too little memory wakes nobody: the restart's gate does, and the
 helper that is then woken writes the version as a restart.
 
+Built (FR-20.150, #1875): the handover's gate also stays shut while a backup is at work (`backupsInWork` in the API's status), the one
+taken before an update left out: the drain waits for a backup no longer than its 5 s, and would call the handover off. The helper is
+woken at the first look after it, not an hour after the wake that met it. A window in which a try was called off, by whatever was at work,
+counts toward the alarm as one kept shut does.
+
 FR-20.20 says an update installs "never while a POS session is open", and that a switch is "a
 pointer change and a service restart". A handover keeps both for the restart and changes both for
 the API. That is a new requirement beside FR-20.20, never a new text of it. Each block that

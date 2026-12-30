@@ -6607,6 +6607,7 @@
       "tills": "in der letzten dieser Nächte war eine Kasse offen geblieben. Schließen Sie die Kassen am Abend",
       "desktop": "in der letzten dieser Nächte hatte eine Kasse eine ältere Desktop-App ({why}). Aktualisieren Sie sie dort, oder widerrufen Sie eine Kasse, die es nicht mehr gibt",
       "backup": "in der letzten dieser Nächte konnte keine Sicherung erstellt werden ({why}). Beheben Sie das, der Rest folgt von selbst",
+      "backupRuns": "in der letzten dieser Nächte lief noch eine Sicherung, auf die das Update gewartet hat. Legen Sie die Sicherung auf eine Stunde außerhalb der Updatezeit, oder verlängern Sie diese Zeit",
       "off": "automatische Updates sind ausgeschaltet. Schalten Sie sie ein, oder starten Sie den Server in einem ruhigen Moment neu",
       "other": "im Weg in der letzten dieser Nächte: {why}. Starten Sie den Server in einem ruhigen Moment neu",
       "otherUpdate": "im Weg in der letzten dieser Nächte: {why}. Starten Sie den Server in einem ruhigen Moment neu: Das Update installiert sich danach nachts von selbst, sobald ihm nichts mehr im Weg steht"

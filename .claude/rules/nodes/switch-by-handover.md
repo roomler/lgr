@@ -24,6 +24,11 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), 
   switched at the handover's gate would restart the server under an open till.
 - ⚠ **Memory is the last question of the handover's gate.** Refused for it, the version is written as a restart: a refusal said before
   the other answers would turn a version into a restart because a till was printing.
+- ⚠ **A backup at work shuts the handover's gate alone** (`backupsInWork`, FR-20.150), and never the one taken before an update: the helper
+  waits for that one, so counted it would shut the gate on itself each time. One that hangs holds the update, and the alarm says so.
+  Every new path that takes a backup goes through `runBackupForOrg`, which counts it.
+- ⚠ **A try called off counts its window** (`updates.rs#called_off`): the gate was open at every look, so nothing else would tell anyone.
+  It knows such an attempt by `install::NOT_HANDED_OVER`: say it with that word.
 - ⚠ **A restart, once written, stays the version's kind.** The supervisor wakes for that gate alone, so a kind that changed at each
   look would wake for one gate and ask the other.
 - ⚠ **`UpdateState.preparing` holds no list of words** (`handover: bool`): a word an older helper does not know makes the whole state

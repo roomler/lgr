@@ -319,6 +319,8 @@ if (config.front.controlSocket && config.front.secret) {
         misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
         backgroundTasks: taskSecs.length,
         backgroundTaskSecs: taskSecs,
+        // FR-20.150: the backups at work, which an update by a handover waits for before it begins.
+        backupsInWork: (await import('services/biz/backup/backups-in-work')).backupsInWork(),
         pendingRequests: app.server?.pendingRequests ?? 0,
         pendingWebSockets: app.server?.pendingWebSockets ?? 0,
         schedulers: schedulerHealth(),

@@ -167,6 +167,7 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     // And what was in the way at night: a word it knows, else `other`, with its reason cut short; nothing with no reason.
     const way = (inTheWay: unknown) => (sanitizeHealth({ update: { state: 'deferred', available: '0.1.913', inTheWay } }, at) as any).update.inTheWay
     expect(way({ by: 'backup', why: 'x'.repeat(400), more: 1 })).toEqual({ by: 'backup', why: 'x'.repeat(200) })
+    expect(way({ by: 'backupRuns', why: 'x' })).toEqual({ by: 'backupRuns', why: 'x' })
     expect(way({ by: 'moon', why: 'x' })).toEqual({ by: 'other', why: 'x' })
     expect([undefined, null, 'tills', { by: 'tills' }, { by: 'tills', why: 7 }].map(way)).toEqual(Array(5).fill(undefined))
   })

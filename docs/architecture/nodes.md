@@ -675,7 +675,7 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
 - **The states** (`update.state` in the status and the health frame, `updates.rs#status_of`):
   `up-to-date` (nothing newer is offered), `installing` (offered, the gate is open, and no attempt
   failed for it since the helper was last woken), `deferred` (the gate is closed: `reason`,
-  `blockedWindows`, `alarm`, and `inTheWay`, what kept the last of them, FR-20.146; or a SUPTO version waits, `suptoWaiting`), `failing` (#952, below),
+  `blockedWindows`, `alarm`, and `inTheWay`, what kept the last of them, FR-20.146, a backup at work and a switch called off among them, FR-20.150; or a SUPTO version waits, `suptoWaiting`), `failing` (#952, below),
   `not-versioned`, and `image` / `manual` where nothing here installs (FR-20.12).
 - **An attempt that failed says so** (#952). The helper writes its last attempt to
   `update/last-attempt.json` (whole: a temporary file, flushed, renamed; `install::LastAttempt`):
