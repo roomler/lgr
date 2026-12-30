@@ -225,6 +225,8 @@ $run = Invoke-AsSystem 'uninstall-again' "/x `"$Out\Z.msi`""
 Check 'an uninstall leaves nothing again' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '')
 
 # Killed midway: Y is gone, and Z's file is not there yet. As after a cut of the power.
+Check 'the uninstall took the word of a till gone back with it' (-not (Test-Path (Join-Path $says.FullName 'runs-previous')))
+$hang = New-Item -ItemType File -Force (Join-Path $public.FullName 'hang')
 $run = Invoke-AsSystem 'x-third' "/i `"$Out\X.msi`""
 $run = Invoke-AsSystem 'y-third' "/i `"$Out\Y.msi`""
 $run = Invoke-AsSystem 'z-cut' "/i `"$Out\Z.msi`" LGR_TEST_HANG=1" {
@@ -242,6 +244,8 @@ Start-Process $file -ArgumentList $rest -Credential $till -WorkingDirectory $pub
 Start-Sleep 3
 $back = Get-Process lgr-desktop -ErrorAction SilentlyContinue | Where-Object Path -eq $previous
 Check "the next sign-in starts it ($($back.Path)), with a standard user's rights" ([bool]$back)
+Remove-Item $hang.FullName
+Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -Force
 $run = Invoke-AsSystem 'z-after-the-cut' "/i `"$Out\Z.msi`""
 "  after it: $(@(Get-ChildItem $folder -Recurse -Name) -join ', '); registered: $(Registered)"
 Check 'the install run again brings Z, and Y stays in previous\' ($run.Code -in 0, 3010 -and (Same $exe 'Z') -and (Same $previous 'Y') -and (Registered) -eq '0.0.3')

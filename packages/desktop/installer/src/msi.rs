@@ -202,6 +202,9 @@ pub extern "system" fn KeepCommit(install: MSIHANDLE) -> u32 {
 pub extern "system" fn ForgetPrevious(install: MSIHANDLE) -> u32 {
     guarded(install, "ForgetPrevious", |own| {
         net::disarm()?;
+        if let Some(dir) = in_use::program_data() {
+            in_use::over(&dir).map_err(|e| e.to_string())?;
+        }
         keep::forget(Path::new(own)).map(|()| "gone".into()).map_err(|e| e.to_string())
     })
 }

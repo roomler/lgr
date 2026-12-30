@@ -214,6 +214,24 @@ Built: the question, its words and the word that the till sells (`till-yes-alone
 said nothing for 15 minutes, as silent, and an administrator releases its devices (`till-yes-end.ts`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
+## A per-machine till goes back by itself, and an installer that stands still shuts none for good (2026-12-30, FR-20.144, FR-20.145, B59, #1290)
+
+**The requirement (FR-20.144):** an installer that was let on and changes nothing in 2 minutes loses its word, and the till sells; no till sells
+while it changes files; and an install that was cut off, with no program left on the disk, leaves a till that starts at the next sign-in.
+**The requirement (FR-20.145):** a per-machine till goes back to the version kept in `previous\` after a crash loop, a failed check, or a
+person's or an administrator's word, and stays on it until a newer version is installed, with no installer and no question for rights.
+
+- `ask.rs`: `begins` (the installer, right before its first change) and `take_back` (the shell) change one word by compare-and-swap, so either files
+  are changed or the till sells. A shell that let no installer on takes the word back at once, or keeps the till shut while files change.
+  After 10 minutes of changes the Overview says to start the PC again: the till stays shut, since an installer that stands may go on at any moment.
+- `net.rs`: before its first change the installer writes one line to the machine's `Run` key: at a sign-in, start `previous\` if no program is
+  installed. It goes with the install's end and with an uninstall. In `cmd`, as the X of the first update knows nothing of this.
+- The package closes no program and starts no PC again (`MSIRESTARTMANAGERCONTROL`, `REBOOT`): the shell may sell again before the installer is over.
+- `beside.rs`: one route for every way back, the start guard's. A shell that runs asks the hub as before, starts itself again and leaves; the guard
+  proves the kept file (its version and its publisher) and starts it. A kept version that does not start is said to the hub, not asked for again.
+- The login item names the installed program, also when `previous\` runs. The `lgr://` scheme is the installer's alone: nothing in the shell registers it.
+- **Not built yet:** the release's build. No installer that ships asks or keeps anything.
+
 ## The shell of a per-machine till answers its installer, and starts what it left (2026-12-30, FR-20.143, B59, #1290)
 
 **The requirement (FR-20.143):** a shell that runs answers the installer of another version by the hub's yes to its own question; from
@@ -227,8 +245,7 @@ install was called off; and the version a till went back to stays in `previous\`
   the version it went back from there, or with a program that does not start, it carries commands on.
 - `in_use.rs`: a till that went back runs X from `previous\` while the Y that failed is installed; the next installer would have kept Y. The
   shell writes to `%ProgramData%` that it runs from there, and the installer leaves `previous\` as it is, also with no shell to ask.
-- **Not built yet:** the start guard's third way and a failed check's way back, so nothing runs from `previous\` yet; and the release's build.
-  No installer that ships asks or keeps anything.
+- **Not built with it:** the start guard's third way and a failed check's way back (FR-20.145), and the release's build.
 
 ## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)
 
