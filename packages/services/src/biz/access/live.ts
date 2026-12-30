@@ -147,7 +147,8 @@ export async function holdsNow(userId: string, orgId: string, cap: CapabilityId)
     if (!member?.roleId || member.isActive === false) return false
     const person: any = member.identityId ? await collection(Identity.collection.collectionName).findOne({ _id: member.identityId }, { projection: { isActive: 1 } }) : { isActive: true }
     if (!person?.isActive) return false
-    const role = await collection(Role.collection.collectionName).findOne({ _id: oid(String(member.roleId)) as any, orgId: org }) as LiveRole | null
+    const roleId = oid(String(member.roleId))
+    const role = roleId && (await collection(Role.collection.collectionName).findOne({ _id: roleId, orgId: org })) as LiveRole | null
     return !!role && can(grantOfRole(role), cap)
   })())
 }

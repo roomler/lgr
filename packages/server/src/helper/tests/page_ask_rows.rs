@@ -43,7 +43,11 @@ fn an_ask_of_the_page_is_marked_and_made_as_update_back_is() {
         let m = s.going_back.as_mut().unwrap();
         (m.by, m.reason, m.ask) = Default::default();
         (s.asks_taken, s.last_ask) = Default::default();
-        s.failed.iter_mut().for_each(|f| f.reason.clear());
+        // The failed version's time is the second in which it was marked, by the clock.
+        for f in &mut s.failed {
+            f.reason.clear();
+            assert!(std::mem::take(&mut f.at) >= open.confirmation.as_ref().unwrap().at);
+        }
         serde_json::to_value(&s).unwrap()
     };
     assert_eq!(of(&s), of(&at_the_server));
