@@ -113,6 +113,39 @@ fn an_ask_that_something_of_the_moment_holds_stands() {
     assert_eq!(state(&root), watched);
 }
 
+/// Taken back, or ended by its hour, since the run read it, through either way it is marked: nothing is marked, nor taken. With
+/// no answer nothing is marked either, and it is tried again.
+#[test]
+fn an_ask_that_ended_since_it_was_read_is_never_marked() {
+    for stands_still in [Some(false), None] {
+        let (_dir, root, open) = back_open();
+        let w = Recorded { says: asks("1.1.0", ASK, "1.1.0"), service: Some("1.1.0".into()), stands_still, ..Recorded::on(&root) };
+        match page_ask::take_with(&root, &w, &mut || Quiet::Idle, 65) {
+            Ok(waits) => assert!(waits && stands_still.is_some()),
+            Err(e) => assert!(stands_still.is_none() && e.downcast_ref::<install::NotGoneBack>().is_none(), "of the moment: {e:#}"),
+        }
+        assert_eq!((state(&root), w.asked().contains(&"take-up".to_string())), (open, true));
+
+        let (_dir, root) = a_pair();
+        watched(&root);
+        let was = state(&root);
+        let mut says = handed_over();
+        says["api"] = asks(NEW, ASK, NEW)["api"].clone();
+        let w = Recorded { says, service: Some(NEW.into()), answers: Some(BEFORE.into()), stands_still, ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+        let _ = page_ask::take_with(&root, &w, &mut || Quiet::Idle, 65);
+        assert_eq!((state(&root), w.asked().contains(&"take-up".to_string())), (was, true));
+    }
+}
+
+/// The command at the server asks nobody: its person is there.
+#[test]
+fn the_command_takes_no_ask_up() {
+    let (_dir, root, _) = back_open();
+    let w = Recorded { service: Some("1.1.0".into()), stands_still: None, ..Recorded::on(&root) };
+    back_as(&root, &w, &[true], Quiet::Idle).0.unwrap();
+    assert!(state(&root).going_back.is_some() && !w.asked().contains(&"take-up".to_string()));
+}
+
 /// Inside the watch of a handover it is the handover in reverse, as at the server, with nothing stopped.
 #[test]
 fn an_ask_inside_the_watch_of_a_handover_goes_back_by_one() {

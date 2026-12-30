@@ -25,11 +25,37 @@ fn line(v: &serde_json::Value, most: usize) -> String {
     one.trim().chars().take(most).collect()
 }
 
+/// A name an ask can have.
+pub fn named(ask: &str) -> bool {
+    (8..=64).contains(&ask.len()) && ask.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whether the ask still stands, asked of the API right before the mark, and taken up there with the answer: from then on no
+/// person takes it back. `None`: no answer.
+pub(super) fn take_up_at(endpoint: &str, ask: &str) -> Option<bool> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let request = crate::ipc::Request::TakeUpWayBack { ask: ask.into() };
+    let answer = rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(endpoint, &request)).await }).ok()?.ok()?;
+    answer.status.filter(|_| answer.ok)?["stands"].as_bool()
+}
+
+/// ⚠ Under the update lock, as the last thing before the mark is saved: what this run read of the ask may be a minute old, and
+/// the wait for a receipt is as long. False: it was taken back, or its hour is over, and nothing is marked. A command's is
+/// nobody's to take back. No answer is of the moment: nothing is marked, and the ask is tried again while it stands.
+pub(super) fn stands(world: &dyn World, ask: Option<&str>) -> Result<bool> {
+    let Some(ask) = ask else { return Ok(true) };
+    let stands = world.take_up(ask).context("not gone back: the API does not say whether the ask still stands")?;
+    if !stands {
+        tracing::warn!(%ask, "the way back asked on the server's page was taken back or has ended since this run read it: nothing is marked");
+    }
+    Ok(stands)
+}
+
 impl PageAsk {
     /// None when nothing is asked, or what is said is no ask: a name nobody would give one is never kept in the update state.
     pub fn of(api: &serde_json::Value) -> Option<PageAsk> {
         let a = &api["wayBackAsk"];
-        let ask = a["ask"].as_str().filter(|n| (8..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
+        let ask = a["ask"].as_str().filter(|n| named(n))?;
         let from = a["from"].as_str().filter(|v| crate::version::parse(v).is_some())?;
         Some(PageAsk { ask: ask.into(), from: from.into(), by: line(&a["by"], 80), reason: line(&a["reason"], 200) })
     }

@@ -243,6 +243,7 @@ test.describe('a master\'s status page', () => {
       await card.locator('[data-test="way-back-ask"]').click()
       await expect(dialog).toContainText('nothing is lost')
       await expect(dialog).toContainText('The server restarts')
+      await expect(dialog).toContainText('stands for 60 minutes')
       const confirm = dialog.locator('[data-test="way-back-confirm"]')
       await expect(confirm).toBeDisabled()
       await dialog.locator('[data-test="way-back-reason"] input').fill('A wrong total on every receipt')
@@ -259,6 +260,11 @@ test.describe('a master\'s status page', () => {
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(card.locator('[data-test="way-back-now"]')).toBeVisible({ timeout: 15000 })
       await expect(card.locator('[data-test="way-back-ask"]')).toHaveCount(0)
+      // Until when it stands, and taken back: it is over, and may be asked again.
+      await expect(card.locator('[data-test="way-back-until"]')).toContainText('the ask ends and nothing changes')
+      await card.locator('[data-test="way-back-take-back"]').click()
+      await expect(card.locator('[data-test="way-back-last"]')).toContainText('It was taken back')
+      await expect(card.locator('[data-test="way-back-ask"]')).toBeVisible()
     } finally {
       writeFileSync(statusFile, fresh)
       rmSync(`${statusFile}.frozen`, { force: true })

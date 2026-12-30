@@ -2,7 +2,7 @@
 //! ([`said`], in the status file), and the wake of the update helper while an ask stands in the API's status ([`wake_due`]).
 //! The helper takes the ask (`helper/page_ask.rs`).
 
-use crate::helper::page_ask::PageAsk;
+use crate::helper::page_ask::{named, PageAsk};
 use crate::install::{self, NotGoneBack, Root, UpdateState};
 use crate::serving::Serving;
 use crate::updates::{rfc3339, MARK_WAKE_EVERY};
@@ -14,6 +14,19 @@ pub async fn ask_of(serving: &Serving) -> Option<PageAsk> {
     match crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await {
         Ok((200, body)) => PageAsk::of(&serde_json::from_str(&body).ok()?),
         _ => None,
+    }
+}
+
+/// The API's word on the ask the helper is about to mark: `{ stands }`. Whatever else it answers is an error, and marks nothing.
+pub async fn take_up(api: Option<(std::path::PathBuf, String)>, ask: &str) -> crate::ipc::Response {
+    let Some((socket, secret)) = api else { return crate::ipc::Response::error("the API is not running") };
+    if !named(ask) {
+        return crate::ipc::Response::error("that is no ask's name");
+    }
+    match crate::control::call(&socket, &secret, "POST", &format!("/way-back/take-up?ask={ask}"), Duration::from_secs(2)).await {
+        Ok((200, body)) => crate::ipc::Response::status(serde_json::from_str(&body).unwrap_or_default()),
+        Ok((code, _)) => crate::ipc::Response::error(format!("the API does not say whether the ask stands ({code})")),
+        Err(e) => crate::ipc::Response::error(format!("{e:#}")),
     }
 }
 
@@ -131,6 +144,16 @@ mod tests {
         assert_eq!(said(&root, "1.1.0", "1.1.0")["refused"], "not_whole");
         std::fs::remove_file(root.state_file()).unwrap();
         assert_eq!(said(&root, "1.1.0", "1.1.0")["refused"], "state_missing");
+    }
+
+    #[tokio::test]
+    async fn an_ask_is_taken_up_by_the_api_alone() {
+        // Said of nothing: an API that is away, one that does not answer, and a name that is no name.
+        let away = || Some((std::path::PathBuf::from("nowhere.sock"), "secret".to_string()));
+        for (api, ask) in [(None, "ask-one-1"), (away(), "ask-one-1"), (away(), "ask one&x=1")] {
+            let said = take_up(api, ask).await;
+            assert!(!said.ok && said.status.is_none(), "{said:?}");
+        }
     }
 
     #[tokio::test]

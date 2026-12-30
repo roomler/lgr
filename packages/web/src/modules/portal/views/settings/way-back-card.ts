@@ -18,13 +18,15 @@ export interface WayBack {
   confirmedAt: string | null
   refused: string | null
   goingBack: { left: string | null; to: string | null; at: string | null } | null
-  asked: Asked | null
+  /** `ask`: its name, by which an administrator of the organization that asked takes it back. */
+  asked: (Asked & { endsAt: string; takenUp: boolean; ask?: string }) | null
   last: (Asked & { at: string | null; code: string }) | null
 }
 
 const WHY = [
   'supervisor_silent', 'at_the_server', 'state_missing', 'under_way', 'watched', 'returning', 'nothing_before', 'not_confirmed', 'settled', 'not_whole',
   'cannot_read', 'updating', 'till_turn', 'other_version', 'in_flight', 'not_made', 'reason_required', 'elsewhere',
+  'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up',
 ]
 
 /** Why not, by its code. */
@@ -53,14 +55,17 @@ export function wayBackSays(w: WayBack, t: Translate) {
   return {
     can,
     now,
+    /** Until when it stands, or that it is begun; and the name to take it back by, where that can be done. */
+    until: goingBack || !asked ? '' : asked.takenUp ? t('serverStatus.wayBack.begun') : t('serverStatus.wayBack.askedUntil', { until: formatDateTime(asked.endsAt) }),
+    takeBack: !goingBack && asked && !asked.takenUp ? asked.ask ?? null : null,
     nowBy: by(goingBack ? last : asked),
     intro: can ? t('serverStatus.wayBack.intro', { from: w.from!, to: w.to! }) : '',
     confirmed: can && w.confirmedAt ? t('serverStatus.wayBack.confirmed', { from: w.from!, when: formatDateTime(w.confirmedAt) }) : '',
     why: !now && !can ? wayBackWhy(w.refused, t) : '',
     came,
     cameBy: came ? by(last) : '',
-    /** Something went wrong with the last one. */
-    cameBad: !!last && last.code !== 'marked',
+    /** Something went wrong with the last one: not that a person took it back. */
+    cameBad: !!last && last.code !== 'marked' && last.code !== 'taken_back',
   }
 }
 
@@ -73,5 +78,6 @@ export function wayBackBefore(w: WayBack, t: Translate): string[] {
     t('serverStatus.wayBack.tills', v),
     t('serverStatus.wayBack.after', v),
     t('serverStatus.wayBack.whole'),
+    t('serverStatus.wayBack.standsFor'),
   ]
 }

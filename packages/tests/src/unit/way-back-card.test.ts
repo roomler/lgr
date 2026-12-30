@@ -25,6 +25,7 @@ function wordsOf(locale: string): any {
 
 const OPEN: WayBack = { from: '0.1.20', to: '0.1.19', by: 'restart', confirmedAt: '2026-12-28T06:00:00Z', refused: null, goingBack: null, asked: null, last: null }
 const ASKED = { from: '0.1.20', to: '0.1.19', askedAt: '2026-12-30T10:00:00Z', by: 'Ivan', reason: 'A wrong total' }
+const STANDS = { ...ASKED, endsAt: '2026-12-30T11:00:00Z', takenUp: false, ask: 'ask-one-1' }
 
 /** The codes written in the sources that answer them. */
 function codes(): string[] {
@@ -36,14 +37,14 @@ function codes(): string[] {
     ...[...install.matchAll(/NotGoneBack::new\("(\w+)"/g)],
     ...[...read('packages/server/src/helper.rs').matchAll(/not_gone_back\("(\w+)"|NotGoneBack::new\("(\w+)"/g)],
     ...[...read('packages/server/src/way_back_page.rs').split('mod tests')[0]!.matchAll(/NotGoneBack::new\("(\w+)"|\{ "(\w+_\w+)" \}/g)],
-    ...[...read('packages/services/src/biz/node/way-back-ask.service.ts').matchAll(/return '(\w+_?\w+)'|WayBackError\(\d+, '(\w+)'/g)],
-  ].map(m => (m[1] ?? m[2])!))]
+    ...[...read('packages/services/src/biz/node/way-back-ask.service.ts').matchAll(/return '(\w+_?\w+)'|why: '(?=taken_back)(\w+)'|WayBackError\(\d+, '(\w+)'/g)],
+  ].map(m => (m[1] ?? m[2] ?? m[3])!))]
 }
 
 describe('the way back on the server\'s status page (FR-20.152)', () => {
   it('has words for every code, in each language', () => {
     const all = codes()
-    for (const known of ['settled', 'watched', 'under_way', 'other_version', 'in_flight', 'cannot_read', 'not_whole', 'state_missing', 'till_turn', 'updating', 'supervisor_silent', 'elsewhere']) expect(all).toContain(known)
+    for (const known of ['settled', 'watched', 'under_way', 'other_version', 'in_flight', 'cannot_read', 'not_whole', 'state_missing', 'till_turn', 'updating', 'supervisor_silent', 'elsewhere', 'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up']) expect(all).toContain(known)
     for (const locale of LANGUAGES) {
       const t = wordsOf(locale)
       const unknown = wayBackWhy('no_such_code', t)
@@ -57,13 +58,29 @@ describe('the way back on the server\'s status page (FR-20.152)', () => {
       const t = wordsOf(locale)
       expect(wayBackSays(OPEN, t)).toMatchObject({ can: true, now: '', why: '', came: '' })
       expect(wayBackSays({ ...OPEN, refused: 'settled', to: null }, t)).toMatchObject({ can: false, why: t('serverStatus.wayBack.why.settled') })
-      const asked = wayBackSays({ ...OPEN, asked: ASKED }, t)
+      const asked = wayBackSays({ ...OPEN, asked: STANDS }, t)
       expect([asked.can, asked.now.includes('0.1.19'), asked.nowBy.includes('Ivan')]).toEqual([false, true, true])
       const last = { ...ASKED, at: '2026-12-30T10:01:00Z', code: 'marked' }
       expect(wayBackSays({ ...OPEN, refused: 'under_way', goingBack: { left: '0.1.20', to: '0.1.19', at: null }, last }, t)).toMatchObject({ can: false, came: '' })
       const made = wayBackSays({ ...OPEN, last }, t)
       expect([made.cameBad, made.came.includes('0.1.19')]).toEqual([false, true])
       expect(wayBackSays({ ...OPEN, last: { ...last, code: 'in_flight' } }, t)).toMatchObject({ can: true, cameBad: true, came: expect.stringContaining(t('serverStatus.wayBack.why.in_flight')) })
+    }
+  })
+
+  it('says until when an ask stands, before the yes and while it does, and offers to take it back until the server has begun', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      expect(wayBackBefore(OPEN, t)).toContain(t('serverStatus.wayBack.standsFor'))
+      const stands = wayBackSays({ ...OPEN, asked: STANDS }, t)
+      expect([stands.takeBack, stands.until.length > 20, stands.until === t('serverStatus.wayBack.begun')]).toEqual(['ask-one-1', true, false])
+      expect(wayBackSays({ ...OPEN, asked: { ...STANDS, takenUp: true } }, t)).toMatchObject({ takeBack: null, until: t('serverStatus.wayBack.begun') })
+      // Another organization's: until when, and no way to take it back.
+      expect(wayBackSays({ ...OPEN, asked: { ...STANDS, ask: undefined } }, t)).toMatchObject({ takeBack: null, until: stands.until })
+      for (const [code, cameBad] of [['expired', true], ['clock_changed', true], ['taken_back', false]] as const) {
+        const ended = wayBackSays({ ...OPEN, last: { ...ASKED, at: '2026-12-30T11:00:00Z', code } }, t)
+        expect([ended.can, ended.cameBad, ended.came.includes(t(`serverStatus.wayBack.why.${code}`))]).toEqual([true, cameBad, true])
+      }
     }
   })
 

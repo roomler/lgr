@@ -4,7 +4,9 @@
     <v-card-text>
       <template v-if="says.now">
         <p class="text-body-2 mb-1" data-test="way-back-now">{{ says.now }}</p>
-        <p v-if="says.nowBy" class="text-caption text-medium-emphasis mb-2">{{ says.nowBy }}</p>
+        <p v-if="says.nowBy" class="text-caption text-medium-emphasis mb-1">{{ says.nowBy }}</p>
+        <p v-if="says.until" class="text-body-2 mb-2" data-test="way-back-until">{{ says.until }}</p>
+        <v-btn v-if="says.takeBack" v-cap="'servers.manage'" size="small" variant="tonal" prepend-icon="mdi-close" :loading="takingBack" data-test="way-back-take-back" @click="takeBack(says.takeBack)">{{ $t('serverStatus.wayBack.takeBack') }}</v-btn>
       </template>
       <template v-else-if="says.can">
         <p class="text-body-2 mb-1" data-test="way-back-intro">{{ says.intro }}</p>
@@ -66,6 +68,22 @@ function open() {
   dialog.value = true
 }
 
+const codeOf = (e: unknown) => (e as { response?: { data?: { code?: string } } } | null)?.response?.data?.code
+
+const takingBack = ref(false)
+async function takeBack(ask: string) {
+  takingBack.value = true
+  try {
+    await httpClient.post(`/org/${props.orgId}/server/way-back/take-back`, { ask })
+    showSnackbar(t('serverStatus.wayBack.takenBackNow'), 'success')
+  } catch (e) {
+    showSnackbar(wayBackWhy(codeOf(e), t), 'error')
+  } finally {
+    takingBack.value = false
+    emit('asked')
+  }
+}
+
 async function confirm() {
   asking.value = true
   error.value = ''
@@ -75,7 +93,7 @@ async function confirm() {
     showSnackbar(t('serverStatus.wayBack.askedNow'), 'success')
     emit('asked')
   } catch (e) {
-    error.value = wayBackWhy((e as { response?: { data?: { code?: string } } } | null)?.response?.data?.code, t)
+    error.value = wayBackWhy(codeOf(e), t)
   } finally {
     asking.value = false
   }

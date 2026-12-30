@@ -4,14 +4,18 @@
  * (`wayBackAsk`), the supervisor wakes the update helper for it, and the helper makes the way back `lgr-server update back`
  * makes (`packages/server/src/helper/page_ask.rs`), or says why not.
  *
- * ⚠ The ask ends here only by its name among those the helper has taken (`goBack.asksTaken` in the supervisor's status file):
- * never by its age, a restart, or the version that runs. Ended sooner, it might never be made; said longer, the helper knows
- * the copy by its name and does nothing (row 91 of `docs/architecture/updates-without-a-gap.md`).
+ * ⚠ The ask ends here in three ways, each written down, so that what ended is never said again, whatever the clock says later:
+ *  - by its name among those the helper has taken (`goBack.asksTaken` in the supervisor's status file), and a copy said after
+ *    that changes nothing, since the helper knows it by its name (row 91 of `docs/architecture/updates-without-a-gap.md`);
+ *  - by a person who takes it back, while the helper has not taken it up;
+ *  - by itself, 60 minutes after it was asked ([`endOf`]).
+ * The helper asks for it by its name right before it marks it ([`takeUpWayBack`]): what it read a minute before may have ended.
  *
  * ⚠ One server may hold several organizations, and goes back for all of them: whoever asked, and why, is shown to that
  * person's organization alone.
  */
 import { randomUUID } from 'node:crypto'
+import { uptime } from 'node:os'
 import { nodeRole } from 'config'
 import { mongoose } from 'db/connection'
 import { NodeState, OrgHome } from 'db/models'
@@ -33,6 +37,32 @@ export interface WayBackAsk {
   name: string
   reason: string
   askedAt: Date
+  /** The time since the computer's start when it was asked, in ms: its age by a clock nobody sets. */
+  up: number
+  /** The helper asked for it, to mark it: it cannot be taken back any more. */
+  takenUpAt?: Date
+  /** It ended with nothing made of it. */
+  ended?: { why: 'expired' | 'clock_changed' | 'taken_back'; at: Date; name?: string }
+}
+
+/** How long an ask stands. */
+export const WAY_BACK_STANDS_MS = 60 * 60_000
+/** How far the clock may drift from the time since the computer's start before its age is not known any more. */
+const DRIFT_MS = 2 * 60_000
+
+/** The computer's clock, and the time since its start. */
+export const askClock = { now: () => Date.now(), up: () => uptime() * 1000 }
+
+/**
+ * Whether an ask has ended by itself. Its age is told twice, by the clock and by the time since the computer's start. ⚠ When the
+ * two do not agree, the clock was set or the computer started again: then its age is not known, and it has ended.
+ */
+function endOf(ask: WayBackAsk): 'expired' | 'clock_changed' | null {
+  const byClock = askClock.now() - new Date(ask.askedAt).getTime()
+  const byStart = askClock.up() - ask.up
+  if (byStart >= WAY_BACK_STANDS_MS) return 'expired'
+  if (!(byStart >= 0 && Math.abs(byClock - byStart) <= DRIFT_MS)) return 'clock_changed'
+  return byClock >= WAY_BACK_STANDS_MS ? 'expired' : null
 }
 
 /** A refusal of a press, by its code: the page has its words for each. */
@@ -42,14 +72,28 @@ export class WayBackError extends Error {
   }
 }
 
-/** The ask that stands, ended first when the helper has taken it. */
+/** The ask that stands, ended first when the helper has taken it or its time is over. */
 async function standing(sup: any): Promise<{ open: WayBackAsk | null; last: WayBackAsk | null }> {
   const value = ((await NodeState.findById(WAY_BACK_KEY).lean())?.value ?? {}) as { open?: WayBackAsk | null; last?: WayBackAsk | null }
   const open = value.open ?? null
-  const taken = sup?.goBack?.asksTaken
-  if (!open || !Array.isArray(taken) || !taken.includes(open.ask)) return { open, last: value.last ?? null }
-  await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': open.ask }, { $set: { 'value.open': null, 'value.last': open } })
-  return { open: null, last: open }
+  if (!open) return { open, last: value.last ?? null }
+  const taken = Array.isArray(sup?.goBack?.asksTaken) && sup.goBack.asksTaken.includes(open.ask)
+  const why = taken ? null : endOf(open)
+  if (!taken && !why) return { open, last: value.last ?? null }
+  const last: WayBackAsk = why ? { ...open, ended: { why, at: new Date(askClock.now()) } } : open
+  await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': open.ask }, { $set: { 'value.open': null, 'value.last': last } })
+  return { open: null, last }
+}
+
+/**
+ * The helper takes the ask up, right before it marks it: false when it does not stand any more. From here on no person takes it
+ * back. Asked again, its answer lost on the way, it is the same answer while the ask stands.
+ */
+export async function takeUpWayBack(ask: string): Promise<boolean> {
+  const { open } = await standing(await readSupervisor())
+  if (open?.ask !== ask) return false
+  const { matchedCount } = await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': ask }, { $set: { 'value.open.takenUpAt': new Date(askClock.now()) } })
+  return matchedCount === 1
 }
 
 /** What the API's status says of it, to the supervisor. */
@@ -78,6 +122,8 @@ async function whyNot(sup: any, now: number): Promise<string | null> {
 export async function wayBackView(orgId: string, sup: any, now = Date.now()) {
   const { open, last } = await standing(sup)
   const g = sup?.goBack ?? {}
+  // What came of the last one: by the helper's word on that very ask, or by its end with nothing made of it.
+  const came = last && g.last?.ask === last.ask ? { at: g.last.at ?? null, code: String(g.last.code ?? '') } : last?.ended ? { at: last.ended.at, code: last.ended.why } : null
   const said = (a: WayBackAsk | null) => a && { from: a.from, to: a.to, askedAt: a.askedAt, ...(a.orgId === orgId ? { by: a.name, reason: a.reason } : {}) }
   return {
     from: g.from ?? null,
@@ -86,9 +132,9 @@ export async function wayBackView(orgId: string, sup: any, now = Date.now()) {
     confirmedAt: g.confirmedAt ?? null,
     refused: await whyNot(sup, now),
     goingBack: g.goingBack ? { left: g.goingBack.left ?? null, to: g.goingBack.to ?? null, at: g.goingBack.at ?? null } : null,
-    asked: said(open),
-    // What came of the last one, by the helper's word on that very ask.
-    last: last && g.last?.ask === last.ask ? { ...said(last)!, at: g.last.at ?? null, code: String(g.last.code ?? '') } : null,
+    // Its name for that person's organization alone, whose administrators may take it back.
+    asked: open && { ...said(open)!, endsAt: new Date(new Date(open.askedAt).getTime() + WAY_BACK_STANDS_MS), takenUp: !!open.takenUpAt, ...(open.orgId === orgId ? { ask: open.ask } : {}) },
+    last: last && came ? { ...said(last)!, ...came } : null,
   }
 }
 
@@ -101,8 +147,8 @@ export async function askWayBack(
   orgId: string,
   body: { from: string; to: string; reason: string },
   by: { id: string; name: string; operatorCode?: string },
-  now = new Date(),
 ): Promise<WayBackAsk> {
+  const now = new Date(askClock.now())
   const home = await OrgHome.findOne({ orgId: new mongoose.Types.ObjectId(orgId) }, { home: 1 }).lean()
   if (home?.home !== thisNode()) throw new WayBackError(409, 'elsewhere', 'This organization is not on this server')
   const sup = await readSupervisor()
@@ -114,7 +160,7 @@ export async function askWayBack(
   const reason = body.reason.trim()
   if (!reason) throw new WayBackError(422, 'reason_required', 'Say why the server goes back')
 
-  const ask: WayBackAsk = { ask: randomUUID(), orgId, from: body.from, to: body.to, userId: by.id, name: by.name, reason, askedAt: now }
+  const ask: WayBackAsk = { ask: randomUUID(), orgId, from: body.from, to: body.to, userId: by.id, name: by.name, reason, askedAt: now, up: askClock.up() }
   // Its record is there before the transaction: two first presses at once would else both insert it.
   await NodeState.updateOne({ _id: WAY_BACK_KEY }, { $setOnInsert: { value: { open: null, last: null } } }, { upsert: true })
   const session = await mongoose.startSession()
@@ -136,4 +182,37 @@ export async function askWayBack(
   const first = (await standing(sup)).open
   if (!first) throw new WayBackError(409, 'under_way', 'A way back is under way already')
   return first
+}
+
+/**
+ * A person takes the ask back: one of the organization that asked, and only the ask the page showed. ⚠ Not once the helper has
+ * taken it up: what is said to have been taken back is never made. A second press finds it taken back, and writes nothing.
+ */
+export async function takeBackWayBack(orgId: string, ask: string, by: { id: string; name: string; operatorCode?: string }): Promise<void> {
+  const { open, last } = await standing(await readSupervisor())
+  if (last?.ask === ask && last.orgId === orgId && last.ended?.why === 'taken_back') return
+  if (open?.ask !== ask || open.orgId !== orgId) throw new WayBackError(409, 'no_ask', 'This ask does not stand any more')
+  const ended: WayBackAsk = { ...open, ended: { why: 'taken_back', at: new Date(askClock.now()), name: by.name } }
+  const session = await mongoose.startSession()
+  let mine = false
+  try {
+    mine = await session.withTransaction(async () => {
+      const { modifiedCount } = await NodeState.updateOne(
+        { '_id': WAY_BACK_KEY, 'value.open.ask': ask, 'value.open.takenUpAt': { $exists: false } },
+        { $set: { 'value.open': null, 'value.last': ended } },
+        { session },
+      )
+      if (!modifiedCount) return false
+      await insertAuditEntries([{
+        orgId, userId: by.id, operatorCode: by.operatorCode, action: 'update', module: 'admin',
+        entityType: 'server', entityId: thisNode(), entityName: 'way back to the version before, taken back',
+        changes: [{ field: 'version', oldValue: open.to, newValue: open.from }],
+      }], session)
+      return true
+    })
+  } finally {
+    await session.endSession()
+  }
+  // Another press was first, or the helper.
+  if (!mine && (await standing(null)).last?.ask !== ask) throw new WayBackError(409, 'taken_up', 'The server has taken the way back up already')
 }

@@ -19,8 +19,15 @@ The path: the page's yes is one record (`node_state` `wayBackAsk`) → the API s
 helper (`way_back_page.rs#wake_due`) → the helper marks it (`page_ask.rs#take`) by `back_with`, the function of `lgr-server update back`
 → the turn that follows makes it → the status file says the name among `goBack.asksTaken`, and the API ends its word.
 
-- ⚠ **An ask ends only by its name in `goBack.asksTaken`** (`way-back-ask.service.ts#standing`): never by its age, a restart of the API or the
-  version that runs. Whatever the helper decides of it, marked or refused, it is taken (`take_ask`); a copy of one taken writes nothing (row 91).
+- ⚠ **An ask ends in three ways, each written in its record** (`way-back-ask.service.ts#standing`), so that one that ended is never live again: by its
+  name in `goBack.asksTaken`; by a person who takes it back (its audit entry in the same transaction); by itself after 60 minutes. Never by a
+  restart of the API or the version that runs. Whatever the helper decides of it, marked or refused, it is taken (`take_ask`); a copy of one taken
+  writes nothing (row 91).
+- ⚠ **Its age is told by two clocks** (`endOf`): the computer's, and the time since its start (`os.uptime`). Apart by more than two minutes, or the second
+  run backwards, the clock was set or the computer started again, and the ask has ended: its age is not known. Never by the clock alone.
+- ⚠ **The helper takes the ask up as the last thing before its mark, under the update lock** (`page_ask.rs#stands` → the supervisor's
+  `take-up-way-back` → the API's `POST /way-back/take-up`): what the run read of it is up to a minute old. A new place that saves a mark for an
+  ask needs it too. Taken up, no person takes it back; no answer marks nothing. The two exclude each other in one record of the database.
 - ⚠ **What is of the moment leaves the ask standing** (`take_with` answers true: an API that fell silent, a till in its turn, a switch that is
   watched, a lock that is held), and that run looks for no update. What will not pass by itself is refused with a code
   (`install.rs#NotGoneBack`). An error with no code is of the moment: a new refusal in `back_with` or `back_over_with` needs `not_gone_back(code, …)`,

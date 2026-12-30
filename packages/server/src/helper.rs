@@ -867,6 +867,8 @@ trait World {
     fn handover_gate(&self) -> HandoverGate;
     /// FR-20.137: what the supervisor that runs says of itself, its status; null with no answer within 5 seconds.
     fn says(&self) -> serde_json::Value;
+    /// FR-20.152: whether the ask of the server's page still stands ([`page_ask::take_up_at`]).
+    fn take_up(&self, ask: &str) -> Option<bool>;
     /// FR-20.138: which version's API serves.
     fn api(&self) -> by_handover::Api;
     /// The API of `version` stands by beside it, proven; else why not.
@@ -993,6 +995,9 @@ impl World for Live {
     }
     fn says(&self) -> serde_json::Value {
         supervisor_status().unwrap_or_default()
+    }
+    fn take_up(&self, ask: &str) -> Option<bool> {
+        page_ask::take_up_at(&crate::ipc::default_endpoint(), ask)
     }
     fn api(&self) -> by_handover::Api {
         by_handover::Api::read(supervisor_status().as_ref())
@@ -3279,6 +3284,9 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
     if UpdateState::load(root)? != state {
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
+    if !page_ask::stands(world, asked.ask)? {
+        return Ok(None);
+    }
     let left = state.current.clone();
     let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: asked.ask.map(str::to_string), over: None, by_restart: false };
     let mut next = state.going_back_marked(mark.clone());
@@ -3358,6 +3366,9 @@ fn back_over_with(root: &Root, world: &dyn World, asked: BackAsked, state: &Upda
     let lock = Lock::take_within(root, asked.patience)?.context("not gone back: another update is in progress; ask again once it has ended")?;
     if UpdateState::load(root)? != *state {
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
+    }
+    if !page_ask::stands(world, asked.ask)? {
+        return Ok(None);
     }
     let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.into(), reason: asked.reason.into(), ask: asked.ask.map(str::to_string), over: Some(attempt), by_restart };
     let marked = state.back_from_attempt_marked(mark.clone());
@@ -5976,6 +5987,8 @@ mod tests {
         /// FR-20.150: the backups at work at each look, the last for good.
         backups_at_work: std::cell::RefCell<Vec<Vec<u64>>>,
         says: serde_json::Value,
+        /// FR-20.152: the API's word on the ask that is about to be marked; None: no answer.
+        stands_still: Option<bool>,
         /// FR-20.138: the standby's answer, the handover's, and who serves, in turn, the last one standing.
         stands: std::result::Result<(), by_handover::Off>,
         handed: Option<std::result::Result<(), by_handover::Off>>,
@@ -6092,6 +6105,7 @@ mod tests {
                 pipe: None,
                 fail_helper: false,
                 not_taken: false,
+                stands_still: Some(true),
                 helper_run: None,
                 taken: Default::default(),
                 unwatched: false,
@@ -6288,6 +6302,11 @@ mod tests {
                 return if self.paused.get().as_secs() < *secs { stops } else { then }.clone();
             }
             self.pipe.as_ref().map_or_else(|| self.since_the_backup().map_or(&self.says, |(says, _)| says).clone(), |at| asks(at).unwrap_or_default())
+        }
+        fn take_up(&self, _ask: &str) -> Option<bool> {
+            assert!(Lock::take_within(&self.root, Duration::ZERO).unwrap().is_none(), "asked under the update lock");
+            self.note("take-up");
+            self.stands_still
         }
         fn api(&self) -> by_handover::Api {
             if let Some(at) = &self.pipe {

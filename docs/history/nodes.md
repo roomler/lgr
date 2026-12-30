@@ -13,6 +13,8 @@ this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one are
 the way back to the version before. It is the way back of `lgr-server update back`, judged, waited for, marked and watched by the same code.
 Before the yes the page says from which version to which, that nothing is restored or lost, how long the shop stands still, and what an open till's
 page meets; or why there is no way back. The ask is kept with its audit entry, stands until the update helper has taken it, and is acted on once.
+A person may take it back until then, with an audit entry, and it ends by itself after 60 minutes: the page says so before the yes, while it stands
+and after it ended. An ask that ended or was taken back is never acted on, whenever a helper comes back and whatever the clock says.
 
 - Until now only an administrator of the computer could go back (FR-20.126), and the person who meets the fault in the shop is seldom that.
 - The ask names itself and the version it goes back from (row 91 of `updates-without-a-gap.md`). The names the helper has taken stand in the update
@@ -20,6 +22,9 @@ page meets; or why there is no way back. The ask is kept with its audit entry, s
   return to the version left, changes nothing.
 - The person at the command answers a second question when the API gives no answer. The page has nobody to ask, so nothing is done and the ask
   stands until the API answers. A till that began its turn since the press is waited for in the same way.
+- An ask with no end would have been made by a helper that runs again days later, when nobody expects it. Its age is told by the clock and by the
+  time since the computer's start; where the two part, it has ended. The helper takes it up right before its mark, and a taking back and
+  that exclude each other, so that what the page says was taken back is not made.
 - A receipt or a background task at work for a whole minute calls it off, as at the command: the page says so, and the person asks again.
 - What came of the last ask stays on the page: made, not made and why, or made and returned from by itself.
 - Inside the watch of a handover it is the handover in reverse. One that is not made is said; a restart instead is offered at the command alone.
