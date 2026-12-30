@@ -7,7 +7,7 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
-## An update by a handover waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
+## An update waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
 
 **The requirement (FR-20.150):** a switch to a new version, by a handover or by a restart, and the restart that follows a handover, do not
 begin while a backup or a restore is at work, and begin once it has ended, inside the window. One that hangs holds no update for good: once
@@ -33,6 +33,17 @@ waits for it, half an hour at most, or goes on with `--no-wait`. What puts a ver
   after `update apply` marked its version, is cut. A package's install that switches at once (the MSI) asks for no backup at work, and neither does the
   night's restart for replaced libraries where no update owes one.
 - **Not yet seen**: a real night on a guest, a share that hangs. The loop's look, the gate and the count are held by tests.
+
+## A Mac that updates itself brings its definition along (2026-12-30, FR-20.149, B28, the lows of its review, #1067)
+
+- **A changed LaunchDaemon reached no Mac that updates itself.** Only `service install` wrote it, which a package runs and an update does not.
+  The known good version's update helper writes both now at the start of a run, as Linux's writes its drop-in. They count from the Mac's
+  next start. The environment an administrator added stays. The Mac's lane takes a key out and sees it come back, with nothing restarted.
+- **"No build for this Mac" was a failed attempt**: a helper started at a boot at night took an answer with no target for a broken one, and
+  wrote it down as an error. It is a look that found nothing to try.
+- The status's word for it is tested from lgrai.app's answer on. The Mac's install test is held to its prints by a test on any machine.
+- Both signatures of an update are asked in one place (`signatures.rs#verified`), and nothing else installs one. A wrong one of either is
+  refused by a test that a Linux and a Mac run. A real signed update on a Mac waits for the first two releases that carry its build.
 
 ## A Mac is offered its updates, and its lane takes them (2026-12-30, FR-20.149, B28, #1067)
 

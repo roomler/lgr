@@ -370,7 +370,15 @@ async function resolveProductName(pid: string | undefined) {
 }
 
 watch(() => props.productId, (pid) => resolveProductName(pid), { immediate: true })
-watch(() => props.description, (d) => { searchText.value = d ?? '' })
+watch(() => props.description, (d) => {
+  // Not typed here: a scanned code taken back (FR-33.21), or an article put on the line. Its search is over, and its
+  // answer must not open the list under a cursor that has gone on.
+  if ((d ?? '') !== searchText.value) {
+    field.cancel()
+    menuOpen.value = false
+  }
+  searchText.value = d ?? ''
+})
 
 // Tell the line-table grid navigation to stop stealing ↑/↓/Enter while our menu is open.
 // flush:'sync' so the flag flips in the same tick menuOpen does — no window where the

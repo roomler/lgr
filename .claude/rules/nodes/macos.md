@@ -47,6 +47,11 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - ⚠ **The service has a session of its own (`SessionCreate`), or no PDF prints on macOS 15** while somebody is signed in at the Mac: the
   browser finds that person's screen, AppKit asks for their window manager, and macOS ends a program that asks across users (SIGTRAP in
   `xpc_connection_set_target_uid`). A browser tried by hand prints: ask the service's own line, or a LaunchDaemon with the same keys.
+- ⚠ **A changed LaunchDaemon counts from the Mac's next start**, or after `sudo lgr-server service install`, never from the update: launchd
+  goes on with the definition it loaded, and `launchctl kill SIGTERM` starts that one again. The known good version's own helper writes both
+  files at the start of its runs (`launchd.rs#keep_definitions`), a package at its install. So a version must run under the definition before it.
+- ⚠ The helper writes none while another version is tried (`definitions_are_mine`), or it would take back a newer package's. It keeps the
+  environment an administrator added (`LGR_SERVER_EXTRA_CA`) and no other key of theirs. `service install`, and so a package, keeps neither.
 - ⚠ Whatever deletes the versions ends what runs from them first (`end_leftovers`): launchd ends a supervisor after 60 s, and its database runs on.
 
 ## The macOS package (FR-20.148)
@@ -76,6 +81,9 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
   and `sign` asks for both. A new macOS on GitHub's runners is a change of its `include` and of the guide's sentence, which a test compares.
 - ⚠ **lgrai.app knows a Mac by its `User-Agent` alone** (`https.rs#agent`, `server-release.service.ts#askerOf`): change both together. What
   another platform is answered never changes for a Mac's sake, and a release without its build is told to it (`updates.rs#without_ours`).
+- ⚠ An update's signatures are asked by `signatures.rs#verified`, the one way to install what a server downloads or `update apply` is given,
+  the same code on Linux and on a Mac. A package's `install-bundle` asks none: Apple's installer asked the package's.
+- What only `test-install.sh` can ask of a Mac, `unit/macos-package.test.ts` holds it to asking: a print taken out there is green on a Mac.
 - Every file of a home is readable by all (`check-pkg.sh`): installed it is root's, and the service is another user.
 - A bump of the PDF tools is a bump of both locks (`pdf-tools.lock.json`, `pdf-tools-macos.lock.json`), then
   `bun scripts/fetch-pdf-tools.ts --update-lock --target macos-arm64`.

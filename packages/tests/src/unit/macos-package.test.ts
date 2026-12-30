@@ -187,6 +187,53 @@ describe('the scripts of the .pkg', () => {
   })
 })
 
+// What only a Mac can answer is asked there. That it is asked at all, and that a "no" ends the run, is held here.
+describe('the install test on a Mac', () => {
+  const script = does('test-install.sh')
+  /** The step between two of the script's own headings. */
+  const step = (from: string) => {
+    const start = script.indexOf(`say "${from}`)
+    expect(start, from).toBeGreaterThan(-1)
+    return script.slice(start, script.indexOf('\nsay "', start + 1))
+  }
+
+  it('prints with the version installed and with the one it is updated to', () => {
+    expect(step('a page of Cyrillic')).toContain('\nprints "$version"\n')
+    const update = step('updated by the bundle')
+    expect(update).toContain('\nprints $updated\n')
+    expect(update.indexOf('\nprints $updated\n')).toBeGreaterThan(update.indexOf('" good $updated'))
+    const prints = script.slice(script.indexOf('\nprints() {'), script.indexOf('\n}\n', script.indexOf('\nprints() {')))
+    for (const no of ['|| fail "the browser of $1 does not print"', '[[ "$back" == *"$words"* ]] || fail', '[[ "$faces" == *+DejaVuSans* ]] || fail']) expect(prints, no).toContain(no)
+    expect(prints).not.toContain('--no-sandbox')
+  })
+
+  it('ends badly when the service\'s own browser did not print, at its first start or at any later one', () => {
+    expect(step('started, as the guide says')).toContain("printed=$(sudo cat \"$data\"/logs/lgr-server.log | grep -E 'PDFs print with this browser|PDF browser' || true)")
+    // Read after the last start that has a browser to try, and before the removal.
+    const starts = script.indexOf("\nstarts=$(sudo grep -hE 'PDFs print with this browser|PDF browser' \"$data\"/logs/lgr-server.log || true)")
+    expect(starts).toBeGreaterThan(script.indexOf('" serves $next'))
+    expect(starts).toBeLessThan(script.indexOf('say "removed, the data kept"'))
+    const end = script.slice(script.lastIndexOf('rm -rf "$work"'), script.indexOf('echo "PASSED"'))
+    const verdicts = end.split('\n').filter(l => l.includes('|| {') && l.endsWith('exit 1; }'))
+    for (const asked of [
+      `[[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || {`,
+      `[[ "$starts" != *'the PDF browser does not print'* ]] || {`,
+    ]) expect(verdicts.filter(l => l.startsWith(asked)).length, asked).toBe(1)
+  })
+
+  it('looks for the very words the server says', () => {
+    const main = text('packages', 'server', 'src', 'main.rs')
+    expect(main).toContain('"PDFs print with this browser, {mode}"')
+    expect(text('packages', 'server', 'src', 'config.rs')).toContain('"with its sandbox"')
+    expect(main).toContain('"the PDF browser does not print ')
+  })
+
+  it('takes an older LaunchDaemon and asks that the update brought its own', () => {
+    const asked = step('an older version\'s definition')
+    for (const line of ['-remove SessionCreate $plist', 'kickstart $job.update', 'definition up to date" up_to_date', 'LGR_LANE_KEPT raw', '[ "$(pid)" = "$before" ] || fail']) expect(asked, line).toContain(line)
+  })
+})
+
 describe('the release workflow\'s Macs', () => {
   interface Step { name?: string; id?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> }
   const workflow = text('.github', 'workflows', 'server-release.yml')

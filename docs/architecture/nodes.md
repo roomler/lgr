@@ -946,6 +946,7 @@ The server runs under launchd by the same rules: the update helper, its watch an
 | The service, the helper | `lgr-server.service`, `lgr-server-update.service` | `ai.lgrai.server` as `_lgrserver`, `ai.lgrai.server.update` as root |
 | The version each runs | the links `current` and `lkg` | the same links; the LaunchDaemons name them |
 | The session | none | ⚠ one of its own (`SessionCreate`): in the system's, macOS 15 ends the PDF browser beside a person signed in |
+| A release changes the definition | a drop-in the helper writes, in force from the next stop or start | the helper writes both files; in force from the Mac's next start |
 | A crash is counted by | `NRestarts` | `runs` moved, and the run before ended in an error or by a signal |
 | A restart | `systemctl restart` | `launchctl kill SIGTERM`; `KeepAlive` starts it again |
 | A stop under way is seen by | `deactivating` | what the helper asked itself, or launchd's `SIGTERMed` |

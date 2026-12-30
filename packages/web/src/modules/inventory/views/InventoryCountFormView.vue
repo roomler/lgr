@@ -78,6 +78,7 @@
           {{ $t('invoicing.addLine') }}
         </v-btn>
       </div>
+      <ScanMissed :missed="missed" @clear="clearMissed" />
       <div ref="linesRef" class="count-lines" @keydown.capture="onLinesKeydown">
         <component
           :is="virtualLines ? VDataTableVirtual : VDataTable"
@@ -158,6 +159,8 @@
 
 <script setup lang="ts">
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
+import { useLineScan } from 'ui-shared/composables/line-scan'
 import { QTY_DECIMALS } from 'ui-shared/composables/price-precision'
 import { ref, computed, onMounted, nextTick, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -356,6 +359,42 @@ const { entryNote, highlighted, addArticles } = useCountArticles({
   reveal: revealLine,
   lineNo: (id) => lineNo.value.get(id) ?? 0,
   t: (key, values) => t(key, values),
+})
+
+// FR-33.21: a code scanned on the count, wherever the cursor stands (a pick leaves it in Counted), puts its article on it
+// or shows its line, as one scanned into the entry line does (FR-33.11). What typing changes on a line is its figure
+// and that it was counted.
+const scanLines = new WeakMap<object, { countedQuantity: number; isCounted: boolean }>()
+function scanLineOf(line: CountLine) {
+  const id = String(line.productId)
+  const known = scanLines.get(line)
+  if (known) return known
+  const made = {
+    get countedQuantity() { return line.countedQuantity },
+    set countedQuantity(n: number) { line.countedQuantity = n },
+    get isCounted() { return counted.value.has(id) },
+    set isCounted(on: boolean) {
+      const next = new Set(counted.value)
+      if (on) next.add(id)
+      else next.delete(id)
+      counted.value = next
+    },
+  }
+  scanLines.set(line, made)
+  return made
+}
+const { missed, clearMissed } = useLineScan({
+  orgUrl: () => appStore.orgUrl(),
+  enabled: () => !readonly.value && !!form.value.warehouseId,
+  lineOf: (el) => {
+    const line = form.value.lines.find((l) => String(l.productId) === el.closest<HTMLElement>('[data-product]')?.dataset.product)
+    return line ? scanLineOf(line) : null
+  },
+  place: async (product) => {
+    await addArticles([product])
+    return String(product._id)
+  },
+  focusQuantity: (id) => { void focusLine(id) },
 })
 
 function rowProps({ item }: { item: CountLine }) {

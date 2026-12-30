@@ -5,6 +5,10 @@
     "moveDown": "Move down",
     "reset": "Reset"
   },
+  "lineScan": {
+    "unknown": "Scanned code {code} is not on the lines: it names no article, or more than one. Search for the article by its name.",
+    "failed": "Scanned code {code} is not on the lines: the server did not answer. Scan it again."
+  },
   "keyboard": {
     "ctrl": "Ctrl"
   },

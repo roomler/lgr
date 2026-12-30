@@ -4,6 +4,7 @@
  * product update, the next blank line, and the cursor on the quantity.
  */
 import { computed } from 'vue'
+import { lineForScan } from 'ui-shared/composables/line-scan'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import type { FormState } from './state'
 import type { FormPricing } from './pricing'
@@ -128,6 +129,16 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     }
   }
 
+  /** FR-33.21: a scanned article, on `line` (`here`) or on the next free line under it. Resolves with its line. */
+  async function onProductScanned(product: any, from: any | null, here: boolean) {
+    const idx = lineForScan(form.lines, from, here, emptyLine, (l: any) => !l.productId && !l.description)
+    const line = form.lines[idx]
+    line.productId = product._id
+    line.description = product.name
+    await onProductSelected(idx, product)
+    return line
+  }
+
   async function onProductPicked(product: any) {
     const idx = productPickerRowIdx.value
     productPickerRowIdx.value = -1
@@ -141,7 +152,7 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
 
   return {
     onAddLedgerLines, onProductSelected, onProductCleared, openProductPicker, existingProductIds, onProductsPicked,
-    onProductPicked,
+    onProductPicked, onProductScanned,
   }
 }
 

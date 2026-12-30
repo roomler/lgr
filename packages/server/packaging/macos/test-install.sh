@@ -174,6 +174,22 @@ for f in lgr-server bin/bun bin/mongod chrome/chrome-headless-shell tools/bin/pd
 done
 prints $updated
 
+say "an older version's definition: brought up to date by the update's own helper, and nothing restarted"
+plist=$daemons/ai.lgrai.server.plist
+up_to_date() { [ "$(plutil -extract SessionCreate raw -o - $plist)" = true ]; }
+until_true 60 "the helper rests" helper_rests
+before=$(pid)
+sudo plutil -insert EnvironmentVariables.LGR_LANE_KEPT -string 'a & b' $plist
+sudo plutil -remove SessionCreate $plist
+up_to_date 2>/dev/null && fail "the definition is still the new one: this proves nothing"
+sudo launchctl kickstart $job.update
+until_true 60 "the update brought the server's definition up to date" up_to_date
+[ "$(plutil -extract EnvironmentVariables.LGR_LANE_KEPT raw -o - $plist)" = 'a & b' ] || fail "what an administrator added to the definition is gone"
+[ "$(stat -f '%Su:%Sg %Lp' $plist)" = 'root:wheel 644' ] || fail "$plist is $(stat -f '%Su:%Sg %Lp' $plist)"
+plutil -lint $plist
+until_true 60 "the helper rests again" helper_rests
+[ "$(pid)" = "$before" ] || fail "a new definition restarted the server"
+
 say "a broken version: gone back from by itself"
 # The way back from the version just confirmed stays open for days, and holds the next: closed as a person closes it.
 sudo $root/installer/lgr-server update settle || fail "settling $updated failed"
