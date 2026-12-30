@@ -291,7 +291,7 @@
               size="large"
               prepend-icon="mdi-cash-register"
               class="mt-3"
-              :loading="loading"
+              :loading="loading || !!held"
               :disabled="!cartLines.length"
               @click="afterScans(onSave)"
             >
@@ -439,8 +439,8 @@ async function loadInvoicing() {
     invoicing.value = null
   }
 }
-// The cart's own Save, as the one of the bar: after a scan that waits, and over no text that is no figure (#1882).
-const { afterScans } = useAfterScans()
+// The cart's own Save, as the one of the bar: after a scan or a price that waits, and over no text that is no figure (#1882).
+const { held, afterScans } = useAfterScans()
 function onInvoiceIssued(invoice: InvoiceDocument) {
   router.push({ name: 'invoicing.sales.edit', params: { id: invoice._id } })
 }

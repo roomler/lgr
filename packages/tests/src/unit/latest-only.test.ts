@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll } from 'bun:test'
 import { latestOnly, isAbort } from 'ui-shared/composables/latest-only'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
-import { flushPriceLookups, waitingPriceLookup, PRICE_LOOKUP_DELAY_MS } from 'ui-shared/composables/price-lookups'
+import { flushPriceLookups, priceAsked, pricesSettled, waitingPriceLookup, PRICE_LOOKUP_DELAY_MS } from 'ui-shared/composables/price-lookups'
 
 // FR-31.4 (#796): the latest question wins.
 
@@ -153,5 +153,39 @@ describe('price lookups that wait for the quantity (FR-31.5)', () => {
     await flushPriceLookups()
     expect(runs).toBe(1)
     expect(PRICE_LOOKUP_DELAY_MS).toBe(250)
+  })
+})
+
+describe('a save waits for the prices asked for (#1895)', () => {
+  const refusal = (status?: number) => Object.assign(new Error('x'), status ? { response: { status } } : {})
+
+  it('nothing asked, or answered already: null, so the save runs in the very click', async () => {
+    expect(pricesSettled()).toBeNull()
+    await priceAsked(async () => 7, () => true)
+    expect(pricesSettled()).toBeNull()
+  })
+
+  it('waits for the answer; one that failed is told once, also when it failed before the press', async () => {
+    let answer = () => {}
+    void priceAsked(() => new Promise<void>((r) => { answer = r }), () => true)
+    const waits = pricesSettled()
+    expect(waits).not.toBeNull()
+    answer()
+    expect(await waits).toBe(true)
+    await priceAsked(async () => { throw refusal(500) }, () => true)
+    expect(await pricesSettled()).toBe(false)
+    expect(pricesSettled()).toBeNull()
+  })
+
+  it('a role that may not read prices is not held, nor is a price nobody wants any more, given during the wait too', async () => {
+    await priceAsked(async () => { throw refusal(403) }, () => true)
+    expect(pricesSettled()).toBeNull()
+    await priceAsked(async () => { throw refusal() }, () => false)
+    expect(pricesSettled()).toBeNull()
+    let typed = false
+    void priceAsked(() => new Promise<void>(() => {}), () => !typed)
+    const waits = pricesSettled()
+    typed = true
+    expect(await waits).toBe(true)
   })
 })

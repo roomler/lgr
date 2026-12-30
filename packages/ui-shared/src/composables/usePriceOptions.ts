@@ -1,3 +1,4 @@
+import { priceRefused } from './price-lookups'
 import { formatNumber } from '../format/format'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'config/price-precision'
 import { tierLabel, type TierLabelForm } from 'config/price-tiers'
@@ -18,6 +19,8 @@ export interface PriceOption {
 export interface PriceOptionsResult {
   options: PriceOption[]
   resolvedKey: string
+  /** The server did not answer. */
+  failed?: boolean
 }
 
 export async function fetchPriceOptions(
@@ -35,8 +38,8 @@ export async function fetchPriceOptions(
     if (all) params.all = 'true'
     const { data } = await httpClient.get(`${orgUrl}/pricing/options`, { params, signal })
     return data
-  } catch {
-    return { options: [], resolvedKey: '' }
+  } catch (e) {
+    return { options: [], resolvedKey: '', failed: !priceRefused(e) }
   }
 }
 

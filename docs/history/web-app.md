@@ -422,6 +422,13 @@ never applied (`tryRestore` runs on mount).
 - Tests: `e2e/scan-beside-typing.spec.ts` (every form), `typed-figures.spec.ts`, `typed-price-late-answer.spec.ts`; the reviewer's two
   mutations that nothing caught are caught there.
 
+## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
+
+- With a slow server, Save pressed right after another customer, a quantity or "last price" stored the price from before, though the page
+  showed the new one a moment later. In the back-office cash sale the article scanned just before was missing from the sale.
+- When no price comes the page says so before anything else: its message waited behind the server's error, and was read after the second press.
+- Tests: `e2e/save-waits-for-price.spec.ts` (7 of 8 red before; the cash sale's quantity waited already), `unit/latest-only.test.ts`.
+
 ## A typed price stays, whichever late answer comes after it (#1892, FR-31.26, 2026-12-30)
 
 - On a new line of a cash sale a price typed before the server answered for the article or its quantity was replaced by the answer. The same on

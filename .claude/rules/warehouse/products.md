@@ -50,6 +50,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   question of a pick or a customer change goes out and handed to every later one, then asked after each `await`. A price typed meanwhile, a
   removed line and another article all say no. After an `await` a line is its object, never its index. `onLinePriceGiven` is how a field says "typed".
 
+- ⚠ **A question whose answer sets a line's price runs inside `priceAsked(run, wanted)`** (#1895, `ui-shared/composables/price-lookups.ts`), and
+  several asked in turn inside one more around them all: Save, Confirm and Print wait for it (`useAfterScans`), else they store the price from before.
+  `run` throws when no answer came; `wanted` is false once a person gave the price. A 403 is an answer, or that role would press Save twice each time.
+
 - ⚠ In Bulgarian the name is „Цена с ТО" everywhere (owner, 2026-11-16). For a day the long form (the product
   form's row, the price trail) spelled it out as „Цена с търговска отстъпка (Цена с ТО)": that text is a RETIRED
   label (`RETIRED_TIER_LABELS`), never drawn and still read back to the slot when typed. The form's hint

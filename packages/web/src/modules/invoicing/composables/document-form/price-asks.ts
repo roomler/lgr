@@ -10,7 +10,7 @@
  * one, then for the customer's last one, takes `since` once and hands it on. Taken anew before the second request, a
  * price typed during the first would pass for one from before.
  */
-import { shallowReactive, toRaw } from 'vue'
+import { getCurrentScope, onScopeDispose, shallowReactive, toRaw } from 'vue'
 import type { Line } from './parts/state'
 
 /** Whether the answer may still be put on the line. */
@@ -20,6 +20,9 @@ export function usePriceAsks(lines: () => Line[]) {
   /** How many times a person gave the line its price. The line's list of prices watches it (`PriceCombobox`). */
   const given = shallowReactive(new WeakMap<object, number>())
   const questions = new WeakMap<object, number>()
+  // #1895: no save waits for a price of a form that was left.
+  let left = false
+  if (getCurrentScope()) onScopeDispose(() => { left = true })
   const count = (of: WeakMap<object, number>, line: Line) => of.get(toRaw(line)) ?? 0
   const next = (of: WeakMap<object, number>, line: Line) => {
     const n = count(of, line) + 1
@@ -36,7 +39,7 @@ export function usePriceAsks(lines: () => Line[]) {
   function since(line: Line): StillAsked {
     const at = count(given, line)
     const article = line.productId
-    return () => count(given, line) === at && line.productId === article && lines().includes(line)
+    return () => !left && count(given, line) === at && line.productId === article && lines().includes(line)
   }
 
   /** `since` for every line there is now. A line added later was not asked about: undefined. */
