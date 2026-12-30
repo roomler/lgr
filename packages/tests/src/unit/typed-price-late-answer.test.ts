@@ -132,6 +132,11 @@ describe('a price typed while an answer is on its way (#1892)', () => {
     w.pricing.onLinePriceSelected(0, { type: 'tier', name: 'T', price: 7 })
     await give('resolve', price(8))
     expect(prices(w.form)).toEqual([['a', 7]])
+    // Over the customer's last price too, asked for before the pick.
+    void w.pricing.onUseLastPriceChange(true)
+    w.pricing.onLinePriceSelected(0, { type: 'tier', name: 'U', price: 3 })
+    await give('last-prices', last('a', 6))
+    expect(prices(w.form)).toEqual([['a', 3]])
   })
 })
 
@@ -168,11 +173,14 @@ describe('an answer that comes too late for its line (#1892)', () => {
     await third.answer(price(6))
     await second.answer(price(8))
     expect(prices(w.form)).toEqual([['a', 6]])
+    // Another line's answer is still awaited: the document's price stands meanwhile, not only once every answer is in.
+    void w.pick(1, 'b')
+    await give('resolve', price(10))
     const fourth = await change('c4')
     void w.pricing.applyDocPrice('T')
     await give('options', named('T', 7))
     await fourth.answer(price(5))
-    expect(prices(w.form)).toEqual([['a', 7]])
+    expect(prices(w.form)[0]).toEqual(['a', 7])
   })
 
   it('for a quantity already replaced: the list of prices asks for the new one, so the old is dropped', async () => {
