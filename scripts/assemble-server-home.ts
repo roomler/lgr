@@ -33,8 +33,10 @@ const CRT = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
 const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x64': 'linux', 'linux-arm64': null }
 
 /**
- * FR-20 B47 (FR-20.126): the release file, `packages/server/release.json`, where a person writes the last two of a
- * release's five lines: the oldest version that reads what it writes while it is not settled (`readsBack`; with no
+ * FR-20 B47 (FR-20.126): the release file, `packages/server/release.json`, where a person writes the last four of a
+ * release's five lines: the oldest supervisor its API runs under (`oldestSupervisor`) and the oldest API its supervisor
+ * starts (`oldestApi`), each raised only by a change that an older one does not understand
+ * (`packages/tests/src/unit/supervisor-api-talk.test.ts` fails when what they say to each other changes); the oldest version that reads what it writes while it is not settled (`readsBack`; with no
  * other word, the release before), and the oldest desktop app it needs (`oldestDesktop`, `null` for none in
  * particular). Read whole or refused: a release is never cut without its five lines.
  *
@@ -48,22 +50,26 @@ const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x
 export const RELEASE_FILE = join(ROOT, 'packages', 'server', 'release.json')
 
 export interface ReleaseFile {
+  oldestSupervisor: string
+  oldestApi: string
   readsBack: string
   oldestDesktop: string | null
 }
 
 const VERSION = /^\d+\.\d+\.\d+$/
 
-/** The release file, checked: both keys, each a version (`oldestDesktop` may be null), and no other key. */
+/** The release file, checked: its four keys, each a version (`oldestDesktop` may be null), and no other key. */
 export function readReleaseFile(text: string = readFileSync(RELEASE_FILE, 'utf8')): ReleaseFile {
   const f = JSON.parse(text)
   const keys = Object.keys(f).sort().join(',')
-  if (keys !== 'oldestDesktop,readsBack') throw new Error(`${RELEASE_FILE} must say readsBack and oldestDesktop, and nothing else (it says ${keys || 'nothing'})`)
-  if (typeof f.readsBack !== 'string' || !VERSION.test(f.readsBack)) throw new Error(`${RELEASE_FILE}: readsBack is not a version N.N.N`)
+  if (keys !== 'oldestApi,oldestDesktop,oldestSupervisor,readsBack') throw new Error(`${RELEASE_FILE} must say oldestSupervisor, oldestApi, readsBack and oldestDesktop, and nothing else (it says ${keys || 'nothing'})`)
+  for (const line of ['oldestSupervisor', 'oldestApi', 'readsBack']) {
+    if (typeof f[line] !== 'string' || !VERSION.test(f[line])) throw new Error(`${RELEASE_FILE}: ${line} is not a version N.N.N`)
+  }
   if (f.oldestDesktop !== null && (typeof f.oldestDesktop !== 'string' || !VERSION.test(f.oldestDesktop))) {
     throw new Error(`${RELEASE_FILE}: oldestDesktop is neither null nor a version N.N.N`)
   }
-  return { readsBack: f.readsBack, oldestDesktop: f.oldestDesktop }
+  return { oldestSupervisor: f.oldestSupervisor, oldestApi: f.oldestApi, readsBack: f.readsBack, oldestDesktop: f.oldestDesktop }
 }
 
 /**
@@ -83,7 +89,7 @@ export function homeManifest(of: {
   lock: ReturnType<typeof readRuntimeLock>
   /** The PDF browser's build, or null where a home carries none. */
   chrome: string | null
-  /** FR-20.126: the release file's two lines ({@link readReleaseFile}). */
+  /** FR-20.126: the release file's four lines ({@link readReleaseFile}). */
   release: ReleaseFile
   files: number
   bytes: number
@@ -104,12 +110,12 @@ export function homeManifest(of: {
     mongodOpens: of.lock.mongod.opens,
     chrome: of.chrome,
     // FR-20.126, the five lines of a release, which the update helper of the version that runs judges
-    // (`packages/server/src/install.rs#ReleaseLines`). The first three are this build's own: its API knows how
+    // (`packages/server/src/install.rs#ReleaseLines`). The first is this build's own: its API knows how
     // to stand by and to take over (B51, B52), which `packages/tests/src/two-real` proves on two real ones: never true
-    // without it. The next two still say that it runs only under its own supervisor, which starts only its own API.
+    // without it. A person writes the others.
     apiKnowsStandby: true,
-    oldestSupervisor: of.version,
-    oldestApi: of.version,
+    oldestSupervisor: of.release.oldestSupervisor,
+    oldestApi: of.release.oldestApi,
     readsBack: of.release.readsBack,
     oldestDesktop: of.release.oldestDesktop,
     files: of.files,

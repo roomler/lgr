@@ -265,38 +265,19 @@ impl Plan {
         Ok(spec)
     }
 
-    /// Whether this supervisor and that API know each other, by both releases' own lines: the oldest supervisor that API
-    /// runs under, and the oldest API this supervisor starts. ⚠ A line that is missing or cannot be read is a no: every
-    /// release still names itself in both (`scripts/assemble-server-home.ts`), and is switched to by a restart.
-    fn known_to_each_other(&self, api: &crate::install::ReleaseLines) -> Result<(), (Fault, String)> {
-        let attempt = |e: anyhow::Error| (Fault::Attempt, format!("this server's own home cannot be read: {e:#}"));
-        let running = crate::install::HomeManifest::read(&self.supervisor).map_err(attempt)?.version;
-        let own = crate::install::ReleaseLines::read(&self.supervisor).map_err(attempt)?;
-        let reaches = |version: &str, oldest: &Option<String>| {
-            let oldest = oldest.as_deref().and_then(crate::version::parse);
-            crate::version::parse(version).zip(oldest).is_some_and(|(v, oldest)| crate::version::compare(&v, &oldest).is_ge())
-        };
-        let or = |line: &Option<String>| line.clone().unwrap_or("none it names".into());
-        if !reaches(&running, &api.oldest_supervisor) {
-            return Err((Fault::Restart, format!("the API of version {} runs under a supervisor of {} at the oldest, and this one is {running}: it is switched to by a restart", self.version, or(&api.oldest_supervisor))));
-        }
-        if !reaches(&self.version, &own.oldest_api) {
-            return Err((Fault::Restart, format!("this supervisor, version {running}, starts an API of {} at the oldest, and that one is {}: it is switched to by a restart", or(&own.oldest_api), self.version)));
-        }
-        Ok(())
-    }
-
     /// Its front and what to run. A version that knows no standby is never started as one: it would build its indexes
     /// and run its migrations beside the version that serves before anything could be asked of it.
     fn prepare(&self) -> Result<(Front, ChildSpec), (Fault, String)> {
         let attempt = |e: anyhow::Error| (Fault::Attempt, format!("it could not be started: {e:#}"));
         let lines = crate::install::ReleaseLines::read(&self.paths.home).map_err(attempt)?;
-        if lines.api_knows_standby != Some(true) {
-            return Err((Fault::Restart, format!("version {} does not know how to stand by: it is switched to by a restart", self.version)));
+        if let Some(why) = lines.no_standby(&self.version) {
+            return Err((Fault::Restart, why));
         }
         let front = crate::front::beside(&self.serving).map_err(attempt)?;
         let mut spec = self.spec(&front).map_err(attempt)?;
-        self.known_to_each_other(&lines)?;
+        if let Some(why) = lines.unknown_to(&self.supervisor, &self.version).map_err(|e| (Fault::Attempt, format!("this server's own home cannot be read: {e:#}")))? {
+            return Err((Fault::Restart, why));
+        }
         spec.name = "standby".into();
         spec.env.insert(MODE_ENV.into(), "standby".into());
         // Always held: whether the version is settled is judged when it serves (row 87).

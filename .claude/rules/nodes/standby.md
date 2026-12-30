@@ -206,8 +206,8 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
 - ⚠ **A version is started as a standby only when its `HOME.json` says `apiKnowsStandby: true`** (`Plan::prepare`): one
   that knows none builds its indexes and migrates before anything can be asked of it. Every build says it
   since 2026-12-24 (`scripts/assemble-server-home.ts`). And only when that version's `oldestSupervisor` is no newer than the
-  supervisor that runs, and this one's `oldestApi` no newer than that version; a line that is missing is a no. ⚠ Every
-  build still names itself in both, so every handover is refused as a restart's until B53 decides what they say. Never true without `packages/tests/src/two-real` green, two real APIs
+  supervisor that runs, and this one's `oldestApi` no newer than that version; a line that is missing is a no
+  (`install.rs#ReleaseLines::unknown_to`, the helper's rule too: [`switch-by-handover.md`](switch-by-handover.md)). `apiKnowsStandby` is never true without `packages/tests/src/two-real` green, two real APIs
   under the real supervisor (`LGR_TWO_REAL=1`). It lets a helper ask; none does yet (B53).
 - ⚠ **What is kept of a standby that serves is `Taken::spec_to_keep`**, asked once the switch is recorded, never the spec
   it was started by: its `LGR_API_MODE=standby` would bring the only API back from its first crash as a standby.

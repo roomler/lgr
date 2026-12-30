@@ -48,6 +48,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | [`nodes/way-back-shell.md`](nodes/way-back-shell.md) | a way back that is asked, the shell's side (B57 step 3): who may go alone, the administrator's ask, the pages' "Go back to X" |
 | [`nodes/way-back-asked.md`](nodes/way-back-asked.md) | a way back that is asked (B57): by a person at the till, by an Administrator, or after a check whose turn was given back; a till that runs the version before again | `packages/services/src/biz/desktop/till-turn-back.service.ts`, `till-turn-left.ts`, `packages/api/src/websocket/desktop.ts`, … (8 in all) |
 | [`nodes/standby.md`](nodes/standby.md) | an API that stands by beside the one that serves (B51): the three kinds of migration step, what a standby writes, its check of itself (no step waiting, no index to build), the serve's word and its order, the marked steps' lock and finish, the devices the server held over TCP, the presence rows of an API ended hard | `packages/api/src/front/standby.ts`, `packages/api/src/unified.ts`, `packages/migrations/src/{runner,registry,start,types}.ts`, … (13 in all) |
+| [`nodes/switch-by-handover.md`](nodes/switch-by-handover.md) | how the update helper chooses between a handover and a restart, the two gates of an update, which one wakes the helper, `oldestSupervisor` and `oldestApi` (FR-20.137, B53) | `packages/server/src/{updates,helper,install,night_restart}.rs`, `packages/server/release.json`, `packages/tests/src/unit/supervisor-api-talk.test.ts` |
 | [`nodes/closing-shell.md`](nodes/closing-shell.md) | a person closes a window of LGR Desktop or quits it: its page is asked first, a page that does not answer, what closes without a person; a word of the turn the server does not know | `packages/desktop/src-tauri/src/{closing,web,back_desk}.rs` |
 
 ## A unique index a migration builds (B46, FR-20.123)
@@ -190,7 +191,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
   `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
 - ⚠ The five lines of a release are written by `scripts/assemble-server-home.ts` from `packages/server/release.json`
-  (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
+  (all but `apiKnowsStandby`; read whole or refused: a release is never cut without them) and read by the helper
   as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
   the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
 - ⚠ **A server release's version commit also moves `OLDEST_SUPPORTED_SERVER`** (`packages/config/src/supported-versions.ts`) to the
