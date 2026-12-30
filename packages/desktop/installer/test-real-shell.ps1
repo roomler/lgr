@@ -223,6 +223,28 @@ try {
   Check 'the hub hears of it from the installed one' ((Until 120 { (Words) -eq 'installing,started' }) -and @((Hub).words)[-1].runs -eq '0.2.11')
   Show 25
 
+  # The uninstaller of the per-user build takes the sign-in entry and leaves the settings: a start writes it again.
+  $sid = if ($script:who.Credential) { (Get-LocalUser 'b59till').SID.Value } else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+  $ofUser = "Registry::HKEY_USERS\$sid\SOFTWARE\Microsoft\Windows\CurrentVersion"
+  function Entry { (Get-ItemProperty "$ofUser\Run" -ErrorAction SilentlyContinue).'LGR Desktop' }
+  function Start-Again {
+    $before = [regex]::Matches((App-Log), 'setup complete').Count
+    Shells | Stop-Process -Force
+    Start-Sleep 2
+    Start-Shell $exe | Out-Null
+    Until 60 { [regex]::Matches((App-Log), 'setup complete').Count -gt $before }
+  }
+  Check 'nothing starts it at a sign-in while the settings do not ask for it' (-not (Entry))
+  $settings = Get-Content -Raw "$appData\settings.json" | ConvertFrom-Json
+  $settings.autostart = $true
+  $settings | ConvertTo-Json -Depth 6 | Set-Content "$appData\settings.json" -NoNewline
+  Check 'once they do, its next start writes the missing entry' ((Start-Again) -and (Entry) -eq "$exe ")
+  "  the entry: $(Entry)" | Out-Host
+  Remove-ItemProperty "$ofUser\Run" -Name 'LGR Desktop' -ErrorAction SilentlyContinue
+  New-Item -Path "$ofUser\Explorer\StartupApproved\Run" -Force | Out-Null
+  New-ItemProperty -Path "$ofUser\Explorer\StartupApproved\Run" -Name 'LGR Desktop' -PropertyType Binary -Value ([byte[]](3, 0, 0, 0, 74, 28, 94, 11, 33, 122, 220, 1)) -Force | Out-Null
+  Check 'and not where a person switched it off in Windows' ((Start-Again) -and -not (Entry))
+
   Shells | Stop-Process -Force
   Start-Sleep 2
   $run = Invoke-AsSystem 'real-uninstall' "/x `"$Out\RealXtest.msi`""

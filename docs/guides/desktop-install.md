@@ -43,6 +43,8 @@ IT deploys the MSI instead.
 1. Uninstall it as the person who uses it (Windows' Settings, Apps, LGR Desktop) and leave "Delete the application data" unticked: ticked, it
    deletes this desktop's registration too.
 2. Install the MSI with your management tool, or from a command prompt opened with "Run as administrator".
+3. Open LGR Desktop once, as the person who uses it. Uninstalling took its sign-in entry away, and this start writes it again if "Start LGR
+   Desktop when I sign in" is on in its Settings. Where it was switched off in Windows (Task Manager, Startup apps), it stays off.
 
 Started by the account that still has the per-user build, the MSI refuses with these words and changes nothing.
 

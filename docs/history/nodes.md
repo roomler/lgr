@@ -237,6 +237,15 @@ said nothing for 15 minutes, as silent, and an administrator releases its device
 moved onto it, and a late copy of an earlier question ends nothing (the shell's own numbers, 15 minutes past `installing`). **Not built yet:** the shell's end, the installer's own
 action and the start guard's third way. No shell asks it, so nothing changes at a till.
 
+## A till that moves to the per-machine build opens at sign-in again (2026-12-30, FR-14.7, FR-20.142, B59, #1290)
+
+- **The sign-in entry** (`login_item.rs`): the per-user build's uninstaller removes it and leaves the settings, and the shell wrote it only when
+  Settings were saved. So the till did not open at a sign-in any more, while its Settings showed that it would. A start writes it now where the
+  settings ask for it and it is missing, never where Task Manager, Windows' Settings or a policy switched it off. Windows only. The guide has the step.
+- **The word that a till runs the kept version** (`in_use.rs`) names the installed version that failed as well, by its length: it says nothing
+  about a later one, and a till that goes back from that one too says so anew.
+- `desktop-msi.yml` starts the real shell with the entry missing, and again with it switched off in Windows.
+
 ## The per-machine installer after its last review (2026-12-30, FR-20.142, FR-20.144, B59, #1290)
 
 - **What an install left behind is that install's alone** (`keep.rs`): the marks in `previous\` carry the ProductCode of whoever made them (`.by`). A

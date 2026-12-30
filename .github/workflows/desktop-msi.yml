@@ -17,6 +17,7 @@ on:
       - 'packages/desktop/src-tauri/tauri.conf.json'
       - 'packages/desktop/src-tauri/src/outside.rs'
       - 'packages/desktop/src-tauri/src/beside.rs'
+      - 'packages/desktop/src-tauri/src/login_item.rs'
       - 'packages/desktop/src-tauri/src/rollback.rs'
       - 'packages/desktop/src-tauri/src/till_object.rs'
       - '.github/workflows/desktop-msi.yml'

@@ -5,8 +5,8 @@
 //! writes this file first, and the installer then leaves `previous\` as it is.
 //!
 //! In `%ProgramData%`: the till's user may write there and nowhere in Program Files, and the installer, SYSTEM, finds it
-//! whether a shell runs or not. ⚠ Anybody may write it, so it is read as a hint and never followed: it holds the length
-//! of the file it speaks of, and one that fits no longer says nothing. All it can do is keep a version longer. The
+//! whether a shell runs or not. ⚠ Anybody may write it, so it is read as a hint and never followed: it holds two lengths,
+//! of the file it speaks of and of the installed one that failed, and says nothing once either fits no longer. All it can do is keep a version longer. The
 //! installer only ever reads it: it is written, and removed once the installed version is proven, by the shell.
 #![allow(dead_code)]
 
@@ -22,20 +22,29 @@ pub fn program_data() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
-/// `kept`, the program in `previous\`, is the one this till runs.
-pub fn say(program_data: &Path, kept: &Path) -> io::Result<()> {
-    let length = fs::metadata(kept)?.len();
+/// 0: there is none, after an install that was cut off.
+fn length(installed: &Path) -> u64 {
+    fs::metadata(installed).map_or(0, |m| m.len())
+}
+
+/// `kept`, the program in `previous\`, is the one this till runs, in place of `installed`.
+pub fn say(program_data: &Path, kept: &Path, installed: &Path) -> io::Result<()> {
+    let word = format!("{} {}", fs::metadata(kept)?.len(), length(installed));
     let file = file(program_data);
     fs::create_dir_all(file.parent().expect("it has a folder"))?;
-    fs::write(&file, length.to_string())?;
-    if says(program_data, kept) { Ok(()) } else { Err(io::Error::other("it reads back otherwise")) }
+    fs::write(&file, word)?;
+    if says(program_data, kept, installed) { Ok(()) } else { Err(io::Error::other("it reads back otherwise")) }
 }
 
 /// ⚠ Anything that cannot be read is no.
-pub fn says(program_data: &Path, kept: &Path) -> bool {
-    let said = read(&file(program_data)).ok().and_then(|t| t.trim().parse::<u64>().ok());
-    said.is_some() && said == fs::metadata(kept).ok().map(|m| m.len())
+pub fn says(program_data: &Path, kept: &Path, installed: &Path) -> bool {
+    let (Ok(said), Ok(kept)) = (read(&file(program_data)), fs::metadata(kept)) else { return false };
+    let said: Vec<_> = said.split_whitespace().map(str::parse::<u64>).collect();
+    said == [Ok(kept.len()), Ok(length(installed))]
 }
+
+/// Two numbers of 20 digits, and what is between them.
+const LONGEST: u64 = 41;
 
 /// A small plain file in a plain folder: no link of either is followed, and nothing but a file on a disk is read.
 fn read(file: &Path) -> io::Result<String> {
@@ -47,11 +56,11 @@ fn read(file: &Path) -> io::Result<String> {
     }
     let file = open(file)?;
     let what = file.metadata()?;
-    if !what.is_file() || what.len() > 20 {
+    if !what.is_file() || what.len() > LONGEST {
         return Err(io::Error::other("it is no small file"));
     }
     let mut text = String::new();
-    file.take(20).read_to_string(&mut text)?;
+    file.take(LONGEST).read_to_string(&mut text)?;
     Ok(text)
 }
 

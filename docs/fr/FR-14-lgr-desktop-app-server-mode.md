@@ -237,6 +237,8 @@ Two checks catch a missed rotation at release time rather than at a customer's i
 **FR-14.7 — Autostart.** Onboarding offers **Start with Windows/macOS/Linux** as a per-user
 login item, on by default when the desktop bridges a fiscal device. A till has to come back by
 itself after a power cut. roomler-desktop has no login autostart on Windows; LGR's tills need it.
+On Windows a start writes the login item again where the setting is on and the item is missing (the per-user build's
+uninstaller removes it), never where a person or a policy switched it off in Windows.
 
 **FR-14.8 — `desktop-ui` becomes the shell's pages, and builds with everything else.**
 - It holds only the shell's views (FR-14.31). The imported domain views, their routes, the store

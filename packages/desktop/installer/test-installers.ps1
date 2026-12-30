@@ -272,7 +272,7 @@ Check 'Y is over X again' ((Same $exe 'Y') -and (Same $previous 'X'))
 $back = Start-Process $previous -ArgumentList '600' -PassThru
 # As the shell writes it (`in_use.rs`).
 $says = New-Item -ItemType Directory -Force (Join-Path $env:ProgramData 'LGR Desktop')
-Set-Content -LiteralPath (Join-Path $says.FullName 'runs-previous') -Value (Get-Item $previous).Length -NoNewline
+Set-Content -LiteralPath (Join-Path $says.FullName 'runs-previous') -Value "$((Get-Item $previous).Length) $((Get-Item $exe).Length)" -NoNewline
 $run = Invoke-AsSystem 'z-fails-over-a-till-gone-back' "/i `"$Out\Z.msi`" LGR_TEST_FAIL=1"
 Check 'a Z that fails leaves Y, and the X that runs' ($run.Code -eq 1603 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe')
 $run = Invoke-AsSystem 'z-over-a-till-gone-back' "/i `"$Out\Z.msi`""
