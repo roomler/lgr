@@ -174,6 +174,10 @@
           <v-alert v-if="status?.update.start?.runs" type="warning" variant="tonal" density="compact" class="mt-2" data-field="update-installer-runs">
             {{ $t('shell.overview.updateInstallerRuns', { version: status.update.start.runs }) }}
           </v-alert>
+          <!-- FR-20 B59: the installer of a per-machine till hangs with the program half replaced. -->
+          <v-alert v-if="status?.update.start?.standsStill" type="error" variant="tonal" density="compact" class="mt-2" data-field="update-installer-stands-still">
+            {{ $t('shell.overview.updateStandsStill') }}
+          </v-alert>
           <v-alert
             v-if="updateCheck"
             :type="updateCheck.outcome === 'back' ? 'error' : 'warning'"

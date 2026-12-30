@@ -779,7 +779,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     // Use the business service which already handles stock level updates via DAL
     let confirmed: Awaited<ReturnType<typeof confirmMovement>>
     try {
-      confirmed = await confirmMovement(id, r)
+      // #1827: a receipt keeps what it found, which its revert gives back.
+      confirmed = await confirmMovement(id, r, movement.type === 'receipt' ? { keepsLevel: 'byHand' } : undefined)
     } catch (e) {
       // Another confirm, or a delete, holds it (#448).
       if (e instanceof MovementClaimedError) return status(409, { code: e.code, message: e.message })

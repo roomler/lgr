@@ -139,6 +139,9 @@ A person and their memberships (multi-org sign-in), each browser tab keeping its
   refreshed every 30 s by the process running them. Any process fails open tasks whose owner went
   quiet for 2 minutes (or, for tasks recorded before owners, started over an hour ago) — never every
   `processing` task at boot, which would fail the tasks of the pods still running.
+- **Work begun with `void` after a request answered must not reject**: nothing catches it, and an unhandled rejection ends the
+  whole API process (Bun exits 1). `updateProgress` and `failJob` never do; an end that could not be written is kept and
+  written with a later heartbeat (`writeOwedEnds`), or an org with a job `processing` could not move (#1852).
 - **Shutdown**: SIGTERM/SIGINT → disconnect all fiscal devices via `disconnectAll()`
 
 ## Cross-Module Event Bus (implemented)

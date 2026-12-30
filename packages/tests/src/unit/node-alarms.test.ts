@@ -161,6 +161,30 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     expect(odd.update).toEqual({ state: 'failing', available: '0.1.913', failedAt: at, nextTryAt: new Date(at.getTime() + 7 * 86_400_000) })
     // A server from before #952 sends none of it: kept as before.
     expect((sanitizeHealth({ update: { state: 'installing', available: '0.1.913' } }, at) as any).update).toEqual({ state: 'installing', available: '0.1.913' })
+    // FR-20.146: the last step of an update, a restart of the server, kept as that and as nothing else.
+    const step = (lastStep: unknown) => (sanitizeHealth({ update: { state: 'deferred', available: '0.1.913', lastStep } }, at) as any).update.lastStep
+    expect([true, 'yes', false, undefined].map(step)).toEqual([true, undefined, undefined, undefined])
+    // And what was in the way at night: a word it knows, else `other`, with its reason cut short; nothing with no reason.
+    const way = (inTheWay: unknown) => (sanitizeHealth({ update: { state: 'deferred', available: '0.1.913', inTheWay } }, at) as any).update.inTheWay
+    expect(way({ by: 'backup', why: 'x'.repeat(400), more: 1 })).toEqual({ by: 'backup', why: 'x'.repeat(200) })
+    expect(way({ by: 'moon', why: 'x' })).toEqual({ by: 'other', why: 'x' })
+    expect([undefined, null, 'tills', { by: 'tills' }, { by: 'tills', why: 7 }].map(way)).toEqual(Array(5).fill(undefined))
+  })
+
+  it('a way back and its return that both failed: the two versions, only while a person is needed (FR-20.140)', () => {
+    const said = (returned: unknown) => (sanitizeHealth({ update: { state: 'up-to-date', running: '0.1.19', wayBack: { version: '0.1.19', returned } } }, new Date()) as any).update
+    const both = { version: '0.1.19', from: '0.1.18', personNeeded: true, said: 'the way back and the return both failed' }
+    expect(said(both)).toEqual({ state: 'up-to-date', running: '0.1.19', returnFailed: { version: '0.1.19', from: '0.1.18' } })
+    for (const none of [undefined, null, { ...both, personNeeded: false }, { ...both, personNeeded: 'yes' }, { ...both, from: 'the one before' }, { ...both, version: undefined }]) expect(said(none)).toEqual({ state: 'up-to-date', running: '0.1.19' })
+  })
+
+  it('the errors since a handover: whole and bounded, or not at all (FR-20.140)', () => {
+    const said = (errorAnswers: unknown) => (sanitizeHealth({ errorAnswers }, new Date()) as any).errorAnswers
+    const whole = { errors: 3, answers: 300, secs: 7200, exits: 1, before: { errors: 1, answers: 900 } }
+    expect(said({ ...whole, path: '/api/x', before: { ...whole.before, path: '/api/x' } })).toEqual(whole)
+    expect(said({ ...whole, errors: 1e12, before: null })).toEqual({ ...whole, errors: 1e9, before: undefined })
+    expect(said({ ...whole, before: { errors: 1 } }).before).toBeUndefined()
+    for (const none of [null, undefined, {}, { errors: 3 }, { ...whole, errors: 'x' }, { ...whole, exits: undefined }]) expect(said(none)).toBeUndefined()
   })
 
   it('the night restart: only while something waits, its count bounded (#373)', () => {

@@ -23,6 +23,8 @@
  *   POST /__stub/revoke    push `desktop:revoked` down the presence socket (FR-14.22)
  *   POST /__stub/update    push `desktop:update` (FR-14.28)
  *   POST /__stub/release   { version, minVersion } — what `/latest-release` offers next
+ *   POST /__stub/sells     { sells } whether the till sells, told to a shell that asked for it (FR-20 B59)
+ *   POST /__stub/turn      { answer } what an installer's question is answered: `yes`, or a reason for a no
  *   GET  /__stub/state     what the stub has seen, so a spec can assert on the SERVER side
  *
  * The updater (FR-14.28): with `LGR_STUB_UPDATE_FILE` (an installer) and `LGR_STUB_UPDATE_SIG` (its
@@ -69,6 +71,13 @@ const state = {
     minVersion: process.env.LGR_STUB_MIN_VERSION || null as string | null,
   },
   online: true,
+  /** FR-20 B59: the per-machine build. Its shell asks to be told whether the till sells, and asks before an install. */
+  sells: false,
+  answer: 'sells',
+  sellsAsked: false,
+  questions: [] as Array<Record<string, unknown>>,
+  /** Each word a shell said of a turn or a question, and the version that said it. */
+  words: [] as Array<Record<string, unknown>>,
 }
 
 /** Live presence sockets, so the control server can push a revocation down them. */
@@ -169,7 +178,18 @@ function handle(req: Request): Response | Promise<Response> | undefined {
   if (p === '/api/desktop/v1/self' && req.method === 'PUT') {
     return req.json().then((body: any) => {
       state.reports.push(body)
-      return json({ ok: true })
+      if (!body?.turn?.step) return json({ ok: true })
+      state.words.push({ runs: body.appVersion, seq: body.seq, ...body.turn })
+      return json({ ok: true, turn: { step: body.turn.step, turn: body.turn.turn, ack: true, acted: true } })
+    })
+  }
+
+  // The second question of a till with no turn. Any other question of the turn falls through, as in a hub from before it.
+  if (p === '/api/desktop/v1/turn' && req.method === 'POST') {
+    return req.json().then((body: any) => {
+      if (!body?.question) return spa(p)
+      state.questions.push({ ...body, answer: state.answer })
+      return json(state.answer === 'yes' ? { answer: 'yes', turn: body.question, version: body.version } : { answer: 'no', reason: state.answer, turn: body.question })
     })
   }
 
@@ -230,6 +250,10 @@ const hubOptions = {
       if (msg?.type === 'desktop:auth') {
         sockets.add(ws)
         ws.send(JSON.stringify({ type: 'desktop:authenticated', desktopId: 'stub-desktop-1' }))
+        if (msg.sells === true) {
+          state.sellsAsked = true
+          ws.send(JSON.stringify({ type: 'desktop:sells', sells: state.sells }))
+        }
         return
       }
       if (msg?.type === 'desktop:heartbeat') {
@@ -285,6 +309,16 @@ Bun.serve({
           state.release = { version: b?.version ?? null, minVersion: b?.minVersion ?? null }
           return json(state.release)
         }) as any
+      case '/__stub/sells':
+        return req.json().then((b: any) => {
+          state.sells = b?.sells === true
+          return json({ sells: state.sells, pushed: push('desktop:sells', { sells: state.sells }) })
+        }) as any
+      case '/__stub/turn':
+        return req.json().then((b: any) => {
+          state.answer = String(b?.answer ?? 'sells')
+          return json({ answer: state.answer })
+        }) as any
       case '/__stub/state':
         return json({
           online: state.online,
@@ -298,6 +332,9 @@ Bun.serve({
           release: state.release,
           updateChecks: state.updateChecks,
           updateDownloads: state.updateDownloads,
+          sellsAsked: state.sellsAsked,
+          questions: state.questions,
+          words: state.words,
         })
       default:
         return json({ error: 'unknown control path' }, 404)

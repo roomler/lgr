@@ -35,6 +35,7 @@ import { mongoose } from 'db/connection'
 import { FencedImportItem, NodeState } from 'db/models'
 import { assertHomeIsHere, HomeElsewhereError, thisNode } from 'db/home/home'
 import { countWork } from '../../background/work-in-flight.js'
+import { errorWords } from '../duplicate-words.js'
 import { logger } from '../../logger/logger.js'
 import { pieceOfRun, ServerStopsError } from '../../scheduler/registry.js'
 import { recordAuditEntry } from '../audit-log.service.js'
@@ -565,7 +566,7 @@ export async function keptImportTick(now = new Date(), fetchImpl: typeof fetch =
         return 0
       }
       logger.error({ orgId: st.orgId, moveId, err: e?.message ?? String(e) }, 'Kept import: the run failed; it goes on at the next tick')
-      await NodeState.updateOne({ _id: row._id }, { $set: { 'value.error': String(e?.message ?? e).slice(0, 2000), 'value.leaseUntil': null } })
+      await NodeState.updateOne({ _id: row._id }, { $set: { 'value.error': errorWords(e).slice(0, 2000), 'value.leaseUntil': null } })
       return 0
     }
   } finally {

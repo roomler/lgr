@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'bun:test'
 import { mongoose } from 'db/connection'
 const { Schema } = mongoose
-import { errorRef, INTERNAL_MESSAGE, isInternalError, serverErrorMessage } from '../../../api/src/lib/server-error.js'
+import { duplicateCode, errorRef, INTERNAL_MESSAGE, isInternalError, serverErrorMessage } from '../../../api/src/lib/server-error.js'
+import { DuplicateError } from 'dal'
+import { errorWords } from 'services/biz/duplicate-words'
 
 /**
  * S-12: what a 500 may say. The server's own words pass; the machinery's (the database, the
@@ -121,6 +123,16 @@ describe('S-12: what a 500 says', () => {
     expect(said).toContain('"lines.4.quantity" is required')
     expect(said).not.toContain('"lines.5.quantity"')
     expect(said.endsWith('(and 3 more)')).toBe(true)
+  })
+
+  it('says the repository\'s duplicate, and a list\'s or a job\'s quote of one, in the same sentence, never the org (#1832)', () => {
+    const repo = new DuplicateError('FiscalYear', { orgId: '6a8d0000', startDate: new Date(0) })
+    expect([repo.message.startsWith('FiscalYear with startDate='), repo.message.includes('6a8d0000'), repo.fields.orgId, repo.code]).toEqual([true, false, '6a8d0000', 'DUPLICATE'])
+    expect(new DuplicateError('OrgLogo', { orgId: '6a8d0000' }).message).toBe('OrgLogo already exists')
+    const said = 'Not saved: another record already has the same "startDate"'
+    expect([serverErrorMessage(repo, REF), errorWords(repo), duplicateCode(repo)]).toEqual([said, said, { code: 'duplicate_record', fields: ['startDate'] }])
+    expect([errorWords(duplicateKey()), errorWords(new Error('Not enough stock')), errorWords('text')]).toEqual(['Not saved: another record already has the same "sku"', 'Not enough stock', 'text'])
+    expect([duplicateCode(new Error('x')), duplicateCode(new DuplicateError('X', { unknown: 'unknown' }))]).toEqual([null, { code: 'duplicate_record', fields: [] }])
   })
 
   it('says a duplicate key plainly: which field, never the database, collection, index or values', () => {

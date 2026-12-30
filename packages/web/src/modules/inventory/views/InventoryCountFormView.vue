@@ -164,6 +164,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { completeInventoryCount, createInventoryCount, getInventoryCount, updateInventoryCount, type InventoryCount } from '../api/inventory-counts'
 import { listStockLevels } from '../api/stock-levels'
 import { listWarehouses } from '../api/warehouses'
@@ -487,7 +488,7 @@ async function loadProducts() {
 
 /** Save. Quiet when Complete saves first: the completion then says what happened. */
 async function save(quiet = false): Promise<boolean> {
-  const { valid } = await formRef.value.validate()
+  const { valid } = await checkForm(formRef.value)
   if (!valid) return false
   try {
     const payload = countPayload(form.value)

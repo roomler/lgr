@@ -1,3 +1,4 @@
+import { upsertTags } from 'services/biz/tag.service'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
@@ -58,13 +59,7 @@ export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/w
 
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'warehouse', entityId: warehouse.id, entityName: (warehouse as any).name })
 
-      // Upsert tags
-      if (body.tags?.length) {
-        for (const value of body.tags) {
-          const existingTag = await r.tags.findOne({ orgId, type: 'warehouse', value } as any)
-          if (!existingTag) await r.tags.create({ orgId, type: 'warehouse', value } as any)
-        }
-      }
+      await upsertTags(orgId, 'warehouse', body.tags)
 
       return { warehouse }
     },
@@ -135,13 +130,7 @@ export const warehouseController = new Elysia({ prefix: '/org/:orgId/warehouse/w
 
       createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'warehouse', entityType: 'warehouse', entityId: id, entityName: (warehouse as any).name, changes: diffChanges(existing as any, warehouse as any) })
 
-      // Upsert tags
-      if (body.tags?.length) {
-        for (const value of body.tags) {
-          const existingTag = await r.tags.findOne({ orgId, type: 'warehouse', value } as any)
-          if (!existingTag) await r.tags.create({ orgId, type: 'warehouse', value } as any)
-        }
-      }
+      await upsertTags(orgId, 'warehouse', body.tags)
 
       return { warehouse }
     },

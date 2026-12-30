@@ -1,4 +1,4 @@
-import type { UpdateQuery } from 'mongoose'
+import type { ClientSession, UpdateQuery } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { User, type IUser } from 'db/models'
 import { BaseDao } from './base.dao.js'
@@ -63,16 +63,16 @@ class UserDaoClass extends BaseDao<IUser> {
    * org — so `/org/<mine>/user/<yours>` read, rewrote and deactivated another org's users,
    * password included. The org is part of the lookup now, so a foreign id is simply not found.
    */
-  async findInOrg(id: string, orgId: string): Promise<IUser | null> {
+  async findInOrg(id: string, orgId: string, session?: ClientSession): Promise<IUser | null> {
     if (!mongoose.Types.ObjectId.isValid(id)) return null
-    return this.model.findOne({ _id: id, orgId }).select(USER_PUBLIC_PROJECTION).exec()
+    return this.model.findOne({ _id: id, orgId }).session(session ?? null).select(USER_PUBLIC_PROJECTION).exec()
   }
 
   /** `findInOrg`'s write twin: updates only a user of `orgId`, and never returns the hash. */
-  async updateInOrg(id: string, orgId: string, data: UpdateQuery<IUser>): Promise<IUser | null> {
+  async updateInOrg(id: string, orgId: string, data: UpdateQuery<IUser>, session?: ClientSession): Promise<IUser | null> {
     if (!mongoose.Types.ObjectId.isValid(id)) return null
     return this.model
-      .findOneAndUpdate({ _id: id, orgId }, data, { new: true })
+      .findOneAndUpdate({ _id: id, orgId }, data, { new: true, session })
       .select(USER_PUBLIC_PROJECTION)
       .exec()
   }

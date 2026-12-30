@@ -63,6 +63,11 @@
             <div class="text-body-2 mb-1">{{ $t('productImport.newCategories', { n: fmt(summary.newCategories.length) }) }}</div>
             <v-chip v-for="c in summary.newCategories" :key="c" size="small" class="mr-1 mb-1" prepend-icon="mdi-tag-outline">{{ c }}</v-chip>
           </div>
+          <!-- #1832: a deleted category keeps its name, so an article of that name goes into it, and it stays deleted. -->
+          <div v-if="summary.deletedCategories?.length" class="mt-3" data-testid="product-import-deleted-categories">
+            <div class="text-body-2 mb-1">{{ $t('productImport.deletedCategories', { n: fmt(summary.deletedCategories.length) }) }}</div>
+            <v-chip v-for="c in summary.deletedCategories" :key="c" size="small" color="warning" class="mr-1 mb-1" prepend-icon="mdi-delete-outline">{{ c }}</v-chip>
+          </div>
 
           <!-- A quantity is a stock change: booked per warehouse as a completed inventory count. -->
           <template v-if="stockOffered">

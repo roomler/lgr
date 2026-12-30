@@ -1,0 +1,165 @@
+name: Desktop MSI
+
+# FR-20 B59 (#1290): the per-machine MSI as a release makes it, but unsigned and thrown away, around two builds of the
+# REAL shell. `desktop-installer.yml` shows the installer's actions with a stand-in, in 4 minutes; this one shows that
+# the shell answers them: enrolled at the stub hub, in a standard user's session, while SYSTEM installs over it
+# (`packages/desktop/installer/test-real-shell.ps1`). And that the per-user installer is what it was before the fragment.
+#
+# ⚠ On a push that CHANGES what it shows, or when somebody asks, never on every push: about 20 minutes on a hosted
+# Windows runner, which bills at 2x. It publishes nothing, signs nothing and has no secret.
+on:
+  push:
+    branches-ignore: [master]
+    paths:
+      - 'packages/desktop/installer/test-real-shell.ps1'
+      - 'packages/e2e/scripts/desktop-enrol.ts'
+      - 'packages/desktop/installer/wix/keep-previous.wxs'
+      - 'packages/desktop/src-tauri/tauri.conf.json'
+      - 'packages/desktop/src-tauri/src/outside.rs'
+      - 'packages/desktop/src-tauri/src/beside.rs'
+      - 'packages/desktop/src-tauri/src/login_item.rs'
+      - 'packages/desktop/src-tauri/src/rollback.rs'
+      - 'packages/desktop/src-tauri/src/till_object.rs'
+      - '.github/workflows/desktop-msi.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-msi-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  # The id and the key of `desktop-ci.yml` and `desktop-release.yml`, so it reads the cache master saves for them.
+  build:
+    name: the real shell in the real MSI (windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: '1.98'
+          targets: ${{ env.TARGET }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          workspaces: packages/desktop/src-tauri
+          key: ${{ env.TARGET }}
+          save-if: false
+
+      - name: Install Tauri CLI
+        uses: ./.github/actions/tauri-cli
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Desktop UI
+        run: bun run build:desktop-ui
+
+      # As desktop-release.yml's step of that name.
+      - name: Build the installer's own actions
+        working-directory: packages/desktop/installer
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+
+      # The two builds take 10 minutes. One of the same sources is not made again for a change of the test alone.
+      - name: The two builds of these sources, if they were made
+        id: made
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/shells
+          key: real-shells-${{ hashFiles('packages/desktop/src-tauri/src/**', 'packages/desktop/src-tauri/Cargo.*', 'packages/desktop/src-tauri/*.rs', 'packages/desktop/src-tauri/capabilities/**', 'packages/desktop/installer/src/**', 'packages/desktop-ui/src/**', 'packages/desktop-ui/index.html', 'bun.lock') }}
+
+      - name: Build the shell twice, X (0.2.11) and Y (0.2.12)
+        if: steps.made.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shells"
+          for one in X:0.2.11 Y:0.2.12; do
+            # The three files a release writes its version into.
+            sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"${one#*:}\"/" packages/desktop/src-tauri/tauri.conf.json packages/desktop/package.json
+            sed -i "s/^version = \"[^\"]*\"/version = \"${one#*:}\"/" packages/desktop/src-tauri/Cargo.toml
+            (cd packages/desktop && cargo tauri build --target "$TARGET" --no-bundle)
+            cp "packages/desktop/src-tauri/target/$TARGET/release/lgr-desktop.exe" "$RUNNER_TEMP/shells/${one%%:*}.exe"
+          done
+
+      - name: Keep the two builds
+        if: steps.made.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/shells
+          key: ${{ steps.made.outputs.cache-primary-key }}
+
+      # The last release from before this block, as shops could have it. Read only, and its signature is looked at.
+      - name: Fetch the released 0.1.18
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download desktop-v0.1.18 --repo $env:GITHUB_REPOSITORY --pattern '*_x64_en-US.msi' --output "$env:RUNNER_TEMP/shells/Old.msi"
+          if ($LASTEXITCODE) { throw "no MSI of 0.1.18 ($LASTEXITCODE)" }
+          gh release download desktop-v0.1.18 --repo $env:GITHUB_REPOSITORY --pattern '*_x64-setup.exe' --output "$env:RUNNER_TEMP/shells/OldSetup.exe"
+          if ($LASTEXITCODE) { throw "no per-user installer of 0.1.18 ($LASTEXITCODE)" }
+          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP/shells/Old.msi"
+          "$($sig.Status) $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw 'the released MSI is not validly signed' }
+
+      # The fragment is for the MSI alone. NSIS packs the time into its archive, so what is compared is the script it
+      # was made of and every file inside.
+      - name: The per-user installer is the same with the fragment and without it
+        shell: pwsh
+        run: |
+          $release = "packages/desktop/src-tauri/target/$env:TARGET/release"
+          New-Item -ItemType Directory -Force $release | Out-Null
+          Copy-Item "$env:RUNNER_TEMP/shells/X.exe" "$release/lgr-desktop.exe" -Force
+          $made = @{}
+          foreach ($kind in 'with', 'without') {
+            Remove-Item -Recurse -Force "$release/bundle/nsis" -ErrorAction SilentlyContinue
+            $config = Join-Path $env:RUNNER_TEMP "$kind.json"
+            Set-Content $config $(if ($kind -eq 'with') { '{}' } else { '{"bundle":{"windows":{"wix":null}}}' })
+            Push-Location packages/desktop
+            cargo tauri bundle --target $env:TARGET --bundles nsis --config $config
+            $code = $LASTEXITCODE
+            Pop-Location
+            if ($code) { throw "the bundler failed $kind the fragment ($code)" }
+            $setup = @(Get-ChildItem "$release/bundle/nsis/*-setup.exe")
+            if ($setup.Count -ne 1) { throw "expected one per-user installer, found $($setup.Count)" }
+            $inside = Join-Path $env:RUNNER_TEMP "nsis-$kind"
+            & 7z x $setup[0].FullName "-o$inside" -y | Out-Null
+            if ($LASTEXITCODE) { throw "7z could not open it ($LASTEXITCODE)" }
+            $files = @(Get-ChildItem $inside -Recurse -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash) $($_.FullName.Substring($inside.Length))" })
+            $script = (Get-FileHash @(Get-ChildItem "$release/nsis" -Recurse -Filter installer.nsi)[0].FullName).Hash
+            $made[$kind] = (@("$script installer.nsi") + $files) -join "`n"
+          }
+          $made.with
+          if ($made.with -notmatch 'lgr-desktop\.exe') { throw 'no program was found inside: nothing was compared' }
+          if ($made.with -ne $made.without) { throw "it differs without the fragment:`n$($made.without)" }
+          'the same script and the same files'
+
+      - name: Install the MSI as SYSTEM, over the shell that runs
+        shell: pwsh
+        run: ./packages/desktop/installer/test-installers.ps1 -Out "$env:RUNNER_TEMP/installers" -Real "$env:RUNNER_TEMP/shells"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: real-shell-logs
+          path: ${{ runner.temp }}/installers/*.log
+          retention-days: 7
+          if-no-files-found: warn

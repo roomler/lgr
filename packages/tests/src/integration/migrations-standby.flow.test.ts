@@ -347,6 +347,116 @@ const BIG = 'b51_standby_fill'
 const DOCS = 100_000
 const WRITTEN = 1_000
 
+describe('FR-20.140: a version that served and was left with no failure', () => {
+  // The supervisor names it among the failed ones at its own next start (`migration_hold.rs#decide_after`, `servedAndLeft`).
+  const docs = () => db().collection('t_left')
+  const fill: Migration = {
+    id: '0001-fill', description: 'fills b', beside: true,
+    async up(ctx) {
+      const since = ctx.sinceFilter?.('createdAt') ?? {}
+      await ctx.db.collection('t_left').updateMany({ b: { $exists: false }, ...since } as any, [{ $set: { b: { $multiply: ['$a', 2] } } }])
+    },
+  }
+  afterEach(async () => { await docs().drop().catch(() => undefined) })
+
+  for (const by of ['a handover', 'a restart']) {
+    it(`by ${by}, what the version before wrote after it was left is filled at its next start`, async () => {
+      const standsBy = (failedVersions: string[] = []) => runMigrations({ db: db(), migrations: [fill], standby: true, appVersion: '0.1.20', failedVersions })
+      await docs().insertOne({ a: 1, createdAt: new Date() })
+      await standsBy()
+      await standsBy()
+      await finishMarked({ db: db(), migrations: [fill] })
+      // It served; its pointer did not move, so the version before sells on.
+      await docs().insertOne({ a: 2, createdAt: new Date() })
+      // Not named, no run of it would take the step again: the reason it is.
+      await standsBy()
+      expect(await docs().countDocuments({ b: { $exists: false } })).toBe(1)
+
+      if (by === 'a handover') {
+        await standsBy(['0.1.20'])
+        await docs().insertOne({ a: 3, createdAt: new Date() })
+        await standsBy(['0.1.20'])
+        await finishMarked({ db: db(), migrations: [fill] })
+      } else {
+        await runMigrations({ db: db(), migrations: [fill], appVersion: '0.1.20', failedVersions: ['0.1.20'] })
+      }
+      expect(await docs().countDocuments({ b: { $exists: false } })).toBe(0)
+      expect((await record('0001-fill')).finishedAt).toBeInstanceOf(Date)
+    })
+  }
+})
+
+describe('FR-20.140: a version named for its next start runs its marked steps whole once, before the hold', () => {
+  const docs = () => db().collection('t_hold')
+  afterEach(async () => { await docs().drop().catch(() => undefined) })
+
+  // Else the hold's run keeps every till waiting for as long as the whole collection takes.
+  for (const named of ['0.1.20', '0.1.19']) {
+    it(`the run in the hold takes what was written since the standby's, of ${named} named to 0.1.20`, async () => {
+      const runs: Array<{ since?: Date; matched: number }> = []
+      const fill: Migration = {
+        id: '0001-fill', description: 'fills b', beside: true,
+        async up(ctx) {
+          const r = await ctx.db.collection('t_hold').updateMany({ ...ctx.sinceFilter?.('updatedAt') } as any, [{ $set: { b: { $multiply: ['$a', 2] } } }])
+          runs.push({ since: ctx.since, matched: r.matchedCount })
+        },
+      }
+      const old = new Date(Date.now() - 30 * 86_400_000)
+      const id = (n: number) => new mongoose.Types.ObjectId(Math.floor(old.getTime() / 1000).toString(16).padStart(8, '0') + n.toString(16).padStart(16, '0'))
+      await docs().insertMany(Array.from({ length: 500 }, (_, n) => ({ _id: id(n), a: n, updatedAt: old })))
+      // It stood by, served, and was left.
+      await runMigrations({ db: db(), migrations: [fill], standby: true, appVersion: named })
+      await finishMarked({ db: db(), migrations: [fill] })
+      runs.length = 0
+
+      const env = { LGR_MIGRATIONS_CONTRACT: 'hold', LGR_SERVER_VERSION: '0.1.20', LGR_MIGRATIONS_FAILED_VERSIONS: named }
+      const standsBy = () => migrateAtStart({ db: db(), env, scope: async () => ({}), log: () => {}, warn: () => {}, migrations: [fill], standby: true })
+      await standsBy()
+      await docs().insertMany([{ a: 1, updatedAt: new Date() }, { a: 2, updatedAt: new Date() }])
+      expect((await besideNow({ db: db(), env, migrations: [fill] })).run).toEqual(['0001-fill'])
+      await runMarkedAgain()
+      expect(runs.map(r => [r.since instanceof Date, r.matched])).toEqual([[false, 500], [true, 2]])
+      expect(await docs().countDocuments({ b: { $exists: false } })).toBe(0)
+      // Started again before it served: only what was written since.
+      await standsBy()
+      expect(runs.at(-1)!.since).toBeInstanceOf(Date)
+      await finishMarkedSteps({ db: db(), migrations: [fill] })
+      expect((await record('0001-fill')).finishedAt).toBeInstanceOf(Date)
+    })
+  }
+})
+
+describe('FR-20.140: a step a failed version left unfinished is the version\'s that finishes it', () => {
+  const docs = () => db().collection('t_taken')
+  afterEach(async () => { await docs().drop().catch(() => undefined) })
+
+  // Named to it still, the record would have the next start run the step whole, with the shop closed for it.
+  it('its next start runs nothing', async () => {
+    const runs: Array<Date | undefined> = []
+    const fill: Migration = { id: '0001-fill', description: 'fills b', beside: true, async up(ctx) { runs.push(ctx.since) } }
+    const failed = { LGR_MIGRATIONS_FAILED_VERSIONS: '0.1.19' }
+    const start = (v: string, env: Record<string, string>, standby: boolean) => {
+      forgetStartMigrations()
+      return migrateAtStart({ db: db(), env: { LGR_MIGRATIONS_CONTRACT: 'hold', LGR_SERVER_VERSION: v, ...env }, scope: async () => ({}), log: () => {}, warn: () => {}, migrations: [fill], ...(standby ? { standby: true } : {}) })
+    }
+    // Told to serve, and exited: never finished, and failed.
+    await start('0.1.19', {}, true)
+    await runMarkedAgain()
+    // Of a version that did not fail it stays, whoever runs it again.
+    await start('0.1.21', {}, true)
+    expect((await record('0001-fill')).appVersion).toBe('0.1.19')
+
+    await start('0.1.20', failed, true)
+    await runMarkedAgain()
+    await finishMarkedSteps({ db: db(), migrations: [fill] })
+    expect(runs.slice(1).every(since => since instanceof Date)).toBe(true)
+    expect(await record('0001-fill')).toMatchObject({ appVersion: '0.1.20', finishedAt: expect.any(Date) })
+    runs.length = 0
+    await start('0.1.20', failed, false)
+    expect(runs).toEqual([])
+  })
+})
+
 describe('B51: the second run of a marked step is bounded by what was written since the first', () => {
   /** A fill the version before cannot write: `b`, from `a`. Found by `updatedAt`, the time field its index holds. */
   const fill: Migration = {

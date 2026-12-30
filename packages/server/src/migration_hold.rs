@@ -34,6 +34,18 @@ pub const CONTRACT_ENV: &str = "LGR_MIGRATIONS_CONTRACT";
 /// The versions that failed their confirmation, comma-separated.
 pub const FAILED_ENV: &str = "LGR_MIGRATIONS_FAILED_VERSIONS";
 
+/// FR-20.140 (row 16): a version that may have served for up to a minute before a power cut, though the one before starts:
+/// its steps are listed as ones that may be misread, and none is applied again, since it did not fail.
+pub const LEFT_ENV: &str = "LGR_MIGRATIONS_LEFT_VERSION";
+
+/// The version a start of `version` may be a way back from that nobody asked: its attempt by a handover is marked, and the
+/// service does not name it yet. ⚠ A start before the handover and one after it look the same, so both say it.
+pub fn left_unasked(state: &anyhow::Result<UpdateState>, version: &str) -> Option<String> {
+    let s = state.as_ref().ok()?;
+    let a = s.attempting.as_ref().filter(|a| a.from == version)?;
+    s.prepared(&a.version).filter(|p| p.handover && !p.switched).map(|_| a.version.clone())
+}
+
 /// How often the state is read for the confirmation, and the API's starts looked at after it.
 pub const EVERY: Duration = Duration::from_secs(5);
 
@@ -82,7 +94,7 @@ pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Op
     match state {
         Err(_) => Decision { hold: true, failed: vec![] },
         Ok(s) => Decision {
-            hold: watched(s, version) || s.way_back_open().is_some(),
+            hold: watched(s, version) || s.way_back_open().is_some() || left_behind(s, version),
             // A version that runs is not one gone back from, whatever an old record says: its own steps
             // would otherwise be applied again at every start. B47 (FR-20.126, row 65): but for the
             // first start after a return to the version a person left, whose version before may have
@@ -93,6 +105,8 @@ pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Op
                 .map(|f| f.version.clone())
                 .filter(|v| !v.is_empty() && v != version)
                 .chain(steps_again(s, version, done))
+                // FR-20.140: nor did these fail, and the version before wrote after them all the same.
+                .chain(s.served_and_left.iter().filter(|v| !s.has_failed(v) || *v == version).cloned())
                 .collect(),
         },
     }
@@ -114,11 +128,19 @@ pub fn hold_until_settled(env: &mut std::collections::BTreeMap<String, String>, 
 /// B47 mend (F1): nor recorded by the supervisor as applied again and served ([`AgainDone`]): the
 /// helper's watch of that start may never end (a restart of the machine inside it, the helper ended,
 /// a failure after the return was saved), and the flag would then stand for every later start.
+///
+/// FR-20.140 (row 73): or a newer one, installed while the version returned to had not served since: what the version before
+/// wrote in its time is in its old shape for that one too.
 fn steps_again(s: &UpdateState, version: &str, done: Option<&AgainDone>) -> Option<String> {
     s.returned
         .as_ref()
-        .filter(|r| r.steps_again && r.version == version && !version.is_empty() && !done.is_some_and(|d| d.answers(r)))
+        .filter(|r| r.steps_again && carries_steps_of(r, version) && !done.is_some_and(|d| d.answers(r)))
         .map(|r| r.version.clone())
+}
+
+/// Whether `version` has the steps of the version `r` returned to: it is that one, or a newer one.
+fn carries_steps_of(r: &crate::install::Returned, version: &str) -> bool {
+    !version.is_empty() && (r.version == version || crate::version::is_upgrade(&r.version, version))
 }
 
 /// B47 mend (F1): the supervisor's record that a start of the version a return went to applied its
@@ -160,13 +182,13 @@ pub fn again_file(data: &std::path::Path) -> std::path::PathBuf {
     data.join("state").join("steps-again.json")
 }
 
-/// B47 mend (F1): the record a start owes once its API serves: its environment names the version it
-/// runs among those whose steps are applied again, which only a return does ([`steps_again`]).
+/// B47 mend (F1): the record a start owes once its API serves: its environment names the version a
+/// return went to among those whose steps are applied again ([`steps_again`]). It runs that version, or a newer one.
 pub fn again_given(env: &std::collections::BTreeMap<String, String>, state: &anyhow::Result<UpdateState>) -> Option<AgainDone> {
     let version = env.get("LGR_SERVER_VERSION").filter(|v| !v.is_empty())?;
-    let named = env.get(FAILED_ENV)?.split(',').any(|v| v == version);
-    let r = state.as_ref().ok()?.returned.as_ref().filter(|r| r.version == *version)?;
-    named.then(|| AgainDone { version: version.clone(), at: r.at })
+    let r = state.as_ref().ok()?.returned.as_ref().filter(|r| carries_steps_of(r, version))?;
+    let named = env.get(FAILED_ENV)?.split(',').any(|v| v == r.version);
+    named.then(|| AgainDone { version: r.version.clone(), at: r.at })
 }
 
 /// B47 mend (F1): whether the API's `/status` says it serves after applying `version`'s steps again.
@@ -245,6 +267,14 @@ pub(crate) fn confirmed(s: &UpdateState, version: &str) -> bool {
 /// B46: confirmed AND settled: what the release of the contract steps waits for.
 pub(crate) fn settled(s: &UpdateState, version: &str) -> bool {
     confirmed(s, version) && s.way_back(version) == crate::install::WayBack::Settled
+}
+
+/// Gone back from, by the state's own word, and started all the same: the way back is marked and not made yet (a power cut or
+/// a start of the service in its wait, its stop or before the pointer moves), or the service could not be pointed away from it.
+/// The version before runs on this data next, so its contract steps stay held (rows 14 and 87). So do those of a version returned
+/// to and not confirmed (FR-20.140, rows 65 and 69): no attempt marks it, and the version known good is another.
+fn left_behind(s: &UpdateState, version: &str) -> bool {
+    (gone_back(s, version) && s.current != version) || s.return_unconfirmed().is_some_and(|r| r.version == version)
 }
 
 /// Gone back from: the helper stops this server for the switch.
@@ -455,6 +485,21 @@ mod tests {
         assert_eq!(unreadable, Decision { hold: true, failed: vec![] });
     }
 
+    /// The helper marks its own way back before it makes it, and waits for what is in flight between the two. A version
+    /// started again there by its own service is one the shop is about to leave: the version before could not read what
+    /// its contract steps remove.
+    #[test]
+    fn a_version_gone_back_from_that_starts_again_holds_its_contract_steps() {
+        let watched = state("0.1.18", "0.1.17", Some("0.1.18"), &[]);
+        let marked = crate::install::rolled_back(&watched, watched.attempting.as_ref().unwrap(), "its API exited 3 times within 10 minutes");
+        let d = decide(&Ok(marked.clone()), "0.1.18");
+        assert_eq!((d.hold, d.contract()), (true, "hold"));
+        assert!(!settled(&marked, "0.1.18"), "nor released while it runs");
+        // The version gone back to is settled, as it was; and a failure of long ago holds nothing of a version that runs.
+        assert!(!decide(&Ok(marked), "0.1.17").hold);
+        assert!(!decide(&Ok(state("0.1.18", "0.1.18", None, &["0.1.18"])), "0.1.18").hold);
+    }
+
     #[test]
     fn the_versions_that_failed_are_named_but_never_the_one_that_runs() {
         let d = decide(&Ok(state("0.1.15", "0.1.15", None, &["0.1.13", "0.1.15", "", "0.1.14"])), "0.1.15");
@@ -468,7 +513,7 @@ mod tests {
     #[test]
     fn the_first_start_after_a_return_applies_the_steps_of_the_version_returned_to_again_once() {
         let left = confirmed_on("0.1.15", 2, None);
-        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "a wrong total".into(), ask: None };
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "a wrong total".into(), ask: None, over: None, by_restart: false };
         let marked = left.going_back_marked(mark.clone());
         // While the mark stands: the version gone back to starts, every start held, the version left named.
         let d = decide(&Ok(marked.clone()), "0.1.12");
@@ -495,7 +540,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = again_file(dir.path());
         let left = confirmed_on("0.1.15", 2, None);
-        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "r".into(), ask: None };
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let back = left.going_back_marked(mark.clone()).returned_to_left(&mark, "it did not run", 4);
         let env = |failed: &str| [("LGR_SERVER_VERSION", "0.1.15"), (FAILED_ENV, failed)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>();
         let done = again_given(&env("0.1.12,0.1.15"), &Ok(back.clone())).unwrap();

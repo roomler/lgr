@@ -23,8 +23,10 @@ mod https;
 mod ingress;
 mod instance;
 mod lan_clone;
+mod launchd;
 mod install;
 mod ipc;
+mod keychain;
 mod licence;
 mod logs;
 mod mdns_wire;
@@ -41,6 +43,7 @@ mod pointer;
 mod preflight;
 mod register;
 mod replication;
+mod restart_that_follows;
 mod service;
 mod service_env;
 mod serving;
@@ -51,6 +54,7 @@ mod stop_limit;
 mod standby;
 mod supervisor;
 mod supto;
+mod switch_asks;
 mod tunnel;
 #[cfg(feature = "two-real")]
 mod two_real;
@@ -507,10 +511,10 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         // FR-20.86: a fresh node token for the API's outbox, never the node key.
                         sup.add_service(tokio::spawn(node_token::run(r.clone(), node_token::EVERY)));
                         // FR-20.20: when an update installs. The helper decides what, and checks it.
-                        match update_settings {
+                        match &update_settings {
                             Ok(settings) => {
                                 let egress = (front.egress_port, front.egress_secret.clone());
-                                let u = std::sync::Arc::new(updates::Updates::new(r.clone(), settings, egress, sup.serving(), install::Root::here()));
+                                let u = std::sync::Arc::new(updates::Updates::new(r.clone(), *settings, egress, sup.serving(), install::Root::here()));
                                 sup.set_updates(u.clone());
                                 sup.add_service(tokio::spawn(u.run(sup.clone())));
                             }
@@ -624,6 +628,10 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             sup.add_service(tokio::spawn(two_real::run(sup.clone(), paths.data.clone(), mongo_uri.clone())));
             held.extend(api.log.clone());
             let root = install::Root::here();
+            if let Some(root) = root.clone() {
+                let window = update_settings.as_ref().map_or(updates::Settings::default().window, |s| s.window);
+                sup.set_beside(switch_asks::Beside { sup: std::sync::Arc::downgrade(&sup), root, data: paths.data.clone(), supervisor: paths.home.clone(), mongo_uri: mongo_uri.clone(), window });
+            }
             let first = sup.serving().first(&front, &mut api.env, root.as_ref().map(install::UpdateState::load).as_ref());
             // #1642: both before its first start, which says it here when it finds its port taken.
             let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
@@ -826,7 +834,7 @@ fn ask(request: ipc::Request) -> Result<ipc::Response> {
 /// The package's own copy (`installer/`) runs what a package runs; anything else is handed to the
 /// version the service runs, so `installer\lgr-server.exe status` on Windows is the current one's.
 fn hand_to_current(cli: &Cli) -> Option<i32> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = install::this_exe().ok()?;
     if exe.parent()?.file_name()? != install::INSTALLER_DIR {
         return None;
     }
@@ -841,6 +849,8 @@ fn hand_to_current(cli: &Cli) -> Option<i32> {
 }
 
 fn main() {
+    // First, before a switch can move the link this was started by (macOS).
+    let _ = install::this_exe();
     let cli = Cli::parse();
     if let Some(code) = hand_to_current(&cli) {
         std::process::exit(code);
@@ -945,7 +955,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                     }
                 }
                 // FR-20.20: what runs, what is offered, and what keeps it out.
-                if let Some(u) = status["update"].as_object() {
+                if let Some(line) = restart_that_follows::status_line(&status["update"]) {
+                    println!("{line}");
+                } else if let Some(u) = status["update"].as_object() {
                     let state = u.get("state").and_then(|v| v.as_str()).unwrap_or("?");
                     let available = u.get("available").and_then(|v| v.as_str()).map(|v| format!(" {v} available")).unwrap_or_default();
                     let reason = u.get("reason").and_then(|v| v.as_str()).map(|r| format!(" ({r})")).unwrap_or_default();
@@ -957,12 +969,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                         }
                         None => reason,
                     };
-                    let alarm = if u.get("alarm").and_then(|v| v.as_bool()) == Some(true) {
-                        format!("  ALARM: kept out by open tills through {} windows", u.get("blockedWindows").and_then(|v| v.as_u64()).unwrap_or(0))
-                    } else {
-                        String::new()
-                    };
-                    println!("  update   {state}{available}{reason}{alarm}");
+                    println!("  update   {state}{available}{reason}{}", updates::alarm_words(&status["update"]));
                 }
                 // #1062: installed by a package that restarted nothing. Watched from the next start.
                 if let Some(next) = status["waitsForRestart"].as_str() {
@@ -973,6 +980,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                 }
                 // B44: the API's exits and time not served since the switch, and whether it is still under watch.
                 if let Some(line) = supervisor::api_watch_line(&status) {
+                    println!("{line}");
+                }
+                if let Some(line) = supervisor::error_answers_line(&status) {
                     println!("{line}");
                 }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one. #356: another

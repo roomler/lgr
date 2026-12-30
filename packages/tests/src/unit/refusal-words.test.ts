@@ -6,6 +6,7 @@ import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
 import en from '../../../ui-shared/src/locales/en.json'
 import mk from '../../../ui-shared/src/locales/mk.json'
+import { TAKEN_LISTS } from 'services/biz/taken-name'
 
 // The browser's storage before anything of the UI loads: its plugins read it as they are imported.
 const storage = memoryStorage()
@@ -71,8 +72,19 @@ describe('the words of a refusal that could not check', () => {
     expect(proxy).toContain(`json(StatusCode::BAD_GATEWAY, "${SHOP_SERVER_SILENT}"`)
   })
 
+  it('a duplicate of a list with no words of its own: the fields when they are known, in each language (#1832)', () => {
+    for (const cat of Object.values(LANGUAGES)) {
+      const named = refusalWords({ ...wordsOf(cat), t: (key, more) => `${at(cat, key)}|${more?.fields ?? ''}` }, 'duplicate_record', { fields: ['startDate', 'number'] })
+      expect([named, refusalWords(wordsOf(cat), 'duplicate_record', { fields: [] }), refusalWords(wordsOf(cat), 'duplicate_record')])
+        .toEqual([`${cat.common.duplicateRecordOf}|startDate, number`, cat.common.duplicateRecord, cat.common.duplicateRecord])
+    }
+    expect(new Set(Object.values(LANGUAGES).map(cat => cat.common.duplicateRecordOf)).size).toBe(4)
+  })
+
   it('a code it does not know keeps the server\'s sentence', () => {
     expect(refusalWords(wordsOf(en), 'whatever')).toBeNull()
+    // #1805: a list with no page has no word in the menu: the server's sentence stands.
+    expect([refusalWords(wordsOf(en), 'name_taken', { value: 'x' }), refusalWords(wordsOf(en), 'name_taken_by_deleted', { value: 'x', list: 'lots' })]).toEqual([null, null])
   })
 })
 
@@ -99,4 +111,19 @@ describe('a page load whose first question fails', () => {
       stop()
     }
   }, 15_000)
+})
+
+describe('a name another row of the list holds (#1805)', () => {
+  for (const [lang, cat] of Object.entries(LANGUAGES)) {
+    it(`${lang}: the name and the list as the menu names it; a deleted one, and the way back where there is one`, () => {
+      const words = { ...wordsOf(cat), t: (key: string, named: Record<string, unknown> = {}) => String(at(cat, key) ?? key).replace(/\{(\w+)\}/g, (_, k) => String(named[k])) }
+      for (const { list } of Object.values(TAKEN_LISTS)) {
+        if (!list) continue
+        const say = (code: string, back: boolean) => refusalWords(words, code, { value: 'Болтове', list, back })!
+        const said = [say('name_taken', false), say('name_taken_by_deleted', false), say('name_taken_by_deleted', true)]
+        expect([list, new Set(said).size, said.every(s => s.includes('Болтове') && s.includes(cat.nav[list]) && !s.includes('{'))]).toEqual([list, 3, true])
+        expect(said[2]!.length).toBeGreaterThan(said[1]!.length)
+      }
+    })
+  }
 })

@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { BackgroundTask } from 'db/models'
 import { startSchedulers, schedulerHealth, stopSchedulers } from 'services/scheduler/registry'
-import { startJob } from 'services/background/task.service'
+import { failJob, startJob, updateProgress, writeOwedEnds } from 'services/background/task.service'
+import { taskStore } from 'services/background/task.store'
 import {
   PROCESS_ID, STALE_MS, heartbeatOwnedTasks, failOrphanedTasks,
 } from 'services/background/task-owner'
@@ -92,6 +93,32 @@ describe('background tasks have an owner', () => {
     const doc = await BackgroundTask.findById(t.id).lean() as any
     expect(doc.owner.process).toBe(PROCESS_ID)
     expect(doc.owner.heartbeatAt).toBeInstanceOf(Date)
+  })
+
+  it('a job that fails while the database is away ends nothing else, and its end is written once the database is back (#1852)', async () => {
+    const org = await createTestOrg(), user = await createTestUser(org._id)
+    const t = await startJob(String(org._id), String(user._id), 'test', {})
+    const away = spyOn(BackgroundTask, 'findByIdAndUpdate').mockImplementation((() => ({ exec: async () => { throw new Error('the database is away') } })) as any)
+    try {
+      await updateProgress(t.id, 50, 'half way')
+      await failJob(t.id, 'the paper could not be read')
+    } finally { away.mockRestore() }
+    expect([taskStore.get(t.id)?.status, await statusOf(t.id)]).toEqual(['failed', 'processing'])
+
+    expect([await writeOwedEnds(), await writeOwedEnds()]).toEqual([1, 0])
+    const row = await BackgroundTask.findById(t.id).lean() as any
+    expect([row.status, row.error, row.logs.filter((l: string) => l.startsWith('Job failed')).length]).toEqual(['failed', 'the paper could not be read', 1])
+    expect(row.completedAt).toEqual(taskStore.get(t.id)!.completedAt!)
+  })
+
+  it('an end that landed with its answer lost is not written twice (#1852)', async () => {
+    const org = await createTestOrg(), user = await createTestUser(org._id)
+    const t = await startJob(String(org._id), String(user._id), 'test', {})
+    const real = BackgroundTask.findByIdAndUpdate.bind(BackgroundTask)
+    const lost = spyOn(BackgroundTask, 'findByIdAndUpdate').mockImplementation(((id: any, u: any) => ({ exec: async () => { await real(id, u).exec(); throw new Error('the answer was lost') } })) as any)
+    try { await failJob(t.id, 'no') } finally { lost.mockRestore() }
+    await writeOwedEnds()
+    expect(((await BackgroundTask.findById(t.id).lean()) as any).logs.filter((l: string) => l.startsWith('Job failed'))).toEqual(['Job failed: no'])
   })
 
   it('the heartbeat refreshes this process\'s open tasks, and no one else\'s', async () => {

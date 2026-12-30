@@ -1,3 +1,4 @@
+import { errorWords } from '../duplicate-words.js'
 import { DocFile, File as FileModel, Warehouse, Invoice, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
@@ -477,7 +478,7 @@ export async function analyzeDocFilesBatch(
       if (doc.status !== 'committed') await sayTaken(orgId, target, a)
       return docSummary(doc, target, { ...a, draftSource: record.draftSource })
     } catch (e: any) {
-      return docSummary(doc, target, { error: String(e?.message || e) })
+      return docSummary(doc, target, { error: errorWords(e) })
     } finally {
       onProgress?.(++done, total, doc.docNumber)
     }
@@ -645,7 +646,7 @@ export async function ocrDocFilesBatch(
       const r = await ocrDocument(orgId, userId, String(doc._id))
       return { docFileId: String(doc._id), docNumber: doc.docNumber, ok: true, chars: (r.docFile.extractedText || '').length, docDate: r.docFile.docDate, docType: r.docFile.docType }
     } catch (e: any) {
-      return { docFileId: String(doc._id), docNumber: doc.docNumber, ok: false, error: String(e?.message || e) }
+      return { docFileId: String(doc._id), docNumber: doc.docNumber, ok: false, error: errorWords(e) }
     } finally {
       onProgress?.(++done, total, doc.docNumber)
     }
@@ -706,7 +707,7 @@ export async function commitDocFilesBatch(
       return { docFileId: id, docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.kept ? { kept: true, differs: result.differs } : {}), ...(result?.code && !result.refused ? { code: result.code } : {}), ...(result?.hand ? { hand: result.hand } : {}), ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) }
       }))
     } catch (e: any) {
-      results.push({ docFileId: id, docNumber: listed?.docNumber, ok: false, ...(e instanceof DocFileBusyError ? { code: e.code } : {}), error: String(e?.message || e) })
+      results.push({ docFileId: id, docNumber: listed?.docNumber, ok: false, ...(e instanceof DocFileBusyError ? { code: e.code } : {}), error: errorWords(e) })
     } finally {
       onProgress?.(++done, total, listed?.docNumber || id)
     }

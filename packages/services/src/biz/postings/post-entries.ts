@@ -22,6 +22,7 @@ import {
 } from '../auto-journal.service.js'
 import { loadPosRows } from '../cash-register/pos-union.js'
 import { postingKeyOf, postingSettingsOf } from './posting-rules.js'
+import { worthMoreThan } from '../average-history.js'
 import type { IStockMovement } from 'dal/entities'
 
 /** The entry that already holds this posting key, if any. */
@@ -257,13 +258,16 @@ export async function postPaymentJournal(payload: {
 async function postMovementReversal(payload: { orgId: string; postingKey?: string }, reversal: IStockMovement): Promise<string | null> {
   const r = getRepos()
   const originalId = String(reversal.reversalOf)
-  const original = await r.stockMovements.findByIdInOrg(originalId, payload.orgId, { select: ['journalEntryId'] })
-  const entryId = original?.journalEntryId
-    ?? await postedAs(payload.orgId, postingKeyOf({ event: 'stock.movement.confirmed', movementId: originalId }))
+  const original = await r.stockMovements.findByIdInOrg(originalId, payload.orgId, { select: ['journalEntryId', 'toWarehouseId', 'lines'] })
+  const more = original ? worthMoreThan(original, reversal) : 0
+  const postingKey = postingKeyOf({ event: 'stock.movement.confirmed', movementId: originalId })
+  // #1827: the two come to nothing only where the goods left at what they came in at. Else the original's is made first.
+  const entryId = original?.journalEntryId ?? await postedAs(payload.orgId, postingKey)
+    ?? (Math.abs(more) >= 0.005 ? await postMovementValuation({ orgId: payload.orgId, movementId: originalId, postingKey }) : null)
   if (!entryId) return null
   const entry = await r.journalEntries.findByIdInOrg(String(entryId), payload.orgId)
   if (!entry) return null
-  const je = await createMovementReversalEntry(payload.orgId, reversal, entry, r, { postingKey: payload.postingKey })
+  const je = await createMovementReversalEntry(payload.orgId, { ...reversal, more }, entry, r, { postingKey: payload.postingKey })
   if (!je) return null
   createAuditEntry({
     orgId: payload.orgId,
@@ -294,7 +298,10 @@ export async function postMovementValuation(payload: { orgId: string; movementId
   // Owner, 2026-12-07 (`movement-revert.service`): a reversal undoes the original's entry, line for line. A movement
   // reverted before its own entry was made gets none, and its reversal then finds none to undo.
   if (movement.reversalOf) return postMovementReversal(payload, movement)
-  if (movement.reversedBy) return null
+  if (movement.reversedBy) {
+    const reversal = await r.stockMovements.findByIdInOrg(String(movement.reversedBy), payload.orgId, { select: ['lines'] })
+    if (!reversal || Math.abs(worthMoreThan(movement, reversal)) < 0.005) return null
+  }
 
   const je = await createMovementValuationEntry(
     payload.orgId,

@@ -494,6 +494,7 @@ import { formatDateTime } from 'ui-shared/format'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
 import { handAnswered, paperQuantity, type HandAnswers } from '../hand-deliveries'
+import { heldBack } from '../held-back'
 import { bookable, othersQuery, reconcileDone, unanswered, type OtherMovement } from '../reconcile-others'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -781,6 +782,7 @@ function openReview(results: any[]) {
   // document carrying a blocking warning, or figures that do not add up, however well its lines matched.
   commitSel.clear()
   takenCosts.clear()
+  options.allowDuplicate = false // #1828: said of the files of one review, never of the next one's.
   expandedDocs.clear()
   analyzeResults.value.forEach((r) => { if (r.recommended) commitSel.add(r.docFileId) })
   // Anything needing attention opens already expanded — that is the point of the review step. A scan does
@@ -847,27 +849,30 @@ async function reconcileSelected() {
 const failText = (e: any): string => warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t)
 
 async function commitReviewed() {
+  const { sent, held } = heldBack(analyzeResults.value, commitSel, options.allowDuplicate, t)
+  // Nothing else is ticked: the review stays open under the answer, with the box to tick.
+  if (!sent.length) { notices.value = held; noticesHeadline.value = t('files.review.commitPartial', { ok: 0, fail: held.length }); noticesOpen.value = true; return }
   busy.value = true
   try {
     const res = await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
-      docFileIds: [...commitSel], adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
-      takeStatedCosts: [...takenCosts].filter((id) => commitSel.has(id)),
-      hand: [...commitSel].flatMap((id) => Object.entries(handAnswers[id] ?? {}).map(([movementId, says]) => ({ docFileId: id, movementId, same: says === 'same' }))),
+      docFileIds: sent, adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
+      takeStatedCosts: [...takenCosts].filter((id) => sent.includes(id)),
+      hand: sent.flatMap((id) => Object.entries(handAnswers[id] ?? {}).map(([movementId, says]) => ({ docFileId: id, movementId, same: says === 'same' }))),
     })
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
     const failed = results.filter((r: any) => !r.ok)
     // #1551: a document that was not booked is named, with why; the others were. #1602: and what was booked at a cost far
     // from its average. In a dialog: thirty of them in a toast left a phone no way to close it.
-    notices.value = [...failed, ...results.filter((r: any) => r.ok && r.warnings?.length)].map((r: any) => ({
+    notices.value = [...held, ...[...failed, ...results.filter((r: any) => r.ok && r.warnings?.length)].map((r: any) => ({
       number: r.docNumber || r.reference || '—',
       ...(r.ok ? {} : { error: refusedText({ ...r, reference: undefined }, t) || t('common.operationFailed') }),
       warnings: (r.warnings || []).map((w: string) => warningText(w, t)),
-    }))
+    }))]
     // #1763: a document kept with a delivery entered by hand booked nothing, and is not said to have.
     const kept = results.filter((r: any) => r.ok && r.kept), booked = ok - kept.length
     noticesHeadline.value = [
-      ...(failed.length ? [t('files.review.commitPartial', { ok: booked, fail: failed.length })] : booked ? [t('files.review.commitDone', { n: booked }, booked)] : []),
+      ...(failed.length + held.length ? [t('files.review.commitPartial', { ok: booked, fail: failed.length + held.length })] : booked ? [t('files.review.commitDone', { n: booked }, booked)] : []),
       ...(kept.length ? [t('files.hand.kept', { number: kept.map((r: any) => r.number).join(', ') }, kept.length)] : []),
     ].join(' · ')
     noticesOpen.value = notices.value.length > 0

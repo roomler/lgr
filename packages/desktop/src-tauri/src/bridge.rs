@@ -456,7 +456,7 @@ impl BridgeState {
     }
 
     /// Whether new commands are refused because the till is updating.
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub fn held(&self) -> bool {
         self.held.load(Ordering::SeqCst)
     }

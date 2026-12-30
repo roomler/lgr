@@ -3,9 +3,11 @@ import {
   ownerGrantedOf, templateDefaults, templateOf, unknownCaps, withImplied, type CapabilityId, type Grant,
 } from 'config/access'
 import { Org, Role, User, type IRoleHistoryEntry, type IUser } from 'db/models'
+import type { ClientSession } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { createAuditEntry, recordAuditEntry } from '../audit-log.service'
 import { grantOf, type AccessCaller } from './evaluate'
+import { inTransaction } from '../transaction'
 import { RoleCheckUnavailableError, forgetMember, forgetRole, readingRoles } from './live'
 
 /**
@@ -95,8 +97,10 @@ function cleanCaps(caps: readonly string[] | undefined): { caps: CapabilityId[];
   return { caps: all.filter(isCapability) as CapabilityId[], unknown: all.filter(c => !isCapability(c)) }
 }
 
-async function roleInOrg(orgId: string, roleId: string): Promise<any> {
-  const role = await Role.findOne({ _id: roleId, orgId }).lean().exec().catch((e: unknown) => {
+async function roleInOrg(orgId: string, roleId: string, session?: ClientSession): Promise<any> {
+  const role = await Role.findOne({ _id: roleId, orgId }).session(session ?? null).lean().exec().catch((e: unknown) => {
+    // #1835: the transaction's own conflict is not a role that could not be read: it runs again on this very error.
+    if (session && (e as { hasErrorLabel?: (l: string) => boolean })?.hasErrorLabel?.('TransientTransactionError')) throw e
     // An id that is no id is a role that is not there. A read that failed is not (#1628).
     if ((e as { name?: string })?.name === 'CastError') return null
     throw new RoleCheckUnavailableError(e)
@@ -119,31 +123,63 @@ function assertEditable(role: any): void {
   if (isLockedRole(role)) refuse(409, 'nra_auditor_role_fixed', 'The NRA Auditor (Read Only) role cannot be edited: it is the audit profile the SUPTO documents describe.')
 }
 
-async function administratorRoleIds(orgId: string): Promise<string[]> {
-  return (await Role.find({ orgId, all: true }, { _id: 1 }).lean().exec()).map(r => String(r._id))
+async function administratorRoleIds(orgId: string, session?: ClientSession): Promise<string[]> {
+  return (await Role.find({ orgId, all: true }, { _id: 1 }).session(session ?? null).lean().exec()).map(r => String(r._id))
 }
 
 /**
  * The filter for an org's Administrators: their role is (`all`). Scripts that act as "the org's first admin" use this.
  * FR-27 P3-6: a person without a role is no Administrator (the legacy key `admin` counted for one until then).
  */
-export async function administratorFilter(orgId: unknown): Promise<Record<string, unknown>> {
-  const adminRoles = await administratorRoleIds(String(orgId))
+export async function administratorFilter(orgId: unknown, session?: ClientSession): Promise<Record<string, unknown>> {
+  const adminRoles = await administratorRoleIds(String(orgId), session)
   return { orgId, roleId: { $in: adminRoles } }
 }
 
 /** The active people of an org who are an Administrator (`administratorFilter`). */
-async function activeAdministrators(orgId: string): Promise<string[]> {
-  const people = await User.find({ ...(await administratorFilter(orgId)), isActive: { $ne: false } }, { _id: 1 }).lean().exec()
+async function activeAdministrators(orgId: string, session?: ClientSession): Promise<string[]> {
+  const people = await User.find({ ...(await administratorFilter(orgId, session)), isActive: { $ne: false } }, { _id: 1 }).session(session ?? null).lean().exec()
   return people.map(p => String(p._id))
 }
 
-/** FR-27.8: the last active Administrator keeps the role and stays active. */
-export async function assertNotLastAdministrator(orgId: string, userId: string): Promise<void> {
-  const admins = await activeAdministrators(orgId)
-  if (admins.length === 1 && admins[0] === String(userId)) {
+/** #1835: the row that everyone who takes an Administrator away writes. Not `version`: that sends every Administrator's tab for its role again. */
+async function meetAtTheAdministratorRole(orgId: string, session: ClientSession): Promise<void> {
+  await Role.updateMany({ orgId, all: true }, { $inc: { adminChanges: 1 } }, { session, timestamps: false }).exec()
+}
+
+/**
+ * FR-27.8: the last active Administrator keeps the role and stays active. Asked by EVERY way a person stops being one:
+ * another role, switched off, deleted.
+ *
+ * ⚠ #1835: it holds only inside the transaction that takes the Administrator away (`session`). Two who demoted each other
+ * at once each still saw the other, and the organisation had none. So both write one row, the Administrator role: the
+ * second meets a write conflict, runs again on what the first left, and is refused in words. Without a session it is a
+ * first look, before anything is hashed or written. Only a change that takes an active Administrator away writes the
+ * row: no sign-in, no sale and no other role change does.
+ */
+export async function assertNotLastAdministrator(orgId: string, userId: string, session?: ClientSession): Promise<void> {
+  const admins = await activeAdministrators(orgId, session)
+  if (!admins.includes(String(userId))) return
+  if (session) await meetAtTheAdministratorRole(orgId, session)
+  if (admins.length === 1) {
     refuse(409, 'last_administrator', 'This is the last active Administrator of the organization: give another person the Administrator role first.')
   }
+}
+
+/** Whether the org has an active Administrator. */
+export async function hasAdministrator(orgId: string): Promise<boolean> {
+  return (await activeAdministrators(orgId)).length > 0
+}
+
+/**
+ * #1835: the same rule for what replaces the people and the roles whole (a restore): asked at its end, on the row a change
+ * of one person writes too, so none of those slips by between the last row written and the answer.
+ */
+export async function administratorIsLeft(orgId: string): Promise<boolean> {
+  return inTransaction(async session => {
+    await meetAtTheAdministratorRole(orgId, session)
+    return (await activeAdministrators(orgId, session)).length > 0
+  })
 }
 
 /**
@@ -403,8 +439,11 @@ export async function deleteRole(actor: Actor, orgId: string, roleId: string): P
   assertManages(actor)
   const role = await roleInOrg(orgId, roleId)
   if (role.isBuiltin) refuse(409, 'builtin_role', 'A built-in role cannot be deleted.')
-  if (await User.exists({ orgId, roleId: role._id }).exec()) refuse(409, 'role_in_use', 'Give its people another role first.')
-  await Role.deleteOne({ _id: role._id, orgId }).exec()
+  // #1835: asked and deleted at one moment.
+  await inTransaction(async session => {
+    if (await User.exists({ orgId, roleId: role._id }).session(session).exec()) refuse(409, 'role_in_use', 'Give its people another role first.')
+    await Role.deleteOne({ _id: role._id, orgId }, { session }).exec()
+  })
   // A role from before FR-27 P3-5 may name the system set of its projection: nothing reads sets since P3-6, and
   // migration 0017 archives them with the rest (#820).
   forgetRole(role._id)
@@ -524,18 +563,44 @@ export async function namedRoleId(orgId: string, body: { roleId?: string; roleKe
 
 /** FR-27.3: give a person their one role. */
 export async function assignRole(actor: Actor, orgId: string, userId: string, roleId: string): Promise<void> {
+  // #1835: judged where it is written.
+  const change = await inTransaction(async session => {
+    const given = await roleChange(actor, orgId, userId, roleId, session)
+    if (given) await writeRoleChange(orgId, given, session)
+    return given
+  })
+  if (change) roleChanged(actor, orgId, change)
+}
+
+/** A role a person is about to have: read and allowed, not written. */
+export interface RoleChange { person: any; role: any; previous: any; set: Record<string, unknown> }
+
+/**
+ * #1832: `assignRole` in its three steps, for a save that writes more than the role in one transaction (`PUT /user`):
+ * every refusal (null: they have it already), the write, and what follows once it is committed.
+ */
+export async function roleChange(actor: Actor, orgId: string, userId: string, roleId: string, session?: ClientSession): Promise<RoleChange | null> {
   if (String(actor.id) === String(userId)) refuse(403, 'own_role', 'You cannot change your own role.')
-  const role = await roleInOrg(orgId, roleId)
+  const role = await roleInOrg(orgId, roleId, session)
   assertWithin(actor, grantOfRole(role))
-  const person: any = await User.findOne({ _id: userId, orgId }).lean().exec()
+  const person: any = await User.findOne({ _id: userId, orgId }).session(session ?? null).lean().exec()
   if (!person) refuse(404, 'user_not_found', 'User not found')
-  if (String(person.roleId ?? '') === String(role._id)) return
-  if (!isAdministratorRole(role)) await assertNotLastAdministrator(orgId, userId)
-  const previous = person.roleId ? await Role.findOne({ _id: person.roleId, orgId }).lean().exec() : null
+  if (String(person.roleId ?? '') === String(role._id)) return null
+  if (!isAdministratorRole(role)) await assertNotLastAdministrator(orgId, userId, session)
+  const previous: any = person.roleId ? await Role.findOne({ _id: person.roleId, orgId }).session(session ?? null).lean().exec() : null
+  // From one role of every capability to another: they stay an Administrator only while that one is not deleted at this moment.
+  if (session && isAdministratorRole(role) && isAdministratorRole(previous)) await meetAtTheAdministratorRole(orgId, session)
 
   // Appendix 29: the role history keeps the role's id and its name at the time.
-  const history = historyWith(person.roleHistory, role, new Date(), actor.id)
-  await User.updateOne({ _id: person._id, orgId }, { $set: { roleId: role._id, roleHistory: history } }).exec()
+  return { person, role, previous, set: { roleId: role._id, roleHistory: historyWith(person.roleHistory, role, new Date(), actor.id) } }
+}
+
+export async function writeRoleChange(orgId: string, change: RoleChange, session?: ClientSession): Promise<void> {
+  await User.updateOne({ _id: change.person._id, orgId }, { $set: change.set }, { session }).exec()
+}
+
+/** After the commit: this process reads the role afresh, and the trail names it. */
+export function roleChanged(actor: Actor, orgId: string, { person, role, previous }: RoleChange): void {
   forgetMember(person._id)
   auditRoleGiven(actor, orgId, person, role, previous)
 }

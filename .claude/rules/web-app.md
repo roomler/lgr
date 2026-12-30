@@ -339,6 +339,8 @@ their next write or the backfill, whose config declares the parts, puts them bac
   half the row, the text beside it lands in the middle, and a click on the row misses the box; with `flex-grow-0`
   alone its label breaks at every letter. Give it `class="flex-0-0"` and its words as `label`, so a click on them
   ticks too (the Products import's fields, #1225, found by its e2e).
+- ⚠ **A form with lines is checked by `ui-shared/composables/check-form#checkForm`, never by its own `validate()`**,
+  which reads every field again after each one (#1802, `unit/check-form.test.ts`).
 - ⚠ **A form of a stored record names it to its guard** (#1808): `record: { load, read }`, `noteRead` in its load, the load
   before `tryRestore()`, `if (!(await mayWrite())) return` before its PUT (`unit/kept-record.test.ts`; the rest:
   `invoicing/document-form.md`).

@@ -53,6 +53,7 @@ import { createInvoiceStockMovement, stockTrackedIds } from '../invoicing.servic
 import { nextMovementNumber } from '../movement-number.js'
 import { inTransaction, isDuplicateKey, TransactionContendedError } from '../transaction.js'
 import { clientKeyIs } from '../hot-path-key.js'
+import { clashWords, errorWords } from '../duplicate-words.js'
 import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, sequenceKeyFor } from '../invoice-numbering.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { ensureSequenceAtLeast, isContinuousSeries } from '../sequence.service.js'
@@ -115,7 +116,7 @@ const skipped = (reason: string, detail?: string, number?: string): Outcome => (
 const failed = (detail: string, number?: string): Outcome => ({ outcome: 'failed', reason: 'booking_failed', detail: detail.slice(0, 2000), ...(number ? { number } : {}) })
 
 /** ⚠ The sale IS in the books, and said to be: entered again by hand, it would be there twice. */
-const bookedInPart = (e: any, number: string): Outcome => ({ outcome: 'failed', reason: 'booked_in_part', detail: `it is in the books, and not all of its booking was made: ${e?.message ?? e}`.slice(0, 2000), ...(number ? { number } : {}) })
+const bookedInPart = (e: any, number: string): Outcome => ({ outcome: 'failed', reason: 'booked_in_part', detail: `it is in the books, and not all of its booking was made: ${errorWords(e)}`.slice(0, 2000), ...(number ? { number } : {}) })
 
 /**
  * One import run. `runId` is what its rows carry (`fenced_import_items.exportId`): the export's id, the
@@ -297,7 +298,7 @@ export async function importPlain(ctx: Ctx, coll: string, doc: Doc, note?: strin
   try {
     return await bringIn(ctx, coll, doc, o)
   } catch (e: any) {
-    if (e?.code === 11000) return skipped('unique_conflict', e?.message)
+    if (e?.code === 11000) return skipped('unique_conflict', clashWords(e))
     throw e
   }
 }
@@ -484,7 +485,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
     if (isDuplicateKey(e)) throw e
     // Nothing of it is in the books. One an earlier release's pass left in place is taken out again, unless goods moved for it.
     if (there && !(await takeOut(ctx, doc))) return bookedInPart(e, number)
-    return failed(e?.message ?? String(e), number)
+    return failed(errorWords(e), number)
   }
   try {
     if (['sale', 'bill'].includes(bookingOf(doc))) await syncOrderForInvoice(ctx.orgId, await getRepos().invoices.findOne({ id: String(doc._id), orgId: ctx.orgId } as any), ctx.by)
@@ -581,7 +582,7 @@ export async function importMovement(ctx: Ctx, doc: Doc, listed: ReadonlySet<str
       const gone = await write(ctx, session => StockMovement.collection.deleteOne({ _id: doc._id, status: 'draft', ...oursFilter(ctx), ...unclaimedMovement() } as any, { session }))
       if (!gone.deletedCount) throw e
     }
-    return failed(e?.message ?? String(e), number)
+    return failed(errorWords(e), number)
   }
   return imported(undefined, number)
 }
@@ -886,7 +887,7 @@ export async function finishRun(orgId: string, runId: ObjectId, by: string, held
       if (key) await makeEntry(orgId, key)
     } catch (e: any) {
       if (saysNothing(e)) throw e
-      await say(s, 'session_not_journaled', `closed; its journal entry could not be made: ${e?.message ?? e}`)
+      await say(s, 'session_not_journaled', `closed; its journal entry could not be made: ${errorWords(e)}`)
     }
   }
   const counts: Record<string, number> = {}
@@ -977,7 +978,7 @@ export async function fencedImportTick(now = new Date(), forMs = IMPORT_TICK_MS)
     else if (e instanceof MovementClaimedError) logger.info({ ...about, movement: e.movementNumber }, 'Fenced import: waits for a movement that is being confirmed')
     else if (wait === WAITS.elsewhere) logger.warn({ ...about, err: e.message }, 'Fenced import: the organisation is not written here now; it waits')
     else logger.error({ ...about, err: e?.message ?? String(e) }, 'Fenced import: a pass failed; it goes on at the next tick')
-    await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': wait ? new Date(Date.now() + ROOM_WAIT_MS) : null, ...(wait === WAITS.room || left ? { 'import.apart': null } : {}), ...(waits ? {} : { 'import.error': wait ?? String(e?.message ?? e).slice(0, 2000) }) } })
+    await FencedExport.updateOne(ours, { $set: { 'import.leaseUntil': wait ? new Date(Date.now() + ROOM_WAIT_MS) : null, ...(wait === WAITS.room || left ? { 'import.apart': null } : {}), ...(waits ? {} : { 'import.error': wait ?? errorWords(e).slice(0, 2000) }) } })
     return 0
   } finally {
     hold.end()

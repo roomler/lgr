@@ -7,6 +7,66 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## What was in the way at night, and a start that a killed helper owes (2026-12-30, FR-20.146, B54, the mends of its review, #1285)
+
+- **By day the alarm of an update that waits said "outside the maintenance window"**, after seven nights of open tills as after seven
+  failed backups, and never what to do. What kept the last night is now kept with its count (`state/update-deferrals.json`,
+  `inTheWay`: `by` and `why`), and `lgr-server status`, the server's own page and lgrai.app say it with the one thing the owner does:
+  close the tills, update a till's desktop app, put the backup right, turn updates on, or restart the server. One rule for the offer
+  and for its last step. An older server says none, and reads as before.
+- A try that failed counts its night at once, and its error is said by day too.
+- **A helper killed between its stop and its start** (Windows) left a stopped service. Its next run watched that for three minutes and
+  failed a version that had run well. It writes `update/start-owed` before each stop or restart, and the next run starts the service.
+- `update settle` on a lost state is refused while the version serves under another's supervisor.
+- With systemd's bus away, a server that answers is no longer taken for stopped, nor its restart asked again.
+- A version that failed its watch says so, and windows from before a way back are not counted on when it is handed over to again.
+- B26's requirement (launchd) is FR-20.147: 141 is B59's.
+
+## The restart that follows a handover (2026-12-30, FR-20.146, B54 steps 1 and 2, #1285)
+
+**The requirement (FR-20.146):** after a handover the update helper restarts the service once, at the first quiet gate and after a backup,
+so that the whole of the new version runs, and the version is confirmed only when that has passed the watch. While it waits, the
+server says so and why, and raises the alarm after seven windows.
+
+After a handover the API is the new version's and the supervisor the version before's. Nothing asked for the restart that ends that, so
+no supervisor said that it knew it, and every update was a restart.
+
+- The supervisor says the word (`restartThatFollows`) and has two gates, so **the first update under it can be a handover**.
+- Once the new version has served its clean minutes, the supervisor wakes the helper at the restart's gate, an hour apart. That gate asks for a
+  till in its turn, up to 15 minutes from its install. The helper takes a backup, asks the gate and the supervisor again, and restarts.
+- No mark is written for it: the attempt's stands since the handover, so a start by a power cut or by a person is watched the same.
+- A restart refused or lost, and a backup that fails, are said in the status, and tried again an hour later in the window.
+- The night's restart for replaced libraries is not made in place: the helper is asked for this one, at the same gate, once a night.
+- A newer offer waits, and the desktop app it needs does not hold the gate.
+- A window counts toward the alarm whatever shut the gate, not only a till: no newer version installs before this restart.
+- With `UPDATE_AUTO=off` it does not come by itself. The status and `lgr-server status` say so and what to do; the alarm comes all the same.
+- lgrai.app and the server's own page say "the last step of its update", in four languages (`update.lastStep`).
+- The supervisor's own way back (row 72) is built on doubles: `by_handover.rs#back` leaves no such state yet.
+- Under 0.1.17 and 0.1.18, which do not say the word, an update is the restart it was, to the byte of its state.
+- **Not yet run on a real machine**: the lane is step 3, with those of the handover itself.
+
+## The server under launchd (2026-12-29, FR-20.147, B26, #1065)
+
+**The requirement (FR-20.147):** on macOS 13 or later on Apple silicon the server installs itself as a LaunchDaemon, runs its database
+and its API as its own user, and switches versions and goes back by the same rules as under systemd and the Windows service manager.
+
+Until now the crate compiled for a Mac and could write one LaunchDaemon. The helper ended at once there ("no systemd"), nothing
+pointed at a version, and a started path was taken for the version's own folder, which on a Mac is a link that a switch moves.
+
+- `launchd.rs`: launchd's answers in the words the helper already judges by. No rule of an update changed, and its tests run on all three.
+- Measured on macOS 26.7 before it was written: `ExitTimeOut` is capped at 60 s, a crash after 5 s is started again at once,
+  `kickstart` waits out the throttle, `bootout` returns before the process has ended. Each is in the module's head.
+- A request held at a switch whose client goes is never sent on (FR-20.124): nothing watched the client on a Mac, which the first run
+  of the crate's tests there showed. The connection's own state is asked there now.
+- The node key is sealed with the System keychain (`keychain.rs`, FR-20.2). A plain key from before is sealed once, and one that does
+  not open is a refusal, as on Windows. The lane asks for the secret as `nobody`, as the runner, as root, and as the service's user.
+- After its review: the package sets the owner of what it made, not of all below it. A version installed and not started has a helper that
+  waits for its start (launchd has no `Wants=`). A process names the version it was started as, also after the link moved. What a killed
+  supervisor left ends the API first, then the database. The keychain's secret is made before a definition is written, and one bound to
+  another user id is said at the install, with the way out.
+- `.github/workflows/server-macos.yml`: the crate's lint and tests on a Mac, then `scripts/macos-service-lane.sh`: installed, a switch
+  confirmed, a crashing version gone back from, a killed supervisor, removed with the data kept. A Mac starts once for each content of the crate.
+
 ## LGR Desktop opened again while its update installs (2026-12-28, FR-20.131, B58, #1752)
 
 **The requirement (FR-20.131, a third part):** LGR Desktop opened again, once or many times, at any moment of its own install ends as one
@@ -202,6 +262,98 @@ follows by itself, stands on its Overview until "Open LGR" is pressed, and is pa
   person to every till with a code nobody needs. The way back also says to leave the server on: it is the server that tells its tills.
 - The server's setup page said "Tills paired with this server: 3" with no till there, since the rows came with the organisation, and its
   warning "No till is paired yet" never came. It counts the tills the server has heard from (`integration/setup-tills-heard.flow.test.ts`).
+
+## A till that somebody else installs asks the hub before its installer goes on: the hub's side (2026-12-29, FR-20.141, B59, #1290)
+
+**The requirement (FR-20.141):** before the installer of a per-machine till closes its shell, the hub has said yes to that
+till's own question, given only while it does not sell and no receipt is open on its devices; from that yes until the till
+says `started`, gives it back, or 2 minutes pass with no `installing`, nothing prints on its devices; and a till that says
+nothing for 15 minutes after its `installing` is seen on the Desktops page, where an administrator releases its devices.
+Built: the question, its words and the word that the till sells (`till-yes-alone.service.ts`, `websocket/desktop.ts`;
+[the protocol](../architecture/the-turn-protocol.md), section 3). The Desktops page shows such a till from its `installing`; once it has
+said nothing for 15 minutes, as silent, and an administrator releases its devices (`till-yes-end.ts`). While its yes stands no device is
+moved onto it, and a late copy of an earlier question ends nothing (the shell's own numbers, 15 minutes past `installing`). **Not built yet:** the shell's end, the installer's own
+action and the start guard's third way. No shell asks it, so nothing changes at a till.
+
+## A till that moves to the per-machine build opens at sign-in again (2026-12-30, FR-14.7, FR-20.142, B59, #1290)
+
+- **The sign-in entry** (`login_item.rs`): the per-user build's uninstaller removes it and leaves the settings, and the shell wrote it only when
+  Settings were saved. So the till did not open at a sign-in any more, while its Settings showed that it would. A start writes it now where the
+  settings ask for it and it is missing, never where Task Manager, Windows' Settings or a policy switched it off. Windows only. The guide has the step.
+- **The word that a till runs the kept version** (`in_use.rs`) names the installed version that failed as well, by its length: it says nothing
+  about a later one, and a till that goes back from that one too says so anew.
+- `desktop-msi.yml` starts the real shell with the entry missing, and again with it switched off in Windows.
+
+## The per-machine installer after its last review (2026-12-30, FR-20.142, FR-20.144, B59, #1290)
+
+- **What an install left behind is that install's alone** (`keep.rs`): the marks in `previous\` carry the ProductCode of whoever made them (`.by`). A
+  cut of the power between Y's registration and its commit left them for Z's installer, which then took X for "kept already": Z had no way back.
+- **A file of zeros is no program** (`keep.rs#is_program`): it is never kept in X's place, an undo does not take it for the installed one, and at the
+  next sign-in the kept version starts although such a file is there (`net.rs`). Y's own file is flushed right after it is written (`KeepWhole`).
+- **From today's per-user build to the per-machine one:** the refusal said "uninstall that one first", and after that it refused again, as that
+  uninstaller leaves its folder in the registry. The folder counts only while a program is in it now, and the words say what to press.
+- The installer does not wait for a program that holds the shell's word in `%ProgramData%` (`in_use.rs#open`): that word is then read as none.
+- The runner's test of a repair handed its property to nobody (`msiexec /f` takes none). It is an `/i … REINSTALL=ALL` now, by SYSTEM and by the
+  till's user, and a package with other conditions shows that the test can be red.
+
+## A per-machine till goes back by itself, and an installer that stands still shuts none for good (2026-12-30, FR-20.144, FR-20.145, B59, #1290)
+
+**The requirement (FR-20.144):** an installer that was let on and changes nothing in 2 minutes loses its word, and the till sells; no till sells
+while it changes files; and an install that was cut off, with no program left on the disk, leaves a till that starts at the next sign-in.
+**The requirement (FR-20.145):** a per-machine till goes back to the version kept in `previous\` after a crash loop, a failed check, or a
+person's or an administrator's word, and stays on it until a newer version is installed, with no installer and no question for rights.
+
+- `ask.rs`: `begins` (the installer, right before its first change) and `take_back` (the shell) change one word by compare-and-swap, so either files
+  are changed or the till sells. A shell that let no installer on takes the word back at once, or keeps the till shut while files change.
+  After 10 minutes of changes the Overview says to start the PC again: the till stays shut, since an installer that stands may go on at any moment.
+- `net.rs`: before its first change the installer writes one line to the machine's `Run` key: at a sign-in, start `previous\` if no program is
+  installed. It goes with the install's end and with an uninstall. In `cmd`, as the X of the first update knows nothing of this.
+- The package closes no program and starts no PC again (`MSIRESTARTMANAGERCONTROL`, `REBOOT`): the shell may sell again before the installer is over.
+- `beside.rs`: one route for every way back, the start guard's. A shell that runs asks the hub as before, starts itself again and leaves; the guard
+  proves the kept file (its version and its publisher) and starts it. A kept version that does not start is said to the hub, not asked for again.
+- The login item names the installed program, also when `previous\` runs. The `lgr://` scheme is the installer's alone: nothing in the shell registers it.
+
+## The shell of a per-machine till answers its installer, and starts what it left (2026-12-30, FR-20.143, B59, #1290)
+
+**The requirement (FR-20.143):** a shell that runs answers the installer of another version by the hub's yes to its own question; from
+that yes nothing prints on the till's devices until the shell that runs after the install has said how it ended, or the
+install was called off; and the version a till went back to stays in `previous\`, whatever installer comes.
+
+- `outside.rs`: the question is kept in `turn-state.json` as a turn is, before it is sent, so its hold, its word and its next start are the turn's
+  own. The installer goes on only once the hub's acknowledgement of `installing` is on disk.
+- SYSTEM's install does not end the shell, so the shell waits until the installer's object is gone and starts the program on the disk. It
+  leaves only once that one runs, and that one waits for its end (`--after=<pid>`) before it opens anything. With nothing new on the disk, with
+  the version it went back from there, or with a program that does not start, it carries commands on.
+- `in_use.rs`: a till that went back runs X from `previous\` while the Y that failed is installed; the next installer would have kept Y. The
+  shell writes to `%ProgramData%` that it runs from there, and the installer leaves `previous\` as it is, also with no shell to ask.
+
+## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)
+
+**The requirement (FR-20.142):** the installer of a per-machine Y keeps X in `previous\`, one version deep, before it removes X, and an
+install that fails leaves X and `previous\` as they were. It changes nothing while the till sells, and never goes on by itself
+once a shell has acknowledged its question: it goes on by that shell's word, or ends with "try later".
+
+- `packages/desktop/installer`: a DLL and a WiX fragment beside Tauri's own template, not a template of ours. Windows Installer refuses a
+  scripted action before `RemoveExistingProducts` (error 2613), unless an `InstallExecute` stands between them.
+- **Shown on a hosted Windows runner, as SYSTEM** (`desktop-installer.yml`, `test-installers.ps1`): the plain order is refused with 2613; X is kept, then
+  removed; a Y and a Z that fail after their files are rolled back, `previous\` with them; nothing is installed over a till that sells, or on a
+  "no" 7 seconds after the acknowledgement; an uninstall leaves nothing. The till's side was a user with standard rights.
+- **Found there:** an install by SYSTEM does not end a program of the user's session, though its log says "Successfully shut down all
+  applications". Y's file is put in place beside the running one. So the shell itself has to end and start again once the installer's object is gone.
+- The shell of a per-machine till holds its object while the hub says that the till sells, while a command is in flight and for 75 seconds after it.
+- **In the release's build** (`tauri.conf.json`, `desktop-release.yml`): the DLL is built with a static C runtime and signed before the bundler
+  takes it in, and `check-msi.ps1` refuses an MSI without the actions, in another order, or with a DLL that is not ours. The bundler leaves a
+  fragment out without a word when no feature names it. The per-user installer is the same script and the same files with it and without it.
+- **`desktop-msi.yml`** builds that MSI unsigned around two builds of the real shell and installs it as SYSTEM over the shell that runs, enrolled at
+  the stub hub. **Found there:** the shell asked Windows for the version of the file it runs from, which answers from memory, so after a good install
+  the old one found itself, said the install was called off and went on. It reads the file's bytes now (`rollback.rs#file_version`). The released
+  0.1.18 is the older shell in it, and Y's start guard starts it from `previous\`. The till's user is the runner's own there: another one gets no window.
+- **Where it goes** (2026-12-30): where X is, and only under Program Files (`folder.rs`); another folder is refused in words before anything is
+  changed. As SYSTEM the installer writes nowhere else. A repair runs none of its actions, and an uninstall leaves the shell's own file in `%ProgramData%`.
+- **An install that was cut off keeps X, whenever it was cut**: run again after Y's file was there, it copies nothing over X. The kept program and the
+  line for the next sign-in are on the disk before X is removed, and Y's file before that line goes. The runner ends `msiexec`; no power was cut.
+- **A double click cannot update a till**: Windows gives the look the rights of who clicked. The refusal says how it is done, from a command prompt
+  opened as an administrator or by a management tool. A first install takes a double click.
 
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 
@@ -2573,6 +2725,9 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
 - `.claude/rules/nodes/lan-ca.md`: the section on the LAN CA's rotation, moved whole out of `nodes/supervisor.md`
   to keep that part under 40 000 characters, with its row in `nodes.md`. The held-out question of
   `docs/tools/docs-find-heldout.tsv` that names it still names `nodes/supervisor.md`.
+- **A version gone back from that starts again** (2026-12-28, FR-20.140, found by B53's review). The helper marks its own way back, waits
+  for what is in flight, and only then stops the service. A power cut in between started the failed version by its own service, and
+  its contract steps ran, since nothing was attempted any more: the version before would then have met data it cannot read. They are held now.
 
 ## A request waits for the API (2026-12-19, FR-20.124, B49)
 
@@ -4713,6 +4868,99 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - An API that started by itself after a crash still freed nothing: "An API that starts by itself frees the devices of the one before".
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
+
+## What is not the version's fails no version (2026-12-28, FR-20.140, B53, #1284)
+
+The first review of the switch by a handover found two ways to harm a shop, before any shop had it.
+
+- **A good version could be failed for good**, by a machine that slept within five minutes of the handover, by one look missed every
+  five minutes, or by a clock set back. The watch's clock now stands still over a sleep, a second not served takes ten from the clean
+  run instead of beginning it again, and the helper takes the supervisor's word and never the API's own seconds. A version that does
+  not serve, exits again and again or never runs clean fails at the same times as before, awake.
+- **A handover called off could become a restart under open tills**, where the update state could not be written: the mark stood, and
+  the run went on to make the state true by a stop. The run ends now, and the supervisor wakes another each minute.
+- A version that served and was left for a fault of the machine has its marked steps applied again at its next start. No step is
+  marked yet, so none was ever missed.
+- A way back whose run ended before the service's pointer moved wakes another run. A start that takes over three minutes after a power
+  cut is not stopped and begun again. A clock set back leaves nothing out of a drain.
+
+The errors among the answers since a handover are counted beside those of the version before, for `lgr-server status` and the
+servers' pages of lgrai.app. A person reads them; no rule acts on them.
+
+The second review found what was left of it, mended the same day:
+
+- **A slow disk could still fail a good version**: a look with no answer about once a minute. One look alone with no answer costs only
+  its own time now. Of 400 runs in which 3 looks in 100 get none, 383 were failed before and none is.
+- **A supervisor that itself ran only every 16 s or more judged nothing.** A gap counts as 15 s. The helper's own watch has the same
+  rule: the supervisor's word, lost in the last look before a sleep and in the first after it, failed the version at once.
+- **The run of the marked steps in the hold could be whole again**, for a version that had served and was left: every till would have
+  waited for it.
+- **The count of errors compared a trading day with an hour of a closed shop**, counted the 503s the API means, read 0 for an API that
+  exits again and again, and gave the next version the errors of the one gone back from. It is of so many answers now.
+
+## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.140, B53 step 3, #1284)
+
+A version switched to by a handover was gone back from by a restart. Now the version before's API stands by, takes over and is named
+by the service again with nothing stopped, as long as the supervisor that runs is its own.
+
+- **The helper** records the failure first. What is at work holds a try, and there is another every 10 s for 60 s. Any other failure,
+  or a supervisor of another version, is followed by the restart as before. An API that waits for its next start or answers nothing is
+  handed back from too (rows 11 and 12). A pointer that cannot be moved after a handover is handed back from the same way (row 52).
+- **A person** goes back the same way at the server (`lgr-server update back`), while the version is watched too (row 56). What is at
+  work holds it for a minute; then it is taken back, the person reads what held it, and a restart is offered with its gap said.
+  After the restart that follows it is a restart, as before.
+- **Its third review** (2026-12-28) found that the restart was offered whatever the reason was, also onto a version before that had just
+  failed to start: a yes left the shop with no server. It is offered only over something at work, onto a version proven a minute ago, and
+  should that one not run after all the helper returns once. A receipt in print is said in words; a way back made at once is said to be made.
+  A step a failed version left unfinished ran whole at the next start but one. An upload its client broke off counted as an error.
+- **Its fourth review** (2026-12-28) mended what comes after that return, to a version that is not confirmed. A return whose restart was
+  refused or lost, or whose stop failed, woke no run, and its restart waited for the night's gate: the shop had no server until somebody
+  restarted it. It is taken up now as after a confirmed version, a minute later. And when the version returned to failed its watch, the
+  helper went to the one that had failed minutes before, and removed the other. It stays on it, by the coordinator's ruling: both are
+  kept, the status, the log and the servers' pages (four languages) say what a person does, and a newer version still installs. Where
+  the memory has no room for a second API, `update back` says the way there is: a restart by hand, the confirmation, and the ask again.
+- **The supervisor** judges the version it handed over to by the helper's own numbers for as long as it runs it, says the verdict
+  (`apiWatch.failed`) and wakes the helper. Before, the helper's one run watched on for days, and its unit ends a run after hours.
+- **What held a whole update window** is not waited for in the next one: a scheduled run, a background task or a request (row 60).
+- **A start under the mark of a handover** lists the steps of the version that may have served before it, and applies none again (row 16).
+
+Proven with the helper's own code against a supervisor that runs, over its real pipe or socket, with two real processes for APIs
+(`helper/tests/by_handover_pipe.rs`). Before that test the pipe's two asks had never run. No shop sees it: no supervisor says the word
+of #1285.
+
+## The update helper switches by a handover (2026-12-27, FR-20.138, B53 step 2, #1284)
+
+The supervisor could hand over since FR-20.127, and nobody asked. Now the helper does, for a version it chose a handover for: the
+backup, the standby with the update lock let go, the mark, the handover, and the service's pointer moved with nothing stopped. A
+handover that is called off leaves in the update state why, what was at work and since when it runs; the version is tried again at the
+supervisor's next wake, from the disk. Three failed tries, or a step that is not marked, make it a restart. Told to serve and failed
+twice, it is on the failed list.
+
+A helper that ends between the mark and the pointer asks at its next start which version serves (rows 16, 52, 68). Found while it
+was built: the supervisor's answer may come later than the time a handover is given, because an API that prints is waited for, so
+the helper reads from the status that the handover is still at work and waits.
+
+No shop sees it: no supervisor says the word of #1285. What was not built then is above: the handover in
+reverse, row 60 and the list of row 16.
+
+## The kind of a switch, and a gate for each (2026-12-27, FR-20.137, B53 steps 1 and 4, #1284)
+
+An update restarts the server, so it waits until every till session is closed. A handover (FR-20.127) stops no till, but the
+supervisor woke the update helper only at the restart's gate, and nothing chose between the two.
+
+- The helper chooses once the bundle is unpacked, and writes the kind into the update state: a handover only when the supervisor that
+  runs says that it knows the restart that follows, both releases' lines know each other, the new API can stand by, and the database is
+  the same one. Anything else is a restart, with the reason in `lgr-server update status` and in the node's status.
+- **No supervisor says that word yet** (B54 adds it). Under every one of today the update is the restart it was: the same calls in the
+  same order, the same answers, the same bytes in the state. Two tests hold that.
+- The handover's gate asks for no closed till and for no background task, and asks last for memory for a second API. Too little of it
+  makes the version a restart's. The restart's gate, where there are two, waits for background tasks too, which today's does not.
+- The helper is woken at the gate of the kind it chose, at either before it chose. A window counts toward the alarm of seven only when a
+  till kept shut every gate that could have woken it.
+- `oldestSupervisor` and `oldestApi`, which every build set to its own version, are written by hand, 0.1.18 both. A test records what the
+  two processes say to each other and fails when it changes.
+- Not built: the switch by a handover itself (B53's step 2). A helper that chose one says so, counts it as a try that failed, and after
+  the third switches by a restart.
 
 ## A till goes back because somebody asks, the shell's side (2026-12-26, FR-20.128, B57 step 3, #1288)
 

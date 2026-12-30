@@ -31,9 +31,6 @@ export interface PickedArticle {
   unit?: string
 }
 
-/** How many articles one stock request names: an id is 24 characters, and the ids travel in the query string. */
-export const STOCK_IDS_PER_REQUEST = 200
-
 export function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))

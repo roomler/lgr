@@ -672,7 +672,7 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
 - **The states** (`update.state` in the status and the health frame, `updates.rs#status_of`):
   `up-to-date` (nothing newer is offered), `installing` (offered, the gate is open, and no attempt
   failed for it since the helper was last woken), `deferred` (the gate is closed: `reason`,
-  `blockedWindows`, `alarm`; or a SUPTO version waits, `suptoWaiting`), `failing` (#952, below),
+  `blockedWindows`, `alarm`, and `inTheWay`, what kept the last of them, FR-20.146; or a SUPTO version waits, `suptoWaiting`), `failing` (#952, below),
   `not-versioned`, and `image` / `manual` where nothing here installs (FR-20.12).
 - **An attempt that failed says so** (#952). The helper writes its last attempt to
   `update/last-attempt.json` (whole: a temporary file, flushed, renamed; `install::LastAttempt`):
@@ -932,6 +932,31 @@ versions it starts on: 8.2, 8.1 and 8.0. By then it had rewritten ten files of t
 and removed none, and in that run mongod 7.0.24 opened the data again and still said 7.0. So a
 server at 7.0 reaches 8.2 only through a version that carries 8.0, which is the "more than one
 release ahead" row of the table above.
+
+### On macOS (FR-20.147)
+
+The server runs under launchd by the same rules: the update helper, its watch and its way back are the same code, and
+`packages/server/src/launchd.rs` answers for launchd what `pointer.rs` asks of systemd and of the Windows service manager.
+
+| | Linux | macOS |
+|---|---|---|
+| The service, the helper | `lgr-server.service`, `lgr-server-update.service` | `ai.lgrai.server` as `_lgrserver`, `ai.lgrai.server.update` as root |
+| The version each runs | the links `current` and `lkg` | the same links; the LaunchDaemons name them |
+| A crash is counted by | `NRestarts` | `runs` moved, and the run before ended in an error or by a signal |
+| A restart | `systemctl restart` | `launchctl kill SIGTERM`; `KeepAlive` starts it again |
+| A stop under way is seen by | `deactivating` | what the helper asked itself, or launchd's `SIGTERMed` |
+| The helper is woken by | a path unit | `WatchPaths` on the same file |
+| A version installed and not started is watched | the service's start brings the helper (`Wants=`) | the install starts the helper, which waits for the version's start |
+| The helper starts again after an abnormal end | a drop-in, a minute later | `KeepAlive`'s `PathState` on `update/helper-restart`, within 10 s |
+| A supervisor that is killed | systemd ends its children with it | its next start ends them first, the API before the database |
+| The data's owner, at an install | the package sets the folder and `keys` | it sets the folder, `keys` and `run`; what lies below keeps its owner |
+| The longest stop | an hour | ⚠ 60 s when launchd asks it (a shutdown, `bootout`), so the API waits for a receipt as in the image, not for a Z report |
+
+The node key stays in `keys/node.key`, sealed as on Windows: with a secret in the System keychain that `service install` makes as root
+and binds to the service's user id, so no other user is handed it, whatever program asks (`keychain.rs`). An update reads it whether
+it is signed or not. A real signing identity would shut out another program of the service's own user too.
+
+Not there yet: the package and its signature (B27), the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
 
 ## Licences (FR-20.55)
 

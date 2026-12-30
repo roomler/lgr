@@ -280,6 +280,10 @@ export async function register(
       await unhomeNewOrg(org._id).catch(() => undefined)
     }
     if (inviteClaimed) await inviteDao.releaseUse(String(invite!._id)).catch(() => undefined)
+    // #1832: two at once. The second meets the first's row, and is told as one who comes later is.
+    const taken = (err as { code?: unknown; keyPattern?: Record<string, unknown> })?.code === 11000 ? (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {} : {}
+    if (!user && org && 'username' in taken) throw new Error('This username is already taken in this organization')
+    if (!org && 'slug' in taken) throw new Error('Organization slug already taken')
     throw err
   }
 
@@ -710,6 +714,10 @@ async function mailMembershipLink(user: IUser): Promise<void> {
  * mailed the activation link, and chooses their password through it (`provenByMail`), or proves the address by a
  * provider. A password an administrator set (`admin`) or the migration carried (`legacy`) is left as it is: that is how
  * an organisation's staff sign in today. Never throws: the switch-on is done.
+ *
+ * ⚠ #1835: the link goes to the address the membership has once all of it is written, read here: the same save may have
+ * changed it. From the row as it was before, the link went to the old address, where it proves nothing, and the new one
+ * got none.
  */
 export async function adminActivated(member: IUser, orgId: string): Promise<void> {
   try {
@@ -728,7 +736,9 @@ export async function adminActivated(member: IUser, orgId: string): Promise<void
     if (!live) return
     forgetIdentity(person._id)
     // The address is still unproven: the link it is mailed is how its reader chooses the password (`activateMembership`).
-    if (person.emailVerified !== true) await mailMembershipLink(member)
+    if (person.emailVerified === true) return
+    const saved = await User.findOne({ _id: member._id, orgId, isActive: true }).exec()
+    if (saved) await mailMembershipLink(saved)
   } catch (err) {
     logger.warn({ err, userId: member._id }, 'Switched on, but the person could not be made live: they open their own activation link')
   }

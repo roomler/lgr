@@ -350,6 +350,39 @@ pub fn another_instance_running() -> bool {
     false
 }
 
+/// The version in the resources of a program, `1.2.3`. None: it is not there, or has none.
+///
+/// ⚠ Read from the file's own bytes. `GetFileVersionInfo` asks the loader, and for the path a process runs from the loader
+/// answers with the image in memory: a shell whose file an installer replaced would find itself there.
+#[cfg(windows)]
+pub fn file_version(program: &Path) -> Option<String> {
+    version_in(&std::fs::read(program).ok()?)
+}
+
+/// The fixed version (`VS_FIXEDFILEINFO`) in the resource section of a program's bytes.
+#[cfg(windows)]
+fn version_in(exe: &[u8]) -> Option<String> {
+    let u32_at = |at: usize| Some(u32::from_le_bytes(exe.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    let u16_at = |at: usize| Some(usize::from(u16::from_le_bytes(exe.get(at..at.checked_add(2)?)?.try_into().ok()?)));
+    let pe = u32_at(0x3c)? as usize;
+    if exe.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    let sections = pe + 24 + u16_at(pe + 20)?;
+    let section = (0..u16_at(pe + 6)?).map(|i| sections + i * 40).find(|at| exe.get(*at..*at + 8) == Some(b".rsrc\0\0\0".as_slice()))?;
+    let (size, start) = (u32_at(section + 16)? as usize, u32_at(section + 20)? as usize);
+    let key: Vec<u8> = "VS_VERSION_INFO".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let resources = exe.get(start..start.checked_add(size)?)?;
+    let after = start + resources.windows(key.len()).position(|w| w == key)? + key.len();
+    // The key ends in a NUL, and the numbers begin at the next multiple of four.
+    let fixed = (after + 2).next_multiple_of(4);
+    if u32_at(fixed)? != 0xfeef_04bd {
+        return None;
+    }
+    let (high, low) = (u32_at(fixed + 8)?, u32_at(fixed + 12)?);
+    Some(format!("{}.{}.{}", high >> 16, high & 0xffff, low >> 16))
+}
+
 #[cfg(windows)]
 pub fn named_mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};

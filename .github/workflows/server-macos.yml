@@ -1,0 +1,129 @@
+# FR-20.147 (B26): the supervisor on a Mac: its lint, its tests, and a server installed under launchd.
+#
+# ⚠ A hosted macOS minute costs ten. So the Mac starts only for a pull request that changed the crate,
+# and once for each content of the crate: a push that leaves `packages/server` as a green run saw it
+# starts nothing (the marker below). Never on master. By hand: `gh workflow run server-macos.yml --ref <branch>`.
+name: Server on macOS
+on:
+  pull_request:
+    paths:
+      - 'packages/server/**'
+      - 'scripts/macos-service-lane.sh'
+      - '.github/workflows/server-macos.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: server-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RUST_VERSION: '1.98'
+
+jobs:
+  # On Linux, where a minute costs one: whether a Mac is needed, and the package it will run.
+  package:
+    name: package for the Mac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+      marker: ${{ steps.look.outputs.marker }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree="$(git ls-tree HEAD packages/server scripts/macos-service-lane.sh .github/workflows/server-macos.yml | sha256sum | cut -c1-40)"
+          marker="server-macos-$tree"
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # A question that gets no answer starts the Mac.
+            n="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$marker" -q '[.artifacts[] | select(.expired | not)] | length' || echo 0)"
+            if [ "${n:-0}" -gt 0 ]; then run=false; echo "This crate already passed on a Mac: $marker" >> "$GITHUB_STEP_SUMMARY"; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "marker=$marker" >> "$GITHUB_OUTPUT"
+      - name: Install Bun
+        if: steps.look.outputs.run == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Build the server package
+        if: steps.look.outputs.run == 'true'
+        run: bun install --frozen-lockfile && bun run build && bun run build:server && tar -czf "$RUNNER_TEMP/package.tgz" -C dist lgr-server
+      - if: steps.look.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: server-package-for-macos
+          path: ${{ runner.temp }}/package.tgz
+          retention-days: 1
+          overwrite: true
+
+  mac:
+    name: lgr-server (macos)
+    needs: package
+    if: needs.package.outputs.run == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      # The feature's floor. The machine itself is newer (B28 proves the oldest one a runner offers).
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      # Saved here, and by a pull request: there is no run on master to save it, and a Mac's minutes are what it saves.
+      - uses: swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          workspaces: packages/server
+          cache-on-failure: true
+      # Not pinned with the other systems' yet (B27, runtime.lock.json): held to the sum its vendor publishes.
+      - name: Fetch the database
+        run: |
+          v="$(jq -r .mongod.version packages/server/runtime.lock.json)"
+          f="mongodb-macos-arm64-$v.tgz"
+          cd "$RUNNER_TEMP"
+          curl -fsSO --retry 3 "https://fastdl.mongodb.org/osx/$f"
+          curl -fsSO --retry 3 "https://fastdl.mongodb.org/osx/$f.sha256"
+          shasum -a 256 -c "$f.sha256"
+          mkdir mongo && tar -xzf "$f" -C mongo --strip-components 1
+          echo "MONGOD=$RUNNER_TEMP/mongo/bin/mongod" >> "$GITHUB_ENV"
+      - name: Clippy
+        working-directory: packages/server
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests, those on a real database too
+        working-directory: packages/server
+        run: LGR_SERVER_TEST_MONGOD="$MONGOD" cargo test
+      # Both are said in one run, whichever fails: a second run of a Mac costs more than these minutes.
+      - if: ${{ !cancelled() }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: server-package-for-macos
+          path: ${{ runner.temp }}
+      - name: A server under launchd
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: |
+          (cd packages/server && cargo build)
+          tar -xzf "$RUNNER_TEMP/package.tgz" -C "$RUNNER_TEMP"
+          target="$(cd packages/server && cargo metadata --format-version 1 --no-deps | jq -r .target_directory)"
+          scripts/macos-service-lane.sh "$target/debug/lgr-server" "$RUNNER_TEMP/lgr-server" "$(which bun)" "$MONGOD" \
+            "$(cd packages/server && cargo test --no-run --message-format json | jq -r 'select(.executable != null and .profile.test and .target.kind == ["bin"]) | .executable' | head -1)"
+      - name: Leave a marker that this crate passed on a Mac
+        run: echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/marker.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ needs.package.outputs.marker }}
+          path: ${{ runner.temp }}/marker.txt
+          retention-days: 30
+          overwrite: true

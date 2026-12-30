@@ -94,6 +94,15 @@ describe('the Users page (property 3)', () => {
     expect(view.userFormRefusalKey(new Error('network'))).toBeNull()
   })
 
+  it('#1835: the last Administrator, and a backup without one, are said in each language', () => {
+    expect(view.userFormRefusalKey(err({ code: 'last_administrator', message: 'raw' }))).toBe('settings.lastAdministrator')
+    const said = ['bg', 'en', 'de', 'mk'].map(l => JSON.parse(readFileSync(join(PACKAGES, 'ui-shared', 'src', 'locales', `${l}.json`), 'utf8')))
+    expect(new Set(said.map(w => w.settings.lastAdministrator)).size).toBe(4)
+    expect(new Set(said.map(w => w.backup.errors.restore_no_administrator)).size).toBe(4)
+    // The route passes the code on: the page's words are found by it.
+    expect(readFileSync(join(PACKAGES, 'api', 'src', 'controllers', 'backup.controller.ts'), 'utf8')).toContain("'restore_no_administrator'")
+  })
+
   it('reads viaCloud from its own list, opens what the module says, and the dialog says why first', () => {
     const page = source('UsersView.vue')
     expect(page).toContain('onAnswer: data => { viaCloud.value = viaCloudOf(data) }')

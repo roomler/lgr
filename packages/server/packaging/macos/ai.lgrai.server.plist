@@ -11,5 +11,12 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
+  <!-- The most launchd honours; above it, it says 60 all the same. -->
+  <key>ExitTimeOut</key><integer>60</integer>
+  <!-- As the systemd unit's LimitNOFILE: launchd's own is 256, and the database asks for 64000. -->
+  <key>SoftResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+  <key>HardResourceLimits</key>
+  <dict><key>NumberOfFiles</key><integer>65536</integer></dict>
 </dict>
 </plist>

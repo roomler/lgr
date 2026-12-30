@@ -250,7 +250,7 @@ From the catalogue come: the server's rule tables, the client's page rows and me
 
 **FR-27.8 — Safety (MUST).**
 - Nobody edits their own role. Nobody creates or edits a role, or assigns one, that holds a capability they do not hold. Only an Administrator assigns Administrator or `access.roles`.
-- The last active Administrator cannot be demoted, deactivated or deleted. A sys-admin script restores the Administrator role of an organization that locked itself out, and is audited.
+- The last active Administrator cannot be demoted, deactivated or deleted, also where two Administrators take each other away at the same moment, each in a way of its own (#1835), and a restore that would leave none is undone. A sys-admin script restores the Administrator role of an organization that locked itself out, and is audited.
 - An unknown id in a stored role is ignored and listed on the role's page. An unlisted capability is never a grant.
 - Roles are tenant-scoped: a role id from another organization resolves to nothing, as sets do in `tokenize()`.
 - Every role create, edit and delete, and every assignment, is audited with the before and after capabilities. `roleHistory` (Appendix 29) keeps working and records the role's key and name at the time.

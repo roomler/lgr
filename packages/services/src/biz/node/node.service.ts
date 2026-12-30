@@ -598,8 +598,40 @@ function sanitizeNightRestart(v: any, at: Date) {
 }
 
 /**
+ * FR-20.140: the errors among the answers of a version its master handed over to, for how long, its API's exits, and what is
+ * known of the version before. Shown, and no alarm.
+ */
+function sanitizeErrorAnswers(v: any) {
+  const of = (a: any) => {
+    const [errors, answers] = [num(a?.errors, 1e9), num(a?.answers, 1e10)]
+    return errors === undefined || answers === undefined ? undefined : { errors, answers }
+  }
+  const [since, secs, exits] = [of(v), num(v?.secs, 1e10), num(v?.exits, 1e6)]
+  return since === undefined || secs === undefined || exits === undefined ? undefined : { ...since, secs, exits, before: of(v.before) }
+}
+
+/**
+ * FR-20.140 (rows 69 and 73): a way back failed, and so did the return after it: the version the server stays on, and the
+ * one that did not run. From a supervisor's `update`, whose record ends once a version is confirmed.
+ */
+export function returnFailedOf(update: any): { version: string; from: string } | undefined {
+  const r = update?.wayBack?.returned
+  const [version, from] = [ver(r?.version), ver(r?.from)]
+  return r?.personNeeded === true && version && from ? { version, from } : undefined
+}
+
+/** FR-20.146: by what an owner does about it, as the server says it (`updates.rs#By`). */
+const IN_THE_WAY = ['tills', 'desktop', 'backup', 'off', 'other'] as const
+
+/** FR-20.146: what kept the last maintenance window from an update that waits; a word this does not know is `other`. */
+export function inTheWayOf(update: any): { by: (typeof IN_THE_WAY)[number]; why: string } | undefined {
+  const why = str(update?.inTheWay?.why, 200)
+  return why ? { by: IN_THE_WAY.find(k => k === update.inTheWay.by) ?? 'other', why } : undefined
+}
+
+/**
  * FR-20.20 (plan step P1-8e): what a master says about its own updates, kept for the Servers page:
- * what runs, what waits, why, and the alarm after seven windows kept out by open tills.
+ * what runs, what waits, why, and the alarm after seven windows, with what was in the way in the last (`inTheWay`).
  */
 function sanitizeUpdate(u: any, at: Date) {
   if (!u || typeof u !== 'object') return undefined
@@ -611,6 +643,10 @@ function sanitizeUpdate(u: any, at: Date) {
     supto: supto(u.supto), suptoWaiting: supto(u.suptoWaiting),
     // #952: what the helper's last attempt said, when it failed, and when it is tried again.
     error: str(u.error, 200), failedAt: when(u.failedAt, at), nextTryAt: ahead(u.nextTryAt, at),
+    returnFailed: returnFailedOf(u),
+    // FR-20.146: what waits is the restart that follows a handover to `available`, which serves already.
+    lastStep: u.lastStep === true || undefined,
+    inTheWay: inTheWayOf(u),
   }
 }
 
@@ -656,6 +692,7 @@ export function sanitizeHealth(frame: any, at = new Date()): Record<string, unkn
     // open tills keep out (an alarm after seven nights).
     address: sanitizeAddress(frame?.address, at),
     nightRestart: sanitizeNightRestart(frame?.nightRestart, at),
+    errorAnswers: sanitizeErrorAnswers(frame?.errorAnswers),
     // FR-20.82 (P3-6b): where its LAN ingress answers, and the pin of its CA: what a re-point names
     // for an org's desktops when the org moves here. Kept only in the shape a desktop would take.
     lan: typeof frame?.lan?.url === 'string' && LAN_URL.test(frame.lan.url) && typeof frame?.lan?.caFingerprint === 'string' && CA_PIN.test(frame.lan.caFingerprint)
@@ -762,6 +799,7 @@ export function nodeToWire(n: any) {
                 state: n.health.update.state, available: n.health.update.available, reason: n.health.update.reason, blockedWindows: n.health.update.blockedWindows, alarm: !!n.health.update.alarm, supto: n.health.update.supto, suptoWaiting: n.health.update.suptoWaiting,
                 // #952: a failing update's error and its next try.
                 error: n.health.update.error, failedAt: n.health.update.failedAt, nextTryAt: n.health.update.nextTryAt,
+                returnFailed: n.health.update.returnFailed, lastStep: n.health.update.lastStep, inTheWay: n.health.update.inTheWay,
               }
             : undefined,
           // #356/#380: the conflict itself is an alarm (`node-alarms.ts`); this is what the row says.
@@ -769,6 +807,7 @@ export function nodeToWire(n: any) {
           nightRestart: n.health.nightRestart
             ? { since: n.health.nightRestart.since, waiting: n.health.nightRestart.waiting, blockedNights: n.health.nightRestart.blockedNights, alarm: !!n.health.nightRestart.alarm }
             : undefined,
+          errorAnswers: n.health.errorAnswers,
         }
       : null,
   }

@@ -27,7 +27,7 @@ import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { Org, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
-import { averagesAround } from './average-history.js'
+import { averagesAround, type TakenBack } from './average-history.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { externalWarehouseIds } from './external-warehouses.js'
@@ -144,6 +144,14 @@ export async function mirrorLines(orgId: string, original: IStockMovement, shape
   })
 }
 
+/** #1827: `lines`, the mirror of `original`'s, with what leaves at the average said to (`average-history`). */
+export function atTheAverage<L extends { quantity: number; unitCost: number; totalCost: number; resolvedUnitCost?: number }>(lines: L[], original: Pick<IStockMovement, 'lines'>, taken: Pick<TakenBack, 'averageFor'>): L[] {
+  return lines.map((l, i) => {
+    const cost = taken.averageFor(original.lines[i]!)
+    return cost === undefined ? l : { ...l, resolvedUnitCost: cost }
+  })
+}
+
 export interface MovementRevertResult {
   reversal: IStockMovement
   original: { id: string; movementNumber: string }
@@ -203,7 +211,7 @@ export async function revertMovement(
     throw new MovementRevertError(422, 'revert_layered_costing', `„${named.product}“ (${named.sku}) is costed ${method}: only an average cost is put back by a reversal`, { ...named, method })
   }
 
-  const lines = await mirrorLines(orgId, original, shape)
+  const atOwnCost = await mirrorLines(orgId, original, shape)
 
   // What the reversal takes away, and from where: its From side, and the lines its To side takes back out.
   const external = await externalWarehouseIds(orgId, [shape.fromWarehouseId, shape.toWarehouseId])
@@ -213,7 +221,7 @@ export async function revertMovement(
     const key = `${warehouseId}|${productId}`
     takes.set(key, { warehouseId, productId, quantity: (takes.get(key)?.quantity ?? 0) + quantity })
   }
-  for (const l of lines) {
+  for (const l of atOwnCost) {
     take(shape.fromWarehouseId, String(l.productId), l.quantity)
     take(shape.toWarehouseId, String(l.productId), -l.quantity)
   }
@@ -240,6 +248,8 @@ export async function revertMovement(
       }
     }
 
+    const taken = await averagesAround(orgId, original, () => true, session)
+    const lines = atTheAverage(atOwnCost, original, taken)
     const draft = await createNumberedMovement(r, orgId, {
       type: shape.type,
       status: 'draft',
@@ -266,10 +276,8 @@ export async function revertMovement(
       throw new MovementRevertError(409, 'revert_already_reverted', `${movementNumber} was reverted a moment ago`, { movementNumber, reversalNumber: '' })
     }
 
-    const settle = await averagesAround(orgId, original, () => true, session)
     const booked = await confirmMovement(String(draft.id), r, { session })
-    // #1822: its document's edit names its warehouse no more. A receipt by hand kept nothing, and this leaves it as it is.
-    await settle(null)
+    await taken.settle(null)
     // An adjustment's count says the warehouse was counted at what the adjustment set: taken back with it.
     if (original.inventoryCountId) {
       await r.inventoryCounts.findOneAndUpdate({ id: original.inventoryCountId, orgId, status: 'completed' }, { status: 'cancelled' }, { session })

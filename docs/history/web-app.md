@@ -410,3 +410,12 @@ never applied (`tryRestore` runs on mount).
 - A draft movement confirmed while its kept edit was open goes by the booked movement's rule: no bill is offered over it.
 - "Take the payment again" saves the screen first.
 - Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
+
+## Saving a document of some hundred lines no longer freezes the page (#1802, FR-30.31, 2026-12-29)
+
+- Between the click on Save and the request, Vuetify's form asked its fields one by one, and its watcher read all of them
+  after each: 7.7 s for a sales invoice of 300 lines, 41 s for a purchase bill of 300. `checkForm` asks them all at once: 0.1 s
+  and 0.4 s. Nothing of the library is replaced: each field runs its own rules, and the form's state follows by its own watcher.
+- Used by every form with lines: the invoicing documents and the cash sale (`document-form/parts/saving.ts`), both orders, the
+  movement, the count, the journal entry and its dialog. A form of one record keeps `validate()`: its fields are few.
+- Tests: `unit/check-form.test.ts` counts the reads, and compares the two checks' answers on the library as installed.
