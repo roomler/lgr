@@ -14,7 +14,7 @@ paths:
   - "packages/ui-shared/src/composables/product-list/**"
   - "packages/ui-shared/src/components/product-form/**"
   - "packages/ui-shared/src/composables/product-form/**"
-  - "packages/ui-shared/src/composables/{useContactSearch,usePriceOptions,price-lookups,price-precision,product-price-columns}.ts"
+  - "packages/ui-shared/src/composables/{useContactSearch,line-scan,line-state,scan-burst,usePriceOptions,price-lookups,price-precision,product-price-columns}.ts"
   - "packages/tests/src/**/*{pric,product,fastener,tier}*"
   - "packages/e2e/tests/*{pric,product,tier}*"
   - "scripts/{assign-din-tags,assign-price-group-tags,seed-din-catalog,set-purchase-price-from-tier2,compare-products}.ts"
@@ -120,6 +120,14 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   order by hand needs. ⚠ **Idempotent on `requestId`**, made once per dialog opening: `createdFrom { source,
   requestId }` under a PARTIAL unique index (a `sparse` one indexes every document under a null id and refuses the
   second); an append goes to a DRAFT only, is one conditional update, and a replay answers `replayed: true`.
+
+### A scanned code is never a line's quantity (#1833, FR-33.21, 2026-12-30)
+
+- ⚠ A scan is told by its pace AND by what it holds (`ui-shared/composables/scan-burst.ts`): the pace alone takes a fast
+  person's „1200" and Enter. The pace is read from the events' own time (`e.timeStamp`), never the clock: on a long
+  document the keys queue behind a redraw.
+- ⚠ A plain text field on a line keeps what is scanned into it: a bill's and a receipt's code columns are filled that way.
+- A form with article lines of its own calls `useLineScan` (`ui-shared/composables/line-scan.ts`) and shows `ScanMissed`.
 
 ## Update Prices and price tags (2026-12-14, #1224)
 

@@ -125,6 +125,7 @@
       <!-- FR-22.28: the grid takes the keyboard the way the invoice lines do (Tab / Enter / arrows,
            a new line past the last one), and fits a 1366 px laptop: the article column takes what
            the fixed columns leave instead of half the viewport. -->
+      <ScanMissed :missed="missed" @clear="clearMissed" />
       <div ref="lineTableRef" class="overflow-x-auto" @keydown.capture="onGridKeydown">
         <v-table density="compact" class="line-table" hover>
           <thead>
@@ -274,6 +275,8 @@
 import { rowKey } from 'ui-shared/composables/row-key'
 import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
+import { focusMovementQuantity, useMovementScan } from '../composables/movement-scan'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
 import { confirmMovement } from '../composables/confirm-delivery'
@@ -960,22 +963,14 @@ async function onLineProductSelected(idx: number, product: any) {
   await afterPick([line])
 }
 
-/**
- * The quantity is what a line needs next, so the caret goes there once the article is chosen —
- * by click, by Enter or from the new-article dialog. Deferred past the search's own close and a
- * dialog's focus return, which would otherwise take it back.
- */
 const lineTableRef = ref<HTMLElement>()
-function focusQuantity(idx: number) {
-  setTimeout(() => {
-    const row = lineTableRef.value?.querySelectorAll('tbody > tr')[idx]
-    // By its column, not its place: the columns are the person's to show and order.
-    const input = row?.querySelector('td[data-col="qty"] input') as HTMLInputElement | null
-    if (!input || input.disabled) return
-    input.focus()
-    try { input.select() } catch { /* number inputs may refuse select() */ }
-  }, 200)
-}
+/** The caret to the line's quantity, what it needs next, once its article is chosen. */
+const focusQuantity = (idx: number) => focusMovementQuantity(lineTableRef.value, idx)
+
+const { missed, clearMissed } = useMovementScan({
+  orgUrl: () => appStore.orgUrl(), enabled: () => !readonly.value, lines: () => form.value.lines, root: () => lineTableRef.value,
+  blank: emptyLine, take: onLineProductSelected,
+})
 
 /**
  * Load the line's product and stage its current fields and tiers on the line, with their base —

@@ -117,7 +117,8 @@
       @reset-defaults="resetColDefaults"
     />
 
-    <div style="overflow-x: auto;" @keydown.capture="onGridKeydown">
+    <ScanMissed :missed="missed" @clear="clearMissed" />
+    <div ref="gridRef" style="overflow-x: auto;" @keydown.capture="onGridKeydown">
       <!-- The description takes whatever the fixed-width columns leave. It used to demand half the
            viewport (min-width: 50vw), which pushed Price and Total off-screen on a laptop with the
            side panel open — the row could not be read without scrolling sideways.
@@ -329,6 +330,8 @@ import { computed, ref, defineAsyncComponent } from 'vue'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
 import { flushPriceLookups } from 'ui-shared/composables/price-lookups'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
+import { useLineScan } from 'ui-shared/composables/line-scan'
 import { useAccess } from 'ui-shared/access/useAccess'
 
 const props = defineProps<{
@@ -361,6 +364,7 @@ const {
   removeLine,
   onProductSelected,
   onProductCleared,
+  onProductScanned,
   openProductPicker,
   onLinePriceChange,
   onLinePriceManualChange,
@@ -414,6 +418,22 @@ const lineCells = computed<LineGridColumn[]>(() =>
 
 // Spreadsheet-like Tab/Enter navigation across the line-item cells.
 const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.lines })
+
+// FR-33.21: a code scanned on the lines, wherever the cursor stands, gives its line.
+const gridRef = ref<HTMLElement>()
+const gridRows = () => [...(gridRef.value?.querySelectorAll(':scope .line-table tbody > tr') ?? [])]
+const { missed, clearMissed } = useLineScan({
+  orgUrl,
+  enabled: () => true,
+  lineOf: (el) => form.lines[gridRows().indexOf(el.closest('tr')!)] ?? null,
+  place: onProductScanned,
+  focusQuantity: (line) => {
+    const input = gridRows()[form.lines.indexOf(line)]?.querySelector<HTMLInputElement>('input[type="number"]')
+    if (!input || input.disabled || input.readOnly) return
+    input.focus()
+    input.select()
+  },
+})
 
 /**
  * Owner, 2026-11-12: an outgoing document (invoice, credit and debit note, proforma) sells the article in ITS unit, so

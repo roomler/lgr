@@ -84,6 +84,7 @@
             <TreeColumnsButton :codes="codeColumns" />
           </template>
           <v-card-text class="pa-2">
+            <ScanMissed :missed="missed" @clear="clearMissed" />
             <div ref="linesRef">
               <OrderTree ref="treeRef" :nodes="shownNodes" :columns="treeColumns">
                 <template #item="{ node }">
@@ -381,6 +382,7 @@ import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
@@ -408,7 +410,8 @@ import { buildCustomerOrderTree, customerLineNodeId } from '../../invoicing/comp
 import { isLateReservation } from '../../invoicing/composables/order-tree/figures'
 import type { TreeActionType, TreeNode } from '../../invoicing/composables/order-tree/types'
 import { useOrderFormBase } from '../../invoicing/composables/order-form/useOrderFormBase'
-import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
+import { useOrderScan } from '../../invoicing/composables/order-form/order-scan'
+import { fillPickedLines, orderStatusDef } from '../../invoicing/composables/order-form/shared'
 import { useCustomerOrderParty } from '../../invoicing/composables/order-form/order-party'
 import {
   NO_FIGURES, coverageColor, customerLinesFrom, customerOrderBody, emptyLine, figuresByLine, rowOrderLink, type LineFigures, type LineRow,
@@ -585,21 +588,18 @@ function onProductSelected(line: LineRow, product: any) {
   line.sku = product.sku
   if (!line.expectedUnitPrice) line.expectedUnitPrice = product.sellingPrice || undefined
   if (!line.quantity) line.quantity = 1
-  // FR-22.43: an article on the last line opens the next one, as on the receipt and the invoices;
-  // the quantity is what the line needs next, so the cursor goes there.
-  const idx = form.lines.indexOf(line)
-  if (idx === form.lines.length - 1 && canAddLines.value) form.lines.push(emptyLine())
-  focusLineQuantity(idx)
+  // FR-22.43: an article on the last line opens the next one, as on the receipt and the invoices.
+  if (form.lines.indexOf(line) === form.lines.length - 1 && canAddLines.value) form.lines.push(emptyLine())
+  focusLineQuantity(line)
 }
 
 /** Lines can still be added and saved: a draft or a confirmed order. */
 const canAddLines = computed(() => !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value))
 
 const linesRef = ref<HTMLElement>()
-/** FR-28.27: the cursor goes to the picked line's quantity in the lines' tree (`shared.ts#focusQuantityAfterPick`). */
-function focusLineQuantity(idx: number) {
-  focusQuantityAfterPick(() => (form.lines[idx] ? customerLineNodeId(form.lines[idx], idx) : null), () => linesRef.value)
-}
+const { missed, clearMissed, focusLineQuantity } = useOrderScan<LineRow>({ orgUrl, open: () => !fieldsLocked.value,
+  groups: () => [form.lines], idOf: (l, _gi, li) => customerLineNodeId(l, li), root: () => linesRef.value, blank: emptyLine, take: takeNewProduct,
+})
 
 // ── the lines as a tree (FR-28.44) ──
 // What a row is and what a line adds up to is the node model's (`composables/order-tree/customer-order-tree.ts`), rebuilt

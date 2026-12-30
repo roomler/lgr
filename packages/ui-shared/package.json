@@ -6,6 +6,8 @@
     "./composables/useHomeChanged": "./src/composables/useHomeChanged.ts",
     "./composables/useNodeAlarms": "./src/composables/useNodeAlarms.ts",
     "./composables/idempotency": "./src/composables/idempotency.ts",
+    "./composables/line-scan": "./src/composables/line-scan.ts",
+    "./components/ScanMissed.vue": "./src/components/ScanMissed.vue",
     "./composables/useSnackbar": "./src/composables/useSnackbar.ts",
     "./composables/report-error": "./src/composables/report-error.ts",
     "./composables/useCurrency": "./src/composables/useCurrency.ts",

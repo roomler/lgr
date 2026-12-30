@@ -73,7 +73,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   const products = useFormProducts(state, pricing, gr)
   const {
     onAddLedgerLines, onProductSelected, onProductCleared, openProductPicker, existingProductIds, onProductsPicked,
-    onProductPicked,
+    onProductPicked, onProductScanned,
   } = products
   const party = useFormParty(state, lines, pricing, gr, products)
   const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
@@ -415,7 +415,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     fmtCurrency, fmtAmount, fmtPrice, baseCurrency, localeCode,
     // actions / line ops
     formActions, smartButtons, addLine, removeLine, onAddLedgerLines, onProductSelected, onProductCleared,
-    openProductPicker, onProductPicked, onProductsPicked, resolvePriceForLine, onLinePriceChange, onLinePriceManualChange,
+    openProductPicker, onProductPicked, onProductScanned, onProductsPicked, resolvePriceForLine, onLinePriceChange, onLinePriceManualChange,
     onLinePriceSelected,
     // one price for the whole document
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, loadDocPriceChoices, applyDocPrice,
