@@ -103,5 +103,5 @@ export function wayBackBefore(w: WayBack, t: Translate): string[] {
 /** The same before a settle. */
 export function settleBefore(w: WayBack, t: Translate): string[] {
   const v = { from: w.from ?? '' }
-  return [t('serverStatus.wayBack.cloud.settle1'), t('serverStatus.wayBack.cloud.settle2'), t('serverStatus.wayBack.cloud.settle3', v), t('serverStatus.wayBack.whole'), t('serverStatus.wayBack.cloud.standsFor')]
+  return [t('serverStatus.wayBack.cloud.settle1'), t('serverStatus.wayBack.cloud.settle2'), t('serverStatus.wayBack.cloud.settle3', v), t('serverStatus.wayBack.cloud.settleWhole'), t('serverStatus.wayBack.cloud.standsFor')]
 }

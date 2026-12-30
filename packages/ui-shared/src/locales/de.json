@@ -7333,6 +7333,7 @@
         "settle1": "Danach gibt es keinen Weg zurück zur Version davor: Der Server entfernt, was nur sie brauchte.",
         "settle2": "Nichts hält an und nichts geht verloren. Die nächste neuere Version kann dann ohne die sieben Tage Wartezeit installiert werden.",
         "settle3": "Tun Sie das nur, wenn das Geschäft mit Version {from} gut gearbeitet hat.",
+        "settleWhole": "Das gilt für alle Organisationen auf diesem Server.",
         "settleConfirm": "Endgültig machen",
         "settleAskedNow": "Es wurde angefordert, die Version endgültig zu machen",
         "settleAsked": "Am {when} wurde angefordert, Version {from} endgültig zu machen. Der Server übernimmt es innerhalb von zwei Minuten, nachdem er es erhalten hat.",

@@ -107,6 +107,8 @@ describe('the way back on the server\'s status page (FR-20.152)', () => {
       expect([wayBackSays(OPEN, t).settle, wayBackSays({ ...cloud, settleRefused: 'not_confirmed' }, t).settle]).toEqual([false, false])
       expect(wayBackBefore(cloud, t)).toContain(t('serverStatus.wayBack.cloud.standsFor'))
       expect(settleBefore(cloud, t)[0]).toBe(t('serverStatus.wayBack.cloud.settle1'))
+      // Nothing goes back with it.
+      expect(settleBefore(cloud, t)).not.toContain(t('serverStatus.wayBack.whole'))
       const heard = (over: object) => wayBackSays({ ...cloud, asked: { ...STANDS, ...over } }, t)
       expect(heard({ heard: null }).heard).toBe(t('serverStatus.wayBack.cloud.notHeard'))
       expect(heard({ heard: { state: 'waits', code: 'till_turn' } }).heard).toContain(t('serverStatus.wayBack.why.till_turn'))

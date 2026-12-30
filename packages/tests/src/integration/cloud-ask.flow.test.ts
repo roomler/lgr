@@ -295,4 +295,17 @@ describe('the alarm for a way back', () => {
     await tickConn(ws)
     expect(s.asks(ws).length).toBe(2)
   })
+
+  it('says nothing to a link two machines answer on, hears nothing from it, and refuses the press', async () => {
+    const s = await shop('cloudclone')
+    await s.health(FROM, BACK)
+    await s.ask()
+    const { ask } = (await s.view()).asked
+    await ServerNode.updateOne({ _id: s.nodeId }, { $set: { cloneAlarm: { at: new Date() } } })
+    const ws = await s.link()
+    expect([ws.sent.some((m: any) => m.t === 'welcome'), s.asks(ws)]).toEqual([true, []])
+    await handleUplinkMessage(ws, JSON.stringify({ t: 'server-ask-answer', ask, state: 'taken' }))
+    expect((await s.view()).asked).toMatchObject({ ask, heard: null })
+    expect((await s.view()).refused).toBe('clone')
+  })
 })

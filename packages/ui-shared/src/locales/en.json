@@ -7333,6 +7333,7 @@
         "settle1": "After this there is no way back to the version before: the server removes what only that version needed.",
         "settle2": "Nothing stops and nothing is lost. The next newer version can then be installed without waiting for the seven days.",
         "settle3": "Do this only when the shop has worked well on version {from}.",
+        "settleWhole": "It holds for every organization on this server.",
         "settleConfirm": "Settle",
         "settleAskedNow": "The settle was asked for",
         "settleAsked": "Settling version {from} was asked on {when}. The server takes it up within two minutes of hearing it.",
