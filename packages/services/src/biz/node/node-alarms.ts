@@ -25,6 +25,8 @@
  *   minutes). `detail` is `probable_clone` when an advert named the server there from another start: a
  *   copy of its disk, two machines issuing one series of legal numbers. Still not proven, so nothing
  *   locks (only the TLS proof, `lan_clone`, does).
+ * - **A way back** (B48, FR-20.153), at whichever door it was asked: while it is under way, and for as long as the version gone
+ *   back to runs. `way_back_failed`: that version did not run, and the server returned to the one it left.
  *
  * ⚠ A health frame older than ten minutes says nothing about now: the alarms read from it are not
  * raised (the server being away is what the Servers page's connection says).
@@ -32,7 +34,7 @@
 import { MirrorState, OrgHome, ServerNode } from 'db/models'
 import { presenceOfNodes } from './node.service.js'
 
-export type NodeAlarmKind = 'mirror_lag' | 'mirror_unseeded' | 'backup_stale' | 'disk_low' | 'oplog_short' | 'fenced' | 'clock_skew' | 'supto_waiting' | 'home_hold' | 'address_conflict'
+export type NodeAlarmKind = 'mirror_lag' | 'mirror_unseeded' | 'backup_stale' | 'disk_low' | 'oplog_short' | 'fenced' | 'clock_skew' | 'supto_waiting' | 'home_hold' | 'address_conflict' | 'way_back' | 'way_back_failed'
 
 export interface NodeAlarm {
   kind: NodeAlarmKind
@@ -40,7 +42,7 @@ export interface NodeAlarm {
   value: number | null
   /** The org it is about, for a mirror's lag or one that waits: shown to that org's people only. */
   orgId?: string
-  /** The SUPTO version an update waits for; `probable_clone` for an address conflict that is probably one. */
+  /** The version gone back to, or that failed; the SUPTO version an update waits for; `probable_clone` for an address conflict that is probably one. */
   detail?: string
 }
 
@@ -56,7 +58,7 @@ export const ALARM_AT = {
 }
 
 export interface AlarmInput {
-  node: { health?: any; enrolledAt?: Date | string; orgState?: Array<{ orgId: unknown; head?: number; unseeded?: { since?: Date | string } }> }
+  node: { health?: any; wentBack?: { to?: string }; enrolledAt?: Date | string; orgState?: Array<{ orgId: unknown; head?: number; unseeded?: { since?: Date | string } }> }
   connected: { interactive?: boolean; bulk?: boolean } | undefined
   /** lgrai.app's mirrors of the orgs the server is home of. */
   mirrors: Array<{ orgId: unknown; watermark?: number; lastPageAt?: Date | string | null }>
@@ -109,6 +111,9 @@ export function nodeAlarms({ node, connected, mirrors, now }: AlarmInput): NodeA
   if (typeof h.api?.fenced === 'number' && h.api.fenced > 0) out.push({ kind: 'fenced', value: h.api.fenced })
   if (typeof h.clockSkewSecs === 'number' && Math.abs(h.clockSkewSecs) > ALARM_AT.skewSecs) out.push({ kind: 'clock_skew', value: h.clockSkewSecs })
   if (typeof h.update?.suptoWaiting === 'string') out.push({ kind: 'supto_waiting', value: null, detail: h.update.suptoWaiting })
+  const back = h.goBack?.goingBack?.to ?? (node.wentBack?.to && node.wentBack.to === h.versions?.app ? node.wentBack.to : null)
+  if (back) out.push({ kind: 'way_back', value: null, detail: back })
+  else if (h.goBack?.returned?.from) out.push({ kind: 'way_back_failed', value: null, detail: h.goBack.returned.from })
   const conflict = h.address?.conflict
   const conflictAge = secsSince(conflict?.at, now)
   if (conflict && conflictAge !== null && conflictAge <= ALARM_AT.conflictSecs) {

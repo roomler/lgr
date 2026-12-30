@@ -2,17 +2,17 @@
 //! ([`said`], in the status file), and the wake of the update helper while an ask stands in the API's status ([`wake_due`]).
 //! The helper takes the ask (`helper/page_ask.rs`).
 
-use crate::helper::page_ask::{named, PageAsk};
+use crate::helper::page_ask::{name_of, named};
 use crate::install::{self, NotGoneBack, Root, UpdateState};
 use crate::serving::Serving;
 use crate::updates::{rfc3339, MARK_WAKE_EVERY};
 use std::time::Duration;
 
-/// The ask the API that serves says, if any.
-pub async fn ask_of(serving: &Serving) -> Option<PageAsk> {
+/// The name of the ask the API that serves says, if any.
+pub async fn ask_of(serving: &Serving) -> Option<String> {
     let (socket, secret) = serving.control()?;
     match crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await {
-        Ok((200, body)) => PageAsk::of(&serde_json::from_str(&body).ok()?),
+        Ok((200, body)) => name_of(&serde_json::from_str(&body).ok()?),
         _ => None,
     }
 }
@@ -30,11 +30,36 @@ pub async fn take_up(api: Option<(std::path::PathBuf, String)>, ask: &str) -> cr
     }
 }
 
+/// FR-20.153: an ask lgrai.app said down the link, handed to the API, which judges it and keeps it; and its answer for the way up,
+/// rebuilt from what it may hold. None: no API answered, or it knows no such ask. lgrai.app says it again.
+pub async fn from_the_cloud(serving: &Serving, frame: &serde_json::Value) -> Option<serde_json::Value> {
+    let (socket, secret) = serving.control()?;
+    let body = serde_json::to_vec(frame).ok()?;
+    let reply = crate::control::call_with(&socket, &secret, "POST", "/way-back/cloud", Some(&body), Duration::from_secs(5), crate::control::JSON_MAX).await;
+    let said: serde_json::Value = match reply {
+        Ok(r) if r.code == 200 => serde_json::from_slice(&r.body).ok()?,
+        Ok(r) => {
+            tracing::warn!(code = r.code, "the API did not take the ask lgrai.app said");
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "the ask lgrai.app said did not reach the API: it is said again");
+            return None;
+        }
+    };
+    let (ask, state) = (said["ask"].as_str().filter(|a| named(a))?, said["state"].as_str()?);
+    let mut answer = serde_json::json!({ "t": "server-ask-answer", "ask": ask, "state": state });
+    if let Some(code) = said["code"].as_str() {
+        answer["code"] = code.into();
+    }
+    Some(answer)
+}
+
 /// Whether the helper is woken for an ask: while it stands and the state has not taken it, a minute apart. ⚠ One that names a
 /// version that does not run too: only the helper acknowledges it, and the API says it until then.
-pub fn wake_due(ask: Option<&PageAsk>, state: Option<&UpdateState>, since_last: Option<Duration>) -> bool {
+pub fn wake_due(ask: Option<&str>, state: Option<&UpdateState>, since_last: Option<Duration>) -> bool {
     let (Some(ask), Some(state)) = (ask, state) else { return false };
-    !state.asks_taken.contains(&ask.ask) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
+    !state.asks_taken.iter().any(|a| a == ask) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
 
 /// The way back from `running`, the version whose API serves under a supervisor of `home`, as the status file says it
@@ -62,6 +87,10 @@ pub fn said(root: &Root, running: &str, home: &str) -> serde_json::Value {
             let code = if not.is_some() { "not_made" } else if returned.is_some() { "returned" } else { l.code.as_str() };
             serde_json::json!({ "ask": l.ask, "at": rfc3339(l.at), "code": code })
         }),
+        // FR-20.153: the return after a way back that failed, while the version returned to runs: lgrai.app's alarm.
+        "returned": state.returned.as_ref().filter(|r| r.version == running).map(|r| serde_json::json!({ "from": r.from, "at": rfc3339(r.at) })),
+        // What a settle asked on lgrai.app names (row 91).
+        "waysBack": state.ways_back,
         // Every name the state keeps: by them the API ends an ask it still says.
         "asksTaken": state.asks_taken,
     })
@@ -81,10 +110,6 @@ fn readable(root: &Root, running: &str, to: &str) -> Result<(), NotGoneBack> {
 mod tests {
     use super::*;
     use crate::install::{Confirmation, GoingBack};
-
-    fn ask(name: &str) -> PageAsk {
-        PageAsk { ask: name.into(), from: "1.1.0".into(), by: "ivan".into(), reason: "x".into() }
-    }
 
     fn open() -> UpdateState {
         UpdateState {
@@ -111,14 +136,14 @@ mod tests {
     /// Row 91: woken again while the ask stands, until the state has taken it.
     #[test]
     fn the_helper_is_woken_a_minute_apart_until_it_has_taken_the_ask() {
-        let (state, first) = (open(), ask("ask-one-1"));
-        assert!(wake_due(Some(&first), Some(&state), None));
-        assert!(!wake_due(Some(&first), Some(&state), Some(Duration::from_secs(59))));
-        assert!(wake_due(Some(&first), Some(&state), Some(Duration::from_secs(60))));
-        assert!(!wake_due(None, Some(&state), None) && !wake_due(Some(&first), None, None));
+        let (state, first) = (open(), "ask-one-1");
+        assert!(wake_due(Some(first), Some(&state), None));
+        assert!(!wake_due(Some(first), Some(&state), Some(Duration::from_secs(59))));
+        assert!(wake_due(Some(first), Some(&state), Some(Duration::from_secs(60))));
+        assert!(!wake_due(None, Some(&state), None) && !wake_due(Some(first), None, None));
         let taken = state.ask_refused("ask-one-1", 70, &NotGoneBack::new("in_flight", "a receipt is printing"));
-        assert!(!wake_due(Some(&first), Some(&taken), None));
-        assert!(wake_due(Some(&ask("ask-two-2")), Some(&taken), None));
+        assert!(!wake_due(Some(first), Some(&taken), None));
+        assert!(wake_due(Some("ask-two-2"), Some(&taken), None));
     }
 
     #[test]

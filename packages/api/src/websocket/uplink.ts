@@ -10,6 +10,7 @@ import { config } from 'config'
 import { loadActiveNode, NODE_UNREAD, NodeError, sanitizeHealth, verifyNodeToken, type NodeTokenClaims } from 'services/biz/node/node.service'
 import { countTraffic } from 'services/biz/node/node-traffic'
 import { meetsMinimum } from 'services/biz/desktop/version'
+import { serverAskFrame, serverAskHeard, wentBackBetween } from 'services/biz/node/cloud-ask.service'
 import { issueLicences, licenceTerms } from 'services/biz/licence/licence-issue.service'
 import { recordHomeFacts } from 'services/biz/licence/grace-admins'
 import { logger } from 'services/logger'
@@ -242,7 +243,11 @@ export async function handleUplinkMessage(ws: any, raw: any): Promise<void> {
     // Interactive only, from a socket that holds its place, at most one per 20 s.
     if (conn.ch !== 'interactive' || conn.suspended || Date.now() - conn.lastHealthAt < HEALTH_EVERY_MS) return
     conn.lastHealthAt = Date.now()
-    await ServerNode.updateOne({ _id: conn.nodeId, status: 'active' }, { $set: { health: sanitizeHealth(msg) } })
+    const health = sanitizeHealth(msg)
+    const before: any = await ServerNode.findOneAndUpdate({ _id: conn.nodeId, status: 'active' }, { $set: { health } }, { returnDocument: 'before', projection: { health: 1 } }).lean()
+    // FR-20.153: a way back, at whichever door it was asked, is an alarm.
+    const wentBack = wentBackBetween(before?.health, health)
+    if (wentBack) await ServerNode.updateOne({ _id: conn.nodeId }, { $set: { wentBack } })
     // #1445: the orgs homed on it, for the grace mail: their admins' identity ids, and their name, language and zone.
     // Kept apart from `health` (never in it), on each org's `LicenceGrace` row. A failure here costs the list, never
     // the frame: the supervisor sends it again within the hour.
@@ -250,6 +255,10 @@ export async function handleUplinkMessage(ws: any, raw: any): Promise<void> {
       await recordHomeFacts(conn.nodeId, msg.orgAdmins)
         .catch(e => logger.warn({ err: String(e), nodeId: conn.nodeId }, 'The org admins a server sent were not kept'))
     }
+    return
+  }
+  if (msg.t === 'server-ask-answer') {
+    if (conn.ch === 'interactive' && isTrusted(ws)) await serverAskHeard(conn.nodeId!, msg)
     return
   }
   if (msg.t.startsWith('tun-')) {
@@ -480,6 +489,7 @@ async function hello(ws: any, conn: Conn, msg: any): Promise<void> {
   }
   await ServerNode.updateOne({ _id: node._id, status: 'active' }, { $set: { lastSeenAt: new Date() } })
   conn.lastSeenWrite = Date.now()
+  await sayServerAsk(ws, conn)
   conn.tick = setInterval(() => { void tickConn(ws).catch(e => logger.warn({ err: String(e) }, 'uplink tick failed')) }, TICK_MS)
   logger.info({ nodeId: node._id, ch: conn.ch, connId: conn.connId, suspended: conn.suspended }, 'Uplink connected')
 }
@@ -670,6 +680,7 @@ export async function tickConn(ws: any, now = Date.now()): Promise<void> {
     await alarm(ws, conn, false)
     return
   }
+  await sayServerAsk(ws, conn)
   if (conn.ch === 'interactive' && now - conn.licencesCheckedAt >= LICENCE_RECHECK_MS) {
     await sendLicences(ws, conn, node.orgIds, now - conn.licencesSentAt >= LICENCE_RESEND_MS, now)
   }
@@ -677,6 +688,24 @@ export async function tickConn(ws: any, now = Date.now()): Promise<void> {
   if (conn.ch === 'bulk' && conn.homes !== null) {
     const homes = await OrgHome.find({ orgId: { $in: node.orgIds } }, { orgId: 1, home: 1, epoch: 1, state: 1 }).lean()
     if (homesAt(conn.nodeId, homes) !== conn.homes) close(ws, CLOSE.homeChanged, 'home_changed')
+  }
+}
+
+/**
+ * FR-20.153: the ask that stands for this server, said at each connection and each tick until the server's word has ended it. A
+ * server that does not know the message ignores it. Its failure costs this look, never the link.
+ */
+async function sayServerAsk(ws: any, conn: Conn): Promise<void> {
+  if (conn.ch !== 'interactive' || !conn.nodeId || !isTrusted(ws)) return
+  const frame = await serverAskFrame(conn.nodeId).catch(e => { logger.warn({ err: String(e), nodeId: conn.nodeId }, 'The ask for a server was not read'); return null })
+  if (frame) send(ws, frame)
+}
+
+/** FR-20.153: a press on this process is said at once; on another, at its next tick. */
+export async function notifyServerAsk(nodeId: string): Promise<void> {
+  for (const ws of byNode.get(nodeId) ?? []) {
+    const conn = conns.get(key(ws))
+    if (conn) await sayServerAsk(ws, conn)
   }
 }
 

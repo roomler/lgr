@@ -170,3 +170,70 @@ fn what_is_no_ask_is_not_read_as_one() {
     }
     assert_eq!(page_ask::PageAsk::of(&serde_json::Value::Null), None);
 }
+
+/// The supervisor's status of a server that runs `runs`, whose API says a settle of `version` asked on lgrai.app.
+fn settles(runs: &str, version: &str, ways_back: u64) -> serde_json::Value {
+    serde_json::json!({ "homeVersion": runs, "apiVersion": runs, "api": { "settleAsk": { "ask": ASK, "version": version, "waysBack": ways_back, "by": "ivan" } } })
+}
+
+/// FR-20.153: the settle of lgrai.app's page ends the days as the command's does, once; and every refusal of it is acknowledged
+/// and changes nothing else.
+#[test]
+fn a_settle_from_the_cloud_ends_the_days_or_says_why_not() {
+    let settle = |root: &Root, says: serde_json::Value| {
+        let w = Recorded { says, ..Recorded::on(root) };
+        let _run = Lock::helper_run(root).unwrap();
+        assert!(!page_ask::settle_with(root, &w, Duration::ZERO, 70).unwrap());
+        (state(root), w.asked())
+    };
+    let (_dir, root, _) = back_open();
+    let before = state(&root);
+    let (s, asked) = settle(&root, settles("1.1.0", "1.1.0", 0));
+    assert_eq!((s.way_back("1.1.0"), s.last_ask.clone().unwrap().code.as_str(), s.asks_taken.clone()), (install::WayBack::Settled, install::ASK_SETTLED, vec![ASK.to_string()]));
+    assert_eq!(s.confirmation.as_ref().unwrap().settled_by.as_deref(), Some("cloud:ivan"));
+    assert!(asked.contains(&"take-up".to_string()) && before.asks_taken.is_empty(), "{asked:?}");
+    // A copy of it writes nothing.
+    assert_eq!(settle(&root, settles("1.1.0", "1.1.0", 0)).0, s);
+
+    let refused = |change: &dyn Fn(&mut UpdateState), says: serde_json::Value| {
+        let (_dir, root, _) = back_open();
+        let mut s = state(&root);
+        change(&mut s);
+        s.save(&root).unwrap();
+        let (after, asked) = settle(&root, says);
+        assert!(!asked.contains(&"take-up".to_string()), "{asked:?}");
+        let code = after.last_ask.clone().unwrap().code;
+        assert_eq!(UpdateState { asks_taken: s.asks_taken.clone(), last_ask: s.last_ask.clone(), ..after }, s, "nothing but the acknowledgement");
+        code
+    };
+    let same: &dyn Fn(&mut UpdateState) = &|_| {};
+    assert_eq!(refused(same, settles("1.1.0", "1.0.0", 0)), "other_version");
+    assert_eq!(refused(same, settles("1.0.0", "1.1.0", 0)), "other_version", "another version's API serves");
+    // Row 91: asked before a way back, and let through after the return to the version left, which runs again.
+    assert_eq!(refused(&|s| s.ways_back = 1, settles("1.1.0", "1.1.0", 0)), "went_back_since");
+    // Row 66: before the confirmation.
+    assert_eq!(refused(&|s| s.confirmation = None, settles("1.1.0", "1.1.0", 0)), "settled", "a state from before the days were counted");
+    assert_eq!(refused(&|s| s.attempting = Some(install::Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: "package".into() }), settles("1.1.0", "1.1.0", 0)), "not_confirmed");
+}
+
+/// A missing state is a person's at the machine alone, and an API that does not say whether the settle stands settles nothing.
+#[test]
+fn a_settle_from_the_cloud_never_makes_a_state_nor_acts_unheard() {
+    let (_dir, root, _) = back_open();
+    let before = state(&root);
+    let w = Recorded { says: settles("1.1.0", "1.1.0", 0), stands_still: Some(false), ..Recorded::on(&root) };
+    assert!(!page_ask::settle_with(&root, &w, Duration::ZERO, 70).unwrap());
+    assert_eq!(state(&root), before, "it was taken back since this run read it");
+    std::fs::remove_file(root.state_file()).unwrap();
+    assert!(!page_ask::settle_with(&root, &Recorded { says: settles("1.1.0", "1.1.0", 0), ..Recorded::on(&root) }, Duration::ZERO, 70).unwrap());
+    assert!(!root.state_file().exists());
+}
+
+#[test]
+fn a_way_back_asked_on_the_cloud_is_marked_as_such() {
+    let (_dir, root, _) = back_open();
+    let mut says = asks("1.1.0", ASK, "1.1.0");
+    says["api"]["wayBackAsk"]["cloud"] = true.into();
+    assert!(!took(&root, &Recorded { says, service: Some("1.1.0".into()), ..Recorded::on(&root) }, Quiet::Idle));
+    assert_eq!(state(&root).going_back.unwrap().by, "cloud:ivan");
+}

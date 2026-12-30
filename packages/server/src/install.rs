@@ -973,6 +973,9 @@ pub const ASK_TAKEN: &str = "taken";
 /// The ask was marked, and the way back is made.
 pub const ASK_MARKED: &str = "marked";
 
+/// FR-20.153: the ask was a settle, and the version is settled by it.
+pub const ASK_SETTLED: &str = "settled_now";
+
 /// Why a person's way back is not made, at whichever door it was asked: the code the server's page has words for, and the
 /// sentence the command says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1726,9 +1729,14 @@ impl UpdateState {
 
     /// FR-20.152: an ask that marks nothing, taken: it is acknowledged, with why, and a copy of it is not acted on.
     pub fn ask_refused(&self, ask: &str, now: i64, why: &NotGoneBack) -> UpdateState {
+        self.ask_answered(ask, now, why.code, why.said.clone())
+    }
+
+    /// An ask taken, with what came of it.
+    pub fn ask_answered(&self, ask: &str, now: i64, code: &str, said: String) -> UpdateState {
         let mut s = self.clone();
         s.take_ask(ask);
-        s.last_ask = Some(AskAnswered { ask: ask.into(), at: now, code: why.code.into(), said: why.said.clone() });
+        s.last_ask = Some(AskAnswered { ask: ask.into(), at: now, code: code.into(), said });
         s
     }
 

@@ -11,6 +11,9 @@
  *  - by itself, 60 minutes after it was asked ([`endOf`]).
  * The helper asks for it by its name right before it marks it ([`takeUpWayBack`]): what it read a minute before may have ended.
  *
+ * FR-20.153 (B48 step 2): an ask from the server's page on lgrai.app, the way back or the settle, comes down the link and is the
+ * same record ([`cloudAsk`]), so it ends, is taken up and is taken back as one of this page is.
+ *
  * ⚠ One server may hold several organizations, and goes back for all of them: whoever asked, and why, is shown to that
  * person's organization alone.
  */
@@ -27,13 +30,20 @@ import { readSupervisor, supervisorFresh } from './supervisor-status.js'
 export const WAY_BACK_KEY = 'wayBackAsk'
 
 export interface WayBackAsk {
+  /** Absent: the way back. A settle ends the days in which there is one: `from` is the version it settles, `to` the one before. */
+  kind?: 'settle'
+  /** How many ways back lgrai.app had been told of when the settle was asked (row 91). */
+  waysBack?: number
   /** Its name: a copy of it is known by it. */
   ask: string
   orgId: string
   /** The version it goes back from, and the one the person was told it goes to. */
   from: string
   to: string
-  userId: string
+  /** The person of this server's page. ⚠ Never lgrai.app's: its id is no user's here ([`cloud`]). */
+  userId?: string
+  /** Asked from lgrai.app: who, by what lgrai.app says of them. */
+  cloud?: { id: string; name: string; email: string }
   name: string
   reason: string
   askedAt: Date
@@ -42,7 +52,7 @@ export interface WayBackAsk {
   /** The helper asked for it, to mark it: it cannot be taken back any more. */
   takenUpAt?: Date
   /** It ended with nothing made of it. */
-  ended?: { why: 'expired' | 'clock_changed' | 'taken_back'; at: Date; name?: string }
+  ended?: { why: string; at: Date; name?: string }
 }
 
 /** How long an ask stands. */
@@ -81,9 +91,13 @@ async function standing(sup: any): Promise<{ open: WayBackAsk | null; last: WayB
   const why = taken ? null : endOf(open)
   if (!taken && !why) return { open, last: value.last ?? null }
   const last: WayBackAsk = why ? { ...open, ended: { why, at: new Date(askClock.now()) } } : open
-  await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': open.ask }, { $set: { 'value.open': null, 'value.last': last } })
+  await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': open.ask }, { $set: { 'value.open': null, 'value.last': last }, ...(why ? remember(open.ask, why) : {}) })
   return { open: null, last }
 }
+
+/** The names of the asks that ended with nothing made, and why: a copy lgrai.app still says is never live again. */
+const ENDED_KEPT = 20
+const remember = (ask: string, code: string) => ({ $push: { 'value.ended': { $each: [{ ask, code }], $slice: -ENDED_KEPT } } })
 
 /**
  * The helper takes the ask up, right before it marks it: false when it does not stand any more. From here on no person takes it
@@ -97,11 +111,18 @@ export async function takeUpWayBack(ask: string): Promise<boolean> {
 }
 
 /** What the API's status says of it, to the supervisor. */
-export async function wayBackWord(): Promise<{ ask: string; from: string; by: string; reason: string } | null> {
-  if (nodeRole() !== 'master') return null
-  const { open } = await standing(await readSupervisor())
-  return open && { ask: open.ask, from: open.from, by: open.name, reason: open.reason }
+export async function wayBackWord(): Promise<{ ask: string; from: string; by: string; reason: string; cloud?: true } | null> {
+  const open = await openAsk()
+  return open && open.kind !== 'settle' ? { ask: open.ask, from: open.from, by: open.name, reason: open.reason, ...(open.cloud ? { cloud: true as const } : {}) } : null
 }
+
+/** The settle's own word. ⚠ Never under the way back's: a helper from before it would go back for it. */
+export async function settleWord(): Promise<{ ask: string; version: string; waysBack: number; by: string } | null> {
+  const open = await openAsk()
+  return open?.kind === 'settle' ? { ask: open.ask, version: open.from, waysBack: open.waysBack ?? 0, by: open.name } : null
+}
+
+const openAsk = async () => (nodeRole() === 'master' ? (await standing(await readSupervisor())).open : null)
 
 /** Why no way back can be asked now, by its code; null when one can. The supervisor's own word first: the helper judges by the same. */
 async function whyNot(sup: any, now: number): Promise<string | null> {
@@ -120,7 +141,9 @@ async function whyNot(sup: any, now: number): Promise<string | null> {
 
 /** What the status page shows of it, of which nothing names another organization's person. */
 export async function wayBackView(orgId: string, sup: any, now = Date.now()) {
-  const { open, last } = await standing(sup)
+  const held = await standing(sup)
+  const settling = held.open?.kind === 'settle'
+  const [open, last] = [settling ? null : held.open, held.last?.kind === 'settle' ? null : held.last]
   const g = sup?.goBack ?? {}
   // What came of the last one: by the helper's word on that very ask, or by its end with nothing made of it.
   const came = last && g.last?.ask === last.ask ? { at: g.last.at ?? null, code: String(g.last.code ?? '') } : last?.ended ? { at: last.ended.at, code: last.ended.why } : null
@@ -130,7 +153,7 @@ export async function wayBackView(orgId: string, sup: any, now = Date.now()) {
     to: g.to ?? null,
     by: g.by === 'handover' ? 'handover' : 'restart',
     confirmedAt: g.confirmedAt ?? null,
-    refused: await whyNot(sup, now),
+    refused: settling ? 'settling' : await whyNot(sup, now),
     goingBack: g.goingBack ? { left: g.goingBack.left ?? null, to: g.goingBack.to ?? null, at: g.goingBack.at ?? null } : null,
     // Its name for that person's organization alone, whose administrators may take it back.
     asked: open && { ...said(open)!, endsAt: new Date(new Date(open.askedAt).getTime() + WAY_BACK_STANDS_MS), takenUp: !!open.takenUpAt, ...(open.orgId === orgId ? { ask: open.ask } : {}) },
@@ -153,6 +176,7 @@ export async function askWayBack(
   if (home?.home !== thisNode()) throw new WayBackError(409, 'elsewhere', 'This organization is not on this server')
   const sup = await readSupervisor()
   const { open } = await standing(sup)
+  if (open?.kind === 'settle') throw new WayBackError(409, 'settling', 'A settle asked from lgrai.app stands')
   if (open) return open
   const why = await whyNot(sup, now.getTime())
   if (why) throw new WayBackError(409, why, 'This server cannot go back to the version before now')
@@ -161,27 +185,47 @@ export async function askWayBack(
   if (!reason) throw new WayBackError(422, 'reason_required', 'Say why the server goes back')
 
   const ask: WayBackAsk = { ask: randomUUID(), orgId, from: body.from, to: body.to, userId: by.id, name: by.name, reason, askedAt: now, up: askClock.up() }
+  if (await write(ask, { userId: by.id, operatorCode: by.operatorCode })) return ask
+  const first = (await standing(sup)).open
+  if (!first) throw new WayBackError(409, 'under_way', 'A way back is under way already')
+  if (first.kind === 'settle') throw new WayBackError(409, 'settling', 'A settle asked from lgrai.app stands')
+  return first
+}
+
+type Who = { userId: string; operatorCode?: string } | { cloud: NonNullable<WayBackAsk['cloud']> }
+
+/** Who, for the audit log. ⚠ A person of lgrai.app by what it says of them: their id is never written as if it were a user's here. */
+const actorOf = (who: Who) => ('cloud' in who
+  ? { by: { actor: { kind: 'system' as const, name: 'lgrai.app' } }, asked: [{ field: 'askedFrom', oldValue: null, newValue: 'lgrai.app' }, { field: 'askedBy', oldValue: null, newValue: { name: who.cloud.name, email: who.cloud.email, lgraiId: who.cloud.id } }] }
+  : { by: who, asked: [] })
+
+/** The ask and its audit entry, or neither. False: another stands. */
+async function write(ask: WayBackAsk, who: Who): Promise<boolean> {
   // Its record is there before the transaction: two first presses at once would else both insert it.
   await NodeState.updateOne({ _id: WAY_BACK_KEY }, { $setOnInsert: { value: { open: null, last: null } } }, { upsert: true })
+  const { by, asked } = actorOf(who)
+  return await inOne(async session => {
+    const { modifiedCount } = await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open': null }, { $set: { 'value.open': ask } }, { session })
+    if (!modifiedCount) return false
+    await insertAuditEntries([{
+      orgId: ask.orgId, ...by, action: 'update', module: 'admin', entityType: 'server', entityId: thisNode(),
+      entityName: ask.kind === 'settle' ? 'settle the version that runs' : 'way back to the version before',
+      changes: [
+        ask.kind === 'settle' ? { field: 'settled', oldValue: null, newValue: ask.from } : { field: 'version', oldValue: ask.from, newValue: ask.to },
+        { field: 'reason', oldValue: null, newValue: ask.reason }, ...asked,
+      ],
+    }], session)
+    return true
+  })
+}
+
+async function inOne(work: (session: mongoose.ClientSession) => Promise<boolean>): Promise<boolean> {
   const session = await mongoose.startSession()
   try {
-    const mine = await session.withTransaction(async () => {
-      const { modifiedCount } = await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open': null }, { $set: { 'value.open': ask } }, { session })
-      if (!modifiedCount) return false
-      await insertAuditEntries([{
-        orgId, userId: by.id, operatorCode: by.operatorCode, action: 'update', module: 'admin',
-        entityType: 'server', entityId: thisNode(), entityName: 'way back to the version before',
-        changes: [{ field: 'version', oldValue: ask.from, newValue: ask.to }, { field: 'reason', oldValue: null, newValue: reason }],
-      }], session)
-      return true
-    })
-    if (mine) return ask
+    return await session.withTransaction(() => work(session))
   } finally {
     await session.endSession()
   }
-  const first = (await standing(sup)).open
-  if (!first) throw new WayBackError(409, 'under_way', 'A way back is under way already')
-  return first
 }
 
 /**
@@ -192,27 +236,83 @@ export async function takeBackWayBack(orgId: string, ask: string, by: { id: stri
   const { open, last } = await standing(await readSupervisor())
   if (last?.ask === ask && last.orgId === orgId && last.ended?.why === 'taken_back') return
   if (open?.ask !== ask || open.orgId !== orgId) throw new WayBackError(409, 'no_ask', 'This ask does not stand any more')
-  const ended: WayBackAsk = { ...open, ended: { why: 'taken_back', at: new Date(askClock.now()), name: by.name } }
-  const session = await mongoose.startSession()
-  let mine = false
-  try {
-    mine = await session.withTransaction(async () => {
-      const { modifiedCount } = await NodeState.updateOne(
-        { '_id': WAY_BACK_KEY, 'value.open.ask': ask, 'value.open.takenUpAt': { $exists: false } },
-        { $set: { 'value.open': null, 'value.last': ended } },
-        { session },
-      )
-      if (!modifiedCount) return false
-      await insertAuditEntries([{
-        orgId, userId: by.id, operatorCode: by.operatorCode, action: 'update', module: 'admin',
-        entityType: 'server', entityId: thisNode(), entityName: 'way back to the version before, taken back',
-        changes: [{ field: 'version', oldValue: open.to, newValue: open.from }],
-      }], session)
-      return true
-    })
-  } finally {
-    await session.endSession()
-  }
   // Another press was first, or the helper.
-  if (!mine && (await standing(null)).last?.ask !== ask) throw new WayBackError(409, 'taken_up', 'The server has taken the way back up already')
+  if (!(await takeBack(open, by.name, { userId: by.id, operatorCode: by.operatorCode })) && (await standing(null)).last?.ask !== ask) throw new WayBackError(409, 'taken_up', 'The server has taken the way back up already')
 }
+
+/** False: the helper has taken it up, or another press was first. */
+async function takeBack(open: WayBackAsk, name: string, who: Who): Promise<boolean> {
+  const ended: WayBackAsk = { ...open, ended: { why: 'taken_back', at: new Date(askClock.now()), name } }
+  const { by, asked } = actorOf(who)
+  return await inOne(async session => {
+    const { modifiedCount } = await NodeState.updateOne(
+      { '_id': WAY_BACK_KEY, 'value.open.ask': open.ask, 'value.open.takenUpAt': { $exists: false } },
+      { $set: { 'value.open': null, 'value.last': ended }, ...remember(open.ask, 'taken_back') },
+      { session },
+    )
+    if (!modifiedCount) return false
+    await insertAuditEntries([{
+      orgId: open.orgId, ...by, action: 'update', module: 'admin', entityType: 'server', entityId: thisNode(),
+      entityName: open.kind === 'settle' ? 'settle the version that runs, taken back' : 'way back to the version before, taken back',
+      changes: [open.kind === 'settle' ? { field: 'settled', oldValue: open.from, newValue: null } : { field: 'version', oldValue: open.to, newValue: open.from }, ...asked],
+    }], session)
+    return true
+  })
+}
+
+/** What this server says up the link of an ask of lgrai.app. `waits`: not begun for what `code` says, and it is judged again. */
+export interface CloudAnswer { ask: string; state: 'stands' | 'waits' | 'taken' | 'ended'; code?: string }
+
+/** Of the moment: the ask is not refused for it, and lgrai.app says it again while it stands there. */
+const PASSES = new Set(['supervisor_silent', 'not_known', 'updating', 'till_turn'])
+const VERSION = /^\d[\w.+-]{0,39}$/
+const text = (v: unknown, most: number) => (typeof v === 'string' ? v.replace(/\p{Cc}/gu, ' ').trim().slice(0, most) : '')
+
+/**
+ * FR-20.153: an ask lgrai.app says down the link, at each connection and look until this server's word ends it. ⚠ `ageMs` is its
+ * age by lgrai.app's own clock: this computer's may be hours off. One that ended here stays ended, whatever age a later copy names.
+ */
+export async function cloudAsk(frame: any): Promise<CloudAnswer | null> {
+  const ask: string | null = typeof frame?.ask === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(frame.ask) ? frame.ask : null
+  const orgId: string | null = typeof frame?.orgId === 'string' && /^[0-9a-f]{24}$/.test(frame.orgId) ? frame.orgId : null
+  const settle = frame?.kind === 'settle'
+  if (nodeRole() !== 'master' || !ask || !orgId || !(settle || frame?.kind === 'way-back') || !VERSION.test(frame.from) || !(settle || VERSION.test(frame.to))) return null
+  const sup = await readSupervisor()
+  const { open, last } = await standing(sup)
+  if (sup?.goBack?.asksTaken?.includes?.(ask)) return { ask, state: 'taken', ...(sup.goBack.last?.ask === ask ? { code: String(sup.goBack.last.code) } : {}) }
+  if (open?.ask === ask) {
+    if (!frame.takeBack || open.takenUpAt) return { ask, state: 'stands', ...(open.takenUpAt ? { code: 'taken_up' } : {}) }
+    const who = personOf(frame.takeBack)
+    if (await takeBack(open, who.name, { cloud: who })) return { ask, state: 'ended', code: 'taken_back' }
+    return { ask, state: 'stands' }
+  }
+  if (last?.ask === ask && !last.ended) return { ask, state: 'taken' }
+  const before = ((await NodeState.findById(WAY_BACK_KEY).lean())?.value as { ended?: Array<{ ask: string; code: string }> } | undefined)?.ended?.find(e => e.ask === ask)?.code
+  if (before) return { ask, state: 'ended', code: before }
+  const end = async (code: string): Promise<CloudAnswer> => {
+    await NodeState.updateOne({ _id: WAY_BACK_KEY }, { $setOnInsert: { 'value.open': null, 'value.last': null }, ...remember(ask, code) }, { upsert: true })
+    return { ask, state: 'ended', code }
+  }
+  if (frame.takeBack) return await end('taken_back')
+  const age = Number(frame.ageMs)
+  if (!(age >= 0 && age < WAY_BACK_STANDS_MS)) return await end('expired')
+  const home = await OrgHome.findOne({ orgId: new mongoose.Types.ObjectId(orgId) }, { home: 1 }).lean()
+  if (home?.home !== thisNode()) return await end('elsewhere')
+  if (open) return await end(open.kind === 'settle' ? 'settling' : 'under_way')
+  const why = await whyNot(sup, askClock.now())
+  // A settle needs no version before that reads the data: only that there are days to end, which the helper judges.
+  const refused = settle && (why === 'not_whole' || why === 'cannot_read' || why === 'nothing_before') ? null : why
+  if (refused) return PASSES.has(refused) ? { ask, state: 'waits', code: refused } : await end(refused)
+  if (frame.from !== sup.goBack.from || (!settle && frame.to !== sup.goBack.to)) return await end('other_version')
+  const waysBack = Number.isSafeInteger(frame.waysBack) ? frame.waysBack : -1
+  if (settle && waysBack !== Number(sup.goBack.waysBack ?? 0)) return await end('went_back_since')
+  const cloud = personOf(frame.by)
+  const it: WayBackAsk = {
+    ask, orgId, from: frame.from, to: text(frame.to, 40), cloud, name: cloud.name, reason: text(frame.reason, 200), askedAt: new Date(askClock.now() - age), up: askClock.up() - age,
+    ...(settle ? { kind: 'settle', waysBack } : {}),
+  }
+  return (await write(it, { cloud })) ? { ask, state: 'stands' } : { ask, state: 'waits', code: 'under_way' }
+}
+
+/** A person as lgrai.app names them: words, never an account of this server. */
+const personOf = (v: any) => ({ id: text(v?.id, 40), name: text(v?.name, 80) || text(v?.email, 80) || 'lgrai.app', email: text(v?.email, 200) })

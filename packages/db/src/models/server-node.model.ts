@@ -60,6 +60,10 @@ export interface IServerNode extends Omit<Document, '_id'> {
   cloneAlarm?: { at: Date; channel: string; bootNonces: string[] }
   /** FR-20.57: the master's last `health` frame (every 60 s on its interactive socket), sanitised. */
   health?: Record<string, unknown>
+  /** FR-20.153: the way back or the settle asked of this server here, the one that stands and the last (`cloud-ask.service.ts`). */
+  serverAsk?: { open?: Record<string, unknown> | null; last?: Record<string, unknown> | null }
+  /** FR-20.153: the last way back its health showed, for the alarm (`node-alarms.ts`). */
+  wentBack?: { from: string; to: string; at: Date }
   /**
    * FR-20.59, FR-20.54 (plan step P2-6): what global relays for this master, per org, as that org's
    * admin set it on lgrai.app: each org consents for its own data. Unset is the link level's
@@ -142,6 +146,8 @@ const serverNodeSchema = new Schema<IServerNode>(
     // to `{bootNonces: []}` on every node, and read as an alarm.
     cloneAlarm: { type: new Schema({ at: Date, channel: String, bootNonces: [String] }, { _id: false }), default: undefined },
     health: { type: Schema.Types.Mixed, default: undefined },
+    serverAsk: { type: Schema.Types.Mixed, default: undefined },
+    wentBack: { type: new Schema({ from: String, to: String, at: Date }, { _id: false }), default: undefined },
     relays: { type: [new Schema({ orgId: { type: Schema.Types.ObjectId, required: true }, mail: Boolean, documents: Boolean, setBy: Schema.Types.ObjectId, setAt: Date }, { _id: false })], default: undefined },
     sealKey: String,
     sealKeyAt: Date,

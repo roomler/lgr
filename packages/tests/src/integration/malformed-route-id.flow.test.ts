@@ -134,6 +134,8 @@ describe('an id in an org address that cannot name a record (#1474)', () => {
     'nodes/:id': 'master-abcdefghijklmnop',
     'nodes/:id/relays': 'master-abcdefghijklmnop',
     'nodes/:id/revoke': 'master-abcdefghijklmnop',
+    'nodes/:id/ask': 'master-abcdefghijklmnop',
+    'nodes/:id/ask/take-back': 'master-abcdefghijklmnop',
   }
 
   it('every keyed parameter names a route of the table, and its real key passes', async () => {

@@ -289,6 +289,7 @@ if (config.front.controlSocket && config.front.secret) {
       },
       // FR-20.152: the helper marks no way back that a person took back, or whose hour is over.
       takeUpWayBack: async (ask: string) => (await import('services/biz/node/way-back-ask.service')).takeUpWayBack(ask),
+      cloudAsk: async (frame: unknown) => (await import('services/biz/node/way-back-ask.service')).cloudAsk(frame),
       // FR-20.127: no handover while a move is in work, by the move's own record.
       moves: async () => ({ inWork: await (await import('services/biz/move/moves-in-work')).movesInWork() }),
     } : {}),
@@ -322,6 +323,8 @@ if (config.front.controlSocket && config.front.secret) {
         misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
         // FR-20.152: the way back a person asked on this server's page, until the update helper has taken it.
         wayBackAsk: await (await import('services/biz/node/way-back-ask.service')).wayBackWord().catch(() => /* said at the next look: it stands in the database */ null),
+        // FR-20.153: and the settle asked from lgrai.app, under a word of its own.
+        settleAsk: await (await import('services/biz/node/way-back-ask.service')).settleWord().catch(() => /* said at the next look: it stands in the database */ null),
         backgroundTasks: taskSecs.length,
         backgroundTaskSecs: taskSecs,
         // FR-20.150: for how long each backup at work has run, a restore among them: an update waits for it before it begins.

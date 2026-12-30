@@ -43,6 +43,8 @@ export const KEYED_PARAMS: readonly KeyedParam[] = [
   { route: 'nodes/:id', param: 'id', shape: NODE_ID_PATTERN, why: 'a node id' },
   { route: 'nodes/:id/relays', param: 'id', shape: NODE_ID_PATTERN, why: 'a node id' },
   { route: 'nodes/:id/revoke', param: 'id', shape: NODE_ID_PATTERN, why: 'a node id' },
+  { route: 'nodes/:id/ask', param: 'id', shape: NODE_ID_PATTERN, why: 'a node id' },
+  { route: 'nodes/:id/ask/take-back', param: 'id', shape: NODE_ID_PATTERN, why: 'a node id' },
 ]
 
 const keyed = new Map(KEYED_PARAMS.map(k => [`${k.route} ${k.param}`, k]))
