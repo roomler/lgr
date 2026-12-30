@@ -555,7 +555,7 @@ pub(super) fn asks_back(root: &Root, w: &Recorded, by_restart: bool, quiet: Quie
         waited = true;
         quiet
     };
-    let asked = BackAsked { by: "person:goran", reason: "a wrong total", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true };
+    let asked = BackAsked { by: "person:goran", reason: "a wrong total", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true, ask: None };
     let state = state(root);
     let said = if by_restart { back_over_with(root, w, asked, &state, handed_back_from(&state, w).unwrap(), true) } else { back_with(root, w, asked) };
     assert_eq!(waited, by_restart, "a handover's own drain waits");
@@ -683,7 +683,7 @@ fn a_persons_way_back_is_settled_by_who_serves() {
     // And asked then: as built, once it is confirmed.
     let mut no = |_: &str| -> bool { panic!("nothing is asked") };
     let mut wait = || Quiet::Idle;
-    let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true };
+    let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true, ask: None };
     assert!(back_with(&root, &w, asked).unwrap_err().to_string().contains("asked once it is confirmed"));
     // The watch of a run ends for the mark, with no verdict.
     assert_eq!(watch_until(&Tuning { down_secs: 0, ..T }, NEW, 0, &|| true), Verdict::Wait);
@@ -699,7 +699,7 @@ fn a_persons_way_back_by_a_handover_is_refused_by_the_releases_own_line() {
     let before = state(&root);
     let mut no = |_: &str| -> bool { panic!("nothing is asked") };
     let mut wait = || Quiet::Idle;
-    let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true };
+    let asked = BackAsked { by: "x", reason: "x", now: 70, yes: &mut no, wait: &mut wait, patience: Duration::ZERO, restarts: true, ask: None };
     assert!(back_with(&root, &w, asked).unwrap_err().to_string().starts_with("not gone back: "));
     assert!(state(&root) == before && back_line(&root, &before, &w).starts_with("refused: "));
 }
@@ -770,7 +770,7 @@ fn a_restart_is_offered_only_over_what_was_at_work_and_onto_a_version_that_was_p
             true
         };
         let mut wait = || Quiet::Idle;
-        let asked = BackAsked { by: "person:goran", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false };
+        let asked = BackAsked { by: "person:goran", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false, ask: None };
         let code = after_not_made(&root, &ask, asked, &s, &not, false, &mut |line| said.push(line.to_string())).unwrap();
         assert_eq!((code, questions), if offered { ((0, state(&root).going_back), 1) } else { ((1, None), 0) }, "case {n}: {said:?}");
         assert_eq!(state(&root) == s, !offered, "case {n}");
@@ -824,7 +824,7 @@ fn a_restart_is_never_made_without_a_yes_of_its_own() {
             false
         };
         let mut wait = || -> Quiet { panic!("nothing is waited for") };
-        let asked = BackAsked { by: "x", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false };
+        let asked = BackAsked { by: "x", reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: false, ask: None };
         assert_eq!(after_not_made(&root, &w, asked, &s, s.back_not_made.as_ref().unwrap(), unattended, &mut |line| said.push(line.to_string())).unwrap(), (1, None));
         assert!(state(&root) == s && said.len() == 2, "{said:?}");
     }

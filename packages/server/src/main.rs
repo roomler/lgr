@@ -62,6 +62,7 @@ mod two_real;
 mod updates;
 mod uplink;
 mod version;
+mod way_back_page;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};

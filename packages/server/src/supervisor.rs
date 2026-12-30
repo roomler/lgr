@@ -1707,6 +1707,13 @@ impl Supervisor {
                                 }
                             }
                         }
+                        // FR-20.152: the API's word on an ask, which the helper then marks: off this loop too.
+                        Request::TakeUpWayBack { ask } => {
+                            let api = self.api_control();
+                            tokio::spawn(async move {
+                                let _ = reply.send(crate::way_back_page::take_up(api, &ask).await);
+                            });
+                        }
                         // A network call (a node token) and the API's status: off this loop too.
                         Request::UpdateContext => {
                             let updates = self.updates.lock().unwrap().clone();

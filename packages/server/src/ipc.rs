@@ -74,6 +74,9 @@ pub enum Request {
     /// (`peak`) and once it is (`stays`), both 0 when it goes to another disk. ⚠ A supervisor or an API from
     /// before it answers an error, and the helper goes on as before.
     UpdateRoom { peak: u64, stays: u64 },
+    /// FR-20.152: the update helper takes up the way back asked on the server's page, by its name, right before it marks it.
+    /// Answered `{ stands }`: false once a person took it back or its hour is over. ⚠ An error is no answer, and marks nothing.
+    TakeUpWayBack { ask: String },
     /// FR-20.18 (`setup reset`): stop everything and start again in this process, with the
     /// configuration as it is now, so a reopened setup gets its console. Answered before it happens.
     Reload,
@@ -282,6 +285,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<Request>(line).unwrap(), Request::BackupNow { by_hand });
         }
         assert_eq!(serde_json::to_string(&Request::UpdateRoom { peak: 4, stays: 3 }).unwrap(), r#"{"cmd":"update-room","peak":4,"stays":3}"#);
+        assert_eq!(serde_json::to_string(&Request::TakeUpWayBack { ask: "ask-one-1".into() }).unwrap(), r#"{"cmd":"take-up-way-back","ask":"ask-one-1"}"#);
         assert_eq!(serde_json::from_str::<Request>(r#"{"cmd":"update-context"}"#).unwrap(), Request::UpdateContext);
         // #1069: the gate alone. A supervisor from before it refuses the line as "not a request".
         assert_eq!(serde_json::to_string(&Request::UpdateGate).unwrap(), r#"{"cmd":"update-gate"}"#);

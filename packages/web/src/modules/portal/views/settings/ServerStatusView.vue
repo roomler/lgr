@@ -54,6 +54,9 @@
         </v-card-text>
       </v-card>
 
+      <!-- FR-20.152: back to the version before, asked here. -->
+      <WayBackCard v-if="s.wayBack && appStore.currentOrg" :way-back="s.wayBack" :org-id="appStore.currentOrg.id" class="mb-3" @asked="load" />
+
       <v-row dense>
         <!-- The server itself (FR-20.98). -->
         <v-col cols="12" md="6">
@@ -370,6 +373,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import LeftOutList from './LeftOutList.vue'
+import WayBackCard from './WayBackCard.vue'
 import { roomLine } from '../admin/backup-room-line'
 import { returnFailedLine, updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
