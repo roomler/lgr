@@ -103,11 +103,20 @@ test('a sale of three hundred lines: fields in view only, the keyboard walks eve
   await page.keyboard.press('Control+a')
   await page.keyboard.type('77')
   await expect(rows(page).nth(299)).toContainText('77')
-  // Tab goes on from the last line to a new one, and Shift+Tab comes back.
-  while (await lineOfCursor(page) === 300) await page.keyboard.press('Tab')
+  // Enter goes on from the last line to a new one, and Shift+Enter comes back. (Not Tab: off the last line's price it
+  // leaves the grid once the price list has opened, in a short document as in a long one.)
+  await page.keyboard.press('Enter')
   expect(await lineOfCursor(page)).toBe(301)
-  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Shift+Enter')
   expect(await lineOfCursor(page)).toBe(300)
+  // Tab and Shift+Tab cross from line to line in the middle of the document.
+  await goTo(page, 150)
+  await qty(page, 150).click()
+  for (const [key, line] of [['Tab', 151], ['Shift+Tab', 150]] as const) {
+    for (let i = 0; i < 8 && await lineOfCursor(page) !== line; i++) await page.keyboard.press(key)
+    expect(await lineOfCursor(page)).toBe(line)
+  }
+  await goTo(page, 300)
 
   // The row left behind the screen keeps the cursor and what is typed in it.
   await qty(page, 300).click()
