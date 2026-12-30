@@ -64,6 +64,20 @@ limit for silence went from 120 to 150 s, so that a refusal after 120 s of waiti
   by its path (`lib/long-request.ts#LONG_ROUTES`) and waits 250 s for its answer to begin; then 150 s as for any other.
 - "Waits its turn" is said on the upload page alone. A product's save never waits, and is told only that it takes long.
 
+## A name that a deleted row still holds is said in words (2026-12-29, #1805)
+
+**The requirement:** a create or a rename that meets a name, a code or a number another row of the list holds, a deleted one too, **MUST** be refused in
+words which name the value and the list, and **MUST NOT** rename or bring back the row that holds it.
+
+- **Before.** Every such create and rename was a 500. A row is only made inactive by Delete, and keeps its place in the unique index.
+- **Now** a 409, `name_taken` or `name_taken_by_deleted`, in four languages. Sixteen lists (`TAKEN_LISTS`): categories, warehouses, products, devices,
+  employees, accounts, bank accounts, users, price lists, operation types, lots, payment terms, fiscal positions, journals, payment methods, workstations.
+- **All of them tell, none gives the name over**: documents, reports and an older restore name the deleted row. No index changed, no migration.
+- **The way back.** Seven of the lists have a page that makes the row active again, and the words say so. A category had none: its form shows
+  "Active" for a deleted one now. The Users page does not show who was deactivated, so there the words say only to choose another.
+- Not changed: the Products import puts an article in a deleted category of the name it reads; a merging restore counts the refused row as a conflict.
+- `unsaved-after-save.spec` saved a category under one fixed name, and so failed on its second run against a database.
+
 ## Three tests that failed by chance (2026-12-29, #1787)
 
 Each was the test, not the product; each was made to fail on purpose first.

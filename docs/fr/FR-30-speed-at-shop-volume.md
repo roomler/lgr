@@ -581,16 +581,16 @@ What still grows faster than the lines is small: each field finds itself in the 
 
 ### FR-30.32 (#1833), 2026-12-30
 
-Which form shows stock by line, counted in the browser at 100 lines (opening it; ticking 100 articles in the product dialog):
+Which form shows stock by line. Counted in the browser at 100 lines, but for what is marked as read in the code:
 
 | Form | What it asks | Requests before → now | Until all figures show |
 |---|---|---|---|
-| Movement: a receipt, a dispatch, a transfer, an adjustment | `/warehouse/stock-level`, now `/for-lines` | open 100 → 1 | 10 to 17 s → 0.3 s (200 lines: 70 s → 0.6 s) |
+| Movement: a receipt, a dispatch, a transfer (an adjustment by the same code, read) | `/warehouse/stock-level`, now `/for-lines` | open 100 → 1 | 10 to 17 s → 0.3 s (200 lines: 70 s → 0.6 s) |
 | The same, another warehouse chosen | the same | 100 → 1 | 11 to 16 s → 0.2 s |
 | The same, 100 articles ticked | the same | 100, one after another → 1 | 16 s → 0.4 s |
 | Stock count | the warehouse's levels (`fields=count`); a pick, `/by-products` | 1 and 1, unchanged | 0.05 s; 0.2 s |
-| Sale, proforma, offer, bill, customer order, supplier order | nothing: their lines show no stock (the search's hits and the product dialog do, one request for all) | 0 | |
-| The till, the cash sale | the catalog's own answer carries it, the cart shows none | 0 | |
+| Sale, proforma, offer, bill, customer order, supplier order (100 articles ticked: a sale and a bill counted, the orders read) | nothing: their lines show no stock (the search's hits and the product dialog do, one request for all) | 0 | |
+| The till, the cash sale (read) | the catalog's own answer carries it, the cart shows none | 0 | |
 
 Production build, headless Chromium, one server and one database. Most of the time was the browser's: each answer drew the whole
 table again. Until a figure arrives its line shows a dash; after another warehouse is chosen it does so too, where the first

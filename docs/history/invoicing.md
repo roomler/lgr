@@ -1711,3 +1711,25 @@ or deleted; a supplier's documents keep working as before.
   pairing of receipts with filed purchases, the question about a delivery entered by hand and the averages of a Files removal
   now pass over goods that a void took out. The page of either movement links the other, and offers no revert.
 - Tests: `integration/voided-bill-average.flow.test.ts` (random orders against a plain model; `AVERAGE_RUNS=160` runs more).
+
+## Goods that come back on a sale, and what is taken back after its value was sold (2026-12-29, #1826, #1827)
+
+- **A sales line below zero brought its goods back at 0**: 100 at 2.00 and an invoice with a line of -20 left 120 at 1.67, and no entry said so.
+  88 till sales of the two shops have such lines. Now they come back at what they cost, the entry with them, and a void takes them out
+  at the same. A sale booked before that has one beside others is voided at what the others left at: its price was weighed in as a
+  cost, and could bring the rest back at less than nothing.
+- **A bill voided, or a receipt reverted, after most of its goods were sold.** Quantities are of the article; the average, then stock less books:
+
+| 100 at 2.00, then | sold | until now | since |
+|---|---|---|---|
+| a bill of 10 at 30.00 | 50 | 4.55, 254.54 apart | 4.55, equal |
+| a bill of 90 at 0.10 and 10 at 30.00 | 85 | 11.35 | 2.55, equal |
+| the same, the other way round | 85 | 17.22 | 2.55, equal |
+| a bill of 10 at 30.00 (value is left) | 10 | 1.72 | the same |
+| a receipt by hand of 10 at 30.00 on an empty shelf at 2.00, reverted | 0 | 30.00 | 2.00 |
+
+- **A voided bill counted as turnover** in Warehouse operations, Profitability and the daily digest: its goods went out by a dispatch, and
+  every dispatch was a sale. It now comes off the purchases, bills voided earlier among them.
+- **Editing or voiding a booked bill** with 20,000 movements of its article since: 245 and 288 ms before, 40 and 42 since (median, one PC).
+- Nothing is worked out again for documents taken back before. Tests: `integration/goods-back-at-cost.flow.test.ts` (random orders against
+  a plain model; `RANDOM_ORDERS=70 RANDOM_FROM=100` runs others).

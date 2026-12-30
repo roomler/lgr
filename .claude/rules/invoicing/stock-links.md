@@ -244,4 +244,19 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`levelBefore`), and `average-history.ts` works the average out again over what was booked since: after a void, an edit
   and a warehouse taken off. ⚠ It writes nothing where goods left since (the rule of a reverted receipt), nor where that story does not
   give the level as it stood. An edit keeps the first `levelBefore`, never the one its own re-booking finds. A new writer
-  that takes back a document's goods calls `averagesAround` before and after, in its transaction.
+  that takes back a document's goods calls `averagesAround` before, books each line at its `averageFor` where it answers one, and
+  calls its `settle` after, in its transaction.
+- ⚠ **Where goods left since and no value would remain, they leave at the average** (#1827, `averagesAround#averageFor`): a void, a
+  revert, an edit. Both movements are marked as ever, and the entry that undoes the first says the difference
+  (`average-history#worthMoreThan`, `createReversalEntry`'s `more`), so stock and books fall by the same. ⚠ A reader that passes
+  over a marked pair passes over that difference too. A removal in Files still takes its goods at their own cost.
+- ⚠ **What was booked since is read only where a level is or was at 0 or below**, or where something booked before was undone or edited since:
+  a new way for a level to dip under 0 between a document and its void has to be told there.
+
+## A line below zero on a sale brings its goods back at what they cost (2026-12-29, #1826)
+
+- ⚠ **Never at 0, never at its price** (`goods-back-cost.ts`, asked by `bookLines` for every dispatch: invoice, edit, till day, import).
+  The average that stands, where the document sells the article too or the shelf is empty; else what it was last sold at (cost);
+  else the average, else the purchase price. The page and the server still take such a line; the till refuses it.
+- ⚠ **Its `costingMethod` is what says it has a cost** (`saysItsReturn`). One booked before holds its price in `resolvedUnitCost` and came
+  in at 0: never read that as a cost. Taken back, it leaves at the average.

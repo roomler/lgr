@@ -190,6 +190,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ **Only a reversal leaves at its own cost** (`moveLevel`'s `restoreAverage`, set from `movement.reversalOf`), the void of a
   bill among them (#1822, `invoicing/stock-links.md`).
+- ⚠ **A receipt confirmed by hand keeps what it found** (`levelBefore`, #1827), marked `byHand`: a person stated its cost, also where that is
+  the average it found, which on an imported line says the opposite (`files/doc-average#statesCost`). One booked before kept nothing.
   Every other booking takes goods out at the average and must keep doing so: a dispatch or a write-off leaving at its
   line's price would move the average of what stays.
 - ⚠ **The claim is the lock.** The original's `reversedBy` is set by a conditional update on
