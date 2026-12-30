@@ -158,6 +158,23 @@ describe('an answer that comes too late for its line (#1892)', () => {
     expect(w.form.lines.length).toBe(1)
   })
 
+  it('for a customer already replaced, or asked for before a price was chosen for the whole document', async () => {
+    const w = setup()
+    void w.pick(0, 'a')
+    await give('resolve', price(10))
+    const change = (id: string) => { w.form.contactId = id; void w.pricing.reResolveLinePrices(); return next('resolve') }
+    const second = await change('c2')
+    const third = await change('c3')
+    await third.answer(price(6))
+    await second.answer(price(8))
+    expect(prices(w.form)).toEqual([['a', 6]])
+    const fourth = await change('c4')
+    void w.pricing.applyDocPrice('T')
+    await give('options', named('T', 7))
+    await fourth.answer(price(5))
+    expect(prices(w.form)).toEqual([['a', 7]])
+  })
+
   it('for a quantity already replaced: the list of prices asks for the new one, so the old is dropped', async () => {
     const w = setup()
     void w.pick(0, 'a')
