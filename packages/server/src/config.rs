@@ -561,6 +561,13 @@ fn update_env(env: &mut BTreeMap<String, String>, paths: &Paths, root: Option<&c
     env.insert("LGR_SERVER_VERSION".to_string(), version);
 }
 
+/// #1883: the API's threads for files and passwords, as many as the machine has processors where nothing says otherwise. A call on a share
+/// whose server is gone keeps one for good (`backup-folder.ts`), and on a machine with two the second such call ended all file work.
+const FILE_THREADS_ENV: &str = "UV_THREADPOOL_SIZE";
+fn file_threads(processors: usize) -> usize {
+    processors.max(8)
+}
+
 /// The API child: `bun <package>/app/server.js` with the environment a master runs it in.
 /// `mongo_uri` is the supervised database's (from its bootstrap); without one, the operator's
 /// `MONGODB_URI` is used.
@@ -594,6 +601,7 @@ pub fn api_spec_managed(paths: &Paths, mongo_uri: Option<&str>, front: Option<&c
         ("PORT".to_string(), "4001".to_string()),
         ("MIGRATIONS_AUTO".to_string(), "true".to_string()),
         ("UPLOAD_DIR".to_string(), paths.data.join("uploads").to_string_lossy().into_owned()),
+        (FILE_THREADS_ENV.to_string(), file_threads(std::thread::available_parallelism().map_or(1, |n| n.get())).to_string()),
     ]);
     if let Some(chrome) = &paths.chrome {
         env.insert("PUPPETEER_EXECUTABLE_PATH".to_string(), chrome.to_string_lossy().into_owned());
@@ -829,6 +837,17 @@ mod tests {
         std::fs::write(paths.data.join("config").join("api.env"), "PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium\n").unwrap();
         assert_eq!(api_spec(&paths, None, None).unwrap().env["PUPPETEER_EXECUTABLE_PATH"], "/usr/bin/chromium");
         assert_eq!(pdf_browser(&paths, &operator_env(&paths).unwrap()), Some(PathBuf::from("/usr/bin/chromium")));
+    }
+
+    /// #1883: a machine with two processors: a share that hangs, and the one mounted after it, leave the API its threads.
+    #[test]
+    fn the_api_has_threads_to_lose_on_a_small_machine() {
+        assert_eq!([1, 2, 8, 32].map(file_threads), [8, 8, 8, 32]);
+        let (_dir, paths) = layout();
+        assert!(api_spec(&paths, None, None).unwrap().env[FILE_THREADS_ENV].parse::<usize>().unwrap() >= 8);
+        std::fs::create_dir_all(paths.data.join("config")).unwrap();
+        std::fs::write(paths.data.join("config").join("api.env"), "UV_THREADPOOL_SIZE=4\n").unwrap();
+        assert_eq!(api_spec(&paths, None, None).unwrap().env[FILE_THREADS_ENV], "4");
     }
 
     #[cfg(unix)]

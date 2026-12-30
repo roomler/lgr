@@ -736,7 +736,8 @@ pub struct Deferrals {
     /// FR-20.146: what was in the way in the last of them, said when nobody could see it (by day the gate is shut by the clock).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_the_way: Option<InTheWay>,
-    /// #1883: the nights that a backup held, with no look between them that found the gate open.
+    /// #1883: the nights in a row that a backup held. They are over at a look that finds the gate open and no backup at work, once a backup was
+    /// seen to end by itself, and once the version was made ([`Updates::forget_the_nights`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub by_backup: Vec<String>,
 }
@@ -787,10 +788,10 @@ impl Deferrals {
     }
 
     /// Whether `cause` kept `day`'s window by a backup; with none, the gate was open: the nights in a row are over, but for those that
-    /// opened it themselves ([`Self::past_a_backup`]), which the helper's own looks at the gate still need.
-    fn seen_a_backup(&mut self, day: time::Date, cause: Option<&Cause>) {
+    /// opened it past a backup at work ([`Self::past_a_backup`]; `none`: none is), which the helper's own looks at the gate still need.
+    fn seen_a_backup(&mut self, day: time::Date, cause: Option<&Cause>, none: bool) {
         match cause {
-            None if self.past_a_backup(Some(day)).is_none() => self.by_backup.clear(),
+            None if none || self.past_a_backup(Some(day)).is_none() => self.by_backup.clear(),
             Some(Cause { by: By::BackupRuns | By::BackupHangs, .. }) if !self.by_backup.contains(&day.to_string()) => self.by_backup.push(day.to_string()),
             _ => {}
         }
@@ -1338,6 +1339,31 @@ pub struct Updates {
     wake: fn(&std::path::Path) -> Result<()>,
     /// FR-20.150: a backup shut a gate since the last wake.
     backup_seen: AtomicBool,
+    backups: Mutex<BackupsSeen>,
+}
+
+/// #1883: what the looks at the API made of its backups.
+#[derive(Debug, Default)]
+struct BackupsSeen {
+    /// The last look: it said that none is at work.
+    none: bool,
+    /// The API (its process) in which one was at work at the last look.
+    at_work_in: Option<u64>,
+    /// One ended by itself since this was last asked: it is long, and does not hang.
+    ended: bool,
+}
+
+impl BackupsSeen {
+    /// ⚠ One that is gone with its process did not end.
+    fn look(&mut self, api: &serde_json::Value) {
+        let secs = api["backupsInWorkSecs"].as_array();
+        self.none = secs.is_some_and(Vec::is_empty);
+        if self.none {
+            self.ended |= self.at_work_in.take().is_some_and(|pid| api["pid"].as_u64() == Some(pid));
+        } else if secs.is_some() {
+            self.at_work_in = api["pid"].as_u64();
+        }
+    }
 }
 
 /// What this supervisor's watch says of the version handed over to: it served its clean minutes, or why it failed.
@@ -1351,7 +1377,7 @@ impl Updates {
     pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), serving: Arc<Serving>, root: Option<Root>) -> Self {
         let deferrals_file = Deferrals::file(&registrar.data);
         let desktop_file = registrar.data.join("state").join("update-desktop-need.json");
-        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)), wake: crate::pointer::wake_helper, backup_seen: Default::default() }
+        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)), wake: crate::pointer::wake_helper, backup_seen: Default::default(), backups: Default::default() }
     }
 
     /// `gates`, and whether a backup shut one of them kept for the next look, whoever asked: the helper that was woken
@@ -1416,6 +1442,7 @@ impl Updates {
     fn facts(&self, api: &serde_json::Value, local: Option<(time::Date, u32)>, candidate: Option<&str>) -> GateFacts {
         // #1883: from the file, since the helper asks beside the loop.
         let (deferrals, tonight) = (Deferrals::load(&self.registrar.data), local.and_then(|(d, m)| window_day(d, m, self.settings.window)));
+        self.backups_seen().look(api);
         GateFacts {
             auto: self.settings.auto,
             in_window: local.is_some_and(|(_, m)| in_window(m, self.settings.window)),
@@ -1447,15 +1474,34 @@ impl Updates {
             deferrals.note(name, day, cause);
         }
         if count || cause.is_none() {
-            deferrals.seen_a_backup(day, cause);
+            deferrals.seen_a_backup(day, cause, self.backups_seen().none);
         }
-        if *deferrals != before {
+        self.keep(deferrals, &before);
+        (deferrals.windows.len(), count && (deferrals.version != before.version || deferrals.windows.len() != before.windows.len()))
+    }
+
+    fn backups_seen(&self) -> std::sync::MutexGuard<'_, BackupsSeen> {
+        self.backups.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// #1883: the nights that a backup held say nothing of the next one, once one ended by itself, or the version they kept back was `made`.
+    fn forget_the_nights(&self, deferrals: &mut Deferrals, made: bool) {
+        let ended = std::mem::take(&mut self.backups_seen().ended);
+        if ended || made {
+            let before = deferrals.clone();
+            deferrals.by_backup.clear();
+            self.keep(deferrals, &before);
+        }
+    }
+
+    /// Writes `deferrals` where they are not as `before`.
+    fn keep(&self, deferrals: &Deferrals, before: &Deferrals) {
+        if deferrals != before {
             if let Some(dir) = self.deferrals_file.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(&self.deferrals_file, serde_json::to_string(&deferrals).unwrap_or_default());
+            let _ = std::fs::write(&self.deferrals_file, serde_json::to_string(deferrals).unwrap_or_default());
         }
-        (deferrals.windows.len(), count && (deferrals.version != before.version || deferrals.windows.len() != before.windows.len()))
     }
 
     /// A window that went by without the offered `version`: counted, and said in the log from the seventh on (`each_look`: at each
@@ -1472,6 +1518,7 @@ impl Updates {
     #[allow(clippy::too_many_arguments)]
     fn look_at_the_offer<'a>(&self, running: &str, today: Option<time::Date>, candidate: Option<&'a Candidate>, prepared: Option<&install::Preparing>, gate: &Gate, night: Option<Night>, deferrals: &mut Deferrals, last_wake: &mut Option<(String, Instant, i64)>) -> Held<'a> {
         deferrals.forget_what_is_to_come(today);
+        self.forget_the_nights(deferrals, !version::is_upgrade(running, &deferrals.version));
         let seen = self.backup_seen.load(Ordering::SeqCst);
         let spaced = last_wake.as_ref().filter(|(.., at)| !spent_on_a_backup(prepared, seen, *at)).map(|(w, at, _)| (w.as_str(), at.elapsed()));
         let last = self.root.as_ref().and_then(LastAttempt::load);
@@ -1514,6 +1561,7 @@ impl Updates {
         let gate = &gates.restart;
         let mut cause = gate.cause();
         deferrals.forget_what_is_to_come(night.map(|n| n.day));
+        self.forget_the_nights(deferrals, false);
         // FR-20.150: a wake that a backup met is not waited out, as in `look_at_the_offer`.
         let seen = self.backup_seen.load(Ordering::SeqCst);
         let since = last.as_ref().filter(|(v, _)| *v == owed.serves && !seen).map(|(_, at)| at.elapsed());
@@ -2918,6 +2966,51 @@ mod tests {
         }
         assert_eq!((d.nights_by_backup(Some(date(2026, 12, 4))), d.past_a_backup(Some(date(2026, 12, 4)))), (1, None));
         assert_eq!(d.past_a_backup(None), None, "nothing is gone past by day");
+    }
+
+    /// #1883: two nights that a backup held say nothing of another backup: once the version was made past the one that hung, once a night
+    /// found none at work, and once one ended by itself. One of 40 minutes is then waited for, and not said to hang.
+    #[tokio::test]
+    async fn the_nights_a_backup_held_are_over_once_it_ended_or_the_version_was_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (u, _) = owing(dir.path(), |_| Ok(()));
+        let root = Root(dir.path().join("offer"));
+        let u = Updates { root: Some(root.clone()), ..u };
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let mut d = Deferrals::default();
+        // One look at 23:00 of a day, or at noon of it: `backups` of the API whose process is `pid`. The helper woken, and what is said.
+        let mut look = |running: &str, offer: Option<&str>, day: u8, hour: u32, (pid, backups): (u64, &[u64])| {
+            let (today, c) = (date(2026, 12, day), offer.map(candidate));
+            let night = (hour == 23).then_some(Night { day: today, began: 0 });
+            let api = serde_json::json!({ "pid": pid, "posOpen": 0, "fiscalInFlight": 0, "tillTurn": { "held": false }, "backupsInWorkSecs": backups });
+            let gates = u.met(Gates::of(&u.facts(&api, Some((today, hour * 60)), None), Some(Ok(()))));
+            let held = u.look_at_the_offer(running, Some(today), c.as_ref(), None, &wake_gate(&gates, None), night, &mut d, &mut None);
+            (matches!(held.step, OfferStep::Wake(_)), d.by_backup.len(), d.in_the_way.as_ref().map(|w| w.by.clone()).unwrap_or_default())
+        };
+        let said = |woken: bool, nights: usize, by: &str| (woken, nights, by.to_string());
+        let two = |look: &mut dyn FnMut(&str, Option<&str>, u8, u32, (u64, &[u64])) -> (bool, usize, String), v: &str, day: u8| {
+            assert_eq!(look("1.0.0", Some(v), day, 23, (1, &[2400])), said(false, 1, "backupRuns"));
+            // The server was off between: another process, whose backup hangs anew. No end of the first.
+            assert_eq!(look("1.0.0", Some(v), day + 1, 12, (2, &[])).1, 1);
+            assert_eq!(look("1.0.0", Some(v), day + 1, 23, (2, &[2400])), said(false, 2, "backupHangs"));
+        };
+        // Made in the third night, past the backup, whose nights the helper's own looks still need.
+        two(&mut look, "2.0.0", 1);
+        assert_eq!(look("1.0.0", Some("2.0.0"), 3, 23, (3, &[2400])), said(true, 2, "backupHangs"));
+        assert_eq!(look("2.0.0", None, 4, 12, (4, &[2400])).1, 0, "made");
+        assert_eq!(look("2.0.0", Some("3.0.0"), 5, 23, (4, &[2400])), said(false, 1, "backupRuns"), "the next version waits for it");
+        assert_eq!(look("2.0.0", Some("3.0.0"), 6, 12, (4, &[])).1, 0, "ended");
+        // A night that finds the gate open and none at work, though the version is not made in it.
+        two(&mut look, "4.0.0", 6);
+        assert_eq!(look("1.0.0", Some("4.0.0"), 8, 23, (5, &[])).0, true);
+        assert_eq!(look("1.0.0", Some("4.0.0"), 9, 23, (6, &[2400])), said(false, 1, "backupRuns"));
+        assert_eq!(look("1.0.0", None, 10, 12, (6, &[])).1, 0, "ended");
+        // One that takes 40 minutes each night: it ended by itself, so it is long and does not hang. The window stays shut by it, and says why.
+        for day in 10..15 {
+            assert_eq!(look("1.0.0", Some("5.0.0"), day, 23, (7, &[2400])), said(false, 1, "backupRuns"), "{day}");
+            assert_eq!(look("1.0.0", Some("5.0.0"), day + 1, 12, (7, &[])).1, 0, "{day}");
+        }
+        assert_eq!(Deferrals::load(&dir.path().join("data")), d);
     }
 
     /// #1883: a try that ended since the backup folder does not answer: that night is over for the version, its window counts and names the

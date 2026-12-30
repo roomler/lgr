@@ -40,7 +40,7 @@ import {
   type CloudTokens,
 } from '../cloud-storage.service.js'
 import { sealBundle } from './backup-crypto.js'
-import { atTheBackupFolder, BackupFolderSilent } from './backup-folder.js'
+import { atTheBackupFolder, BackupFolderSilent, type AtFolder } from './backup-folder.js'
 import { mayGiveWay } from './backup-retention.js'
 import { sizeSaid, toFree } from './upload-disk.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
@@ -605,34 +605,53 @@ function safeSegment(s: string): string {
   return cleaned || 'org'
 }
 
-/** Copies `from` to `to` in pieces, and says the SHA-256 of what was written. */
-async function copyInPieces(from: string, to: string, alive: () => void): Promise<{ sha256: string; bytes: number }> {
+/**
+ * ⚠ A share takes the pieces into this server's memory, and the wait for them is in the close: one step that grows with the file, in which a
+ * healthy copy to a slow share was given up (#1883). So what was written is waited for each so many bytes. Smaller, a local disk is slower;
+ * larger, the mark of the legal numbers waits too long for its turn on a slow share.
+ */
+const FLUSH_BYTES = 16 << 20
+/** What a folder says that has no such wait. It is copied to as before: what is read back decides. Any other answer is a write that failed. */
+const NO_FLUSH = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EISDIR'])
+
+/** Copies `from` to `to`, on the backup folder, in pieces, and says the SHA-256 of what was written. */
+async function copyInPieces(from: string, to: string, there: AtFolder): Promise<{ sha256: string; bytes: number }> {
   const hash = createHash('sha256')
   let bytes = 0
-  const out = await open(to, 'w')
+  let inMemory = 0
+  const out = await there(() => open(to, 'w'))
   try {
-    alive()
     for await (const piece of createReadStream(from, { highWaterMark: 1 << 20 }) as AsyncIterable<Buffer>) {
       for (let at = 0; at < piece.length;) {
-        at += (await out.write(piece, at, piece.length - at)).bytesWritten
-        alive()
+        at += (await there(() => out.write(piece, at, piece.length - at))).bytesWritten
       }
       hash.update(piece)
       bytes += piece.length
+      inMemory += piece.length
+      if (inMemory >= FLUSH_BYTES) {
+        await there(() => out.datasync()).catch(e => { if (!NO_FLUSH.has(e?.code)) throw e })
+        inMemory = 0
+      }
     }
   } finally {
-    await out.close()
+    await there(() => out.close(), 'cleanup')
   }
-  alive()
   return { sha256: hash.digest('hex'), bytes }
 }
 
-/** The SHA-256 of a file, read as a stream. */
-async function streamHash(path: string, alive: () => void): Promise<string> {
+/** The SHA-256 of a file on the backup folder, read in pieces. */
+async function hashThere(path: string, there: AtFolder): Promise<string> {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) {
-    hash.update(chunk as Buffer)
-    alive()
+  const file = await there(() => open(path, 'r'))
+  try {
+    const piece = Buffer.allocUnsafe(1 << 20)
+    for (;;) {
+      const { bytesRead } = await there(() => file.read(piece, 0, piece.length))
+      if (!bytesRead) break
+      hash.update(piece.subarray(0, bytesRead))
+    }
+  } finally {
+    await there(() => file.close(), 'cleanup')
   }
   return hash.digest('hex')
 }
@@ -642,16 +661,15 @@ async function streamHash(path: string, alive: () => void): Promise<string> {
  * files this destination writes (`lgr-…-<YYYY-MM-DD>….ndjson.zst`, and a `.partial` a crash left):
  * whatever else a person keeps in that folder is theirs. By count, never by age (FR-13.8).
  */
-async function pruneLocalGenerations(dir: string, keep: number, alive: () => void): Promise<number> {
+async function pruneLocalGenerations(dir: string, keep: number, there: AtFolder): Promise<number> {
   const ours = /^lgr-.+-(\d{4}-\d{2}-\d{2})[^/\\]*\.ndjson\.zst(\.partial)?$/
-  const names = (await readdir(dir)).filter(n => ours.test(n))
+  const names = (await there(() => readdir(dir))).filter(n => ours.test(n))
   const days = [...new Set(names.map(n => n.match(ours)![1]))].sort().reverse()
   const gone = new Set(days.slice(Math.max(1, keep)))
   let pruned = 0
   for (const n of names) {
     if (gone.has(n.match(ours)![1])) {
-      await rm(join(dir, n), { force: true })
-      alive()
+      await there(() => rm(join(dir, n), { force: true }))
       pruned++
     }
   }
@@ -681,31 +699,28 @@ export const localDisk = {
  * them cannot give it, and no other once one was removed and its room did not come. Throws, in words, where there is none.
  */
 const HALF_COPY_MS = 10 * 60_000
-async function roomForCopy(dir: string, opts: PushOptions, needBytes: number, alive: () => void): Promise<void> {
-  const names = await readdir(dir)
+async function roomForCopy(dir: string, opts: PushOptions, needBytes: number, there: AtFolder): Promise<void> {
+  const names = await there(() => readdir(dir))
   // What a server that ended in a copy left behind. Not one that is still being written, by another run of the organisation.
   for (const n of names.filter(n => n.startsWith('lgr-') && n.endsWith('.ndjson.zst.partial'))) {
-    if (Date.now() - (await stat(join(dir, n))).mtimeMs > HALF_COPY_MS) await rm(join(dir, n), { force: true })
-    alive()
+    if (Date.now() - (await there(() => stat(join(dir, n)))).mtimeMs > HALF_COPY_MS) await there(() => rm(join(dir, n), { force: true }))
   }
-  let freeBytes = await localDisk.free(dir)
+  let freeBytes = await there(() => localDisk.free(dir))
   const ways: Array<{ names: string[]; bytes: number }> = []
   for (const way of freeBytes < needBytes ? mayGiveWay(names, opts.manifest.kind) : []) {
     if (way.includes(opts.filename)) continue
     let bytes = 0
-    for (const n of way) bytes += (await stat(join(dir, n))).size
-    alive()
+    for (const n of way) bytes += (await there(() => stat(join(dir, n)))).size
     ways.push({ names: way, bytes })
   }
   if (freeBytes + ways.reduce((n, w) => n + w.bytes, 0) >= needBytes) {
     for (const way of ways) {
       if (freeBytes >= needBytes) break
       // The files before their rows, as on the server's own disk (`takeAway`).
-      for (const n of [...way.names].sort((a, b) => Number(b.includes('.files.')) - Number(a.includes('.files.')))) await rm(join(dir, n))
+      for (const n of [...way.names].sort((a, b) => Number(b.includes('.files.')) - Number(a.includes('.files.')))) await there(() => rm(join(dir, n)))
       logger.warn({ orgId: opts.orgId, dir, removed: way.names, freeBytes, needBytes }, 'Backup: an older copy gave way, the backup drive had no room for the next')
       const before = freeBytes
-      freeBytes = await localDisk.free(dir)
-      alive()
+      freeBytes = await there(() => localDisk.free(dir))
       if (freeBytes < before + way.bytes / 2) break
     }
   }
@@ -743,7 +758,7 @@ export async function pushBundleToLocalPath(opts: PushOptions): Promise<BackupDe
   if (!base) return null
   const at = new Date()
   try {
-    return await atTheBackupFolder(base, alive => copyToFolder(opts, base, at, alive), opts.signal)
+    return await atTheBackupFolder(base, there => copyToFolder(opts, base, at, there), { signal: opts.signal })
   } catch (e) {
     if (!(e instanceof BackupFolderSilent)) throw e
     logger.error({ orgId: opts.orgId, folder: base }, 'Backup: the backup folder does not answer, and this backup has no copy there')
@@ -751,16 +766,14 @@ export async function pushBundleToLocalPath(opts: PushOptions): Promise<BackupDe
   }
 }
 
-async function copyToFolder(opts: PushOptions, base: string, at: Date, alive: () => void): Promise<BackupDestinationResult> {
-  const there = await stat(base).then(s => s.isDirectory(), () => false)
-  if (!there) {
+async function copyToFolder(opts: PushOptions, base: string, at: Date, there: AtFolder): Promise<BackupDestinationResult> {
+  if (!(await there(() => stat(base).then(s => s.isDirectory(), () => false)))) {
     return {
       name: 'local_path', status: 'failed', at,
       reason: `the backup location ${base} is not there (a drive unplugged, or a share down)`,
     }
   }
-  alive()
-  if (nodeRole() === 'master' && (await localDisk.sameAsData(base))) {
+  if (nodeRole() === 'master' && (await there(() => localDisk.sameAsData(base)))) {
     return {
       name: 'local_path', status: 'failed', at,
       reason: `the backup location ${base} is on this server's own disk, beside its data, where a copy is no copy: ` +
@@ -769,30 +782,28 @@ async function copyToFolder(opts: PushOptions, base: string, at: Date, alive: ()
   }
   const dir = join(base, 'LGR', opts.section || DRIVE_SECTION.backups, safeSegment(opts.manifest.orgSlug || String(opts.orgId)), opts.manifest.kind)
   try {
-    await mkdir(dir, { recursive: true })
+    await there(() => mkdir(dir, { recursive: true }))
     const artifacts = [{ absolutePath: opts.absolutePath, filename: opts.filename }, ...(opts.files ? [opts.files] : [])]
     let needBytes = 0
     for (const a of artifacts) needBytes += (await stat(a.absolutePath)).size
-    alive()
-    await roomForCopy(dir, opts, needBytes, alive)
+    await roomForCopy(dir, opts, needBytes, there)
     let bytes = 0
     for (const a of artifacts) {
       const target = join(dir, a.filename)
       const partial = `${target}.partial`
       try {
-        const written = await copyInPieces(a.absolutePath, partial, alive)
+        const written = await copyInPieces(a.absolutePath, partial, there)
         // Read back what landed before it is called a copy.
-        if ((await streamHash(partial, alive)) !== written.sha256) {
+        if ((await hashThere(partial, there)) !== written.sha256) {
           return { name: 'local_path', status: 'failed', at, filename: a.filename, reason: `what was written to ${dir} did not read back the same` }
         }
-        await rename(partial, target)
-        alive()
+        await there(() => rename(partial, target))
         bytes += written.bytes
       } finally {
-        await rm(partial, { force: true }).catch(() => { /* why it failed is the news */ }) // a copy that failed: half of it is room the next one needs
+        await there(() => rm(partial, { force: true }), 'cleanup').catch(() => { /* why it failed is the news */ }) // a copy that failed: half of it is room the next one needs
       }
     }
-    const prunedCount = await pruneLocalGenerations(dir, config.backup.localKeep || config.backup.keepPerOrg, alive)
+    const prunedCount = await pruneLocalGenerations(dir, config.backup.localKeep || config.backup.keepPerOrg, there)
     return { name: 'local_path', status: 'reached', at, filename: opts.filename, bytes, sha256: opts.sha256, verified: true, prunedCount }
   } catch (e: any) {
     logger.warn({ orgId: opts.orgId, dir, err: e?.message }, 'Backup: the local copy failed')
