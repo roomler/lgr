@@ -289,6 +289,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -302,7 +303,7 @@ import { pinnedWarehouseId, rememberedFlag } from 'ui-shared/composables/useUser
 import { jwtUserId, sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { isTransferOnly } from 'ui-shared/nav/page-registry'
 import { useAccess } from 'ui-shared/access/useAccess'
-import EntityFormShell from 'ui-shared/components/EntityFormShell'
+import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import ProductSearch from 'ui-shared/components/ProductSearch.vue'
 import ProductPickerDialog from 'ui-shared/components/ProductPickerDialog'
@@ -312,7 +313,6 @@ import DocImportDialog from 'ui-shared/components/DocImportDialog.vue'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import { contactTitle, useContactSearch } from 'ui-shared/composables/useContactSearch'
-import type { FormAction, StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import GRProductUpdateCell from 'ui-shared/components/GRProductUpdateCell.vue'
 import LineCodeField from 'ui-shared/components/LineCodeField.vue'
 import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColumns } from 'ui-shared/composables/useMovementLineColumns'
@@ -830,7 +830,7 @@ async function backToList() { await router.push({ name: 'inventory.movements' })
 
 /** The movement may be saved as it is: its fields are valid, its warehouses fit, and none at all is what the person means. */
 async function fits(action: 'save' | 'confirm'): Promise<boolean> {
-  if (!(await formRef.value.validate()).valid) return false
+  if (!(await checkForm(formRef.value)).valid) return false
   const misfit = warehouseRefusal()
   if (misfit) { refused(misfit); return false }
   return !hasNoWarehouse() || await askNoWarehouse(action)
