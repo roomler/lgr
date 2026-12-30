@@ -105,7 +105,7 @@ export const formatPriceText = (value: unknown): string => formatUpTo(value, PRI
 export const formatQtyText = (value: unknown): string => formatUpTo(value, QTY_DECIMALS)
 
 /** A figure with at most one sign: „12", „12,", „-0,75", „,5", „1.234", „1e3". The sign is a decimal point, whichever it is. */
-const ONE_SIGN = /^[-+]?(?:\d+[.,]?\d*|[.,]\d+)(?:e[-+]?\d+)?$/i
+const ONE_SIGN = /^[-+]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[-+]?\d+)?$/i
 /** Thousands apart by a space (a narrow or an unbreakable one too) or an apostrophe, one kind of it: „1 234,50", „1'234.50". */
 const SPACED = /^[-+]?[1-9]\d{0,2}([\s'’])\d{3}(?:\1\d{3})*(?:[.,]\d*)?$/
 /** Both signs: the first groups the thousands, the last is the decimal point: „1.234,50", „1,234.50", „1.234.567,5". */
