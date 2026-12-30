@@ -11,6 +11,7 @@
   So:
 
     InstallInitialize, KeepUndo, KeepPrevious, KeepCommit, InstallExecute, RemoveExistingProducts, the rest of Y
+    (InstallFiles, KeepWhole, ...)
 
   and an install that fails later still rolls back X, and previous\ with it (`test-installers.ps1` shows all of it).
 
@@ -33,6 +34,7 @@
     <CustomAction Id="KeepPlan" BinaryKey="LgrDesktopMsi" DllEntry="KeepPlan" Execute="immediate" Return="check" />
     <CustomAction Id="KeepUndo" BinaryKey="LgrDesktopMsi" DllEntry="KeepUndo" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="KeepPrevious" BinaryKey="LgrDesktopMsi" DllEntry="KeepPrevious" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="KeepWhole" BinaryKey="LgrDesktopMsi" DllEntry="KeepWhole" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="KeepCommit" BinaryKey="LgrDesktopMsi" DllEntry="KeepCommit" Execute="commit" Impersonate="no" Return="ignore" />
     <CustomAction Id="ForgetPrevious" BinaryKey="LgrDesktopMsi" DllEntry="ForgetPrevious" Execute="commit" Impersonate="no" Return="ignore" />
 
@@ -44,6 +46,7 @@
       <Custom Action="KeepPrevious" Before="KeepCommit">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
       <Custom Action="KeepCommit" Before="InstallExecute">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
       <InstallExecute Before="RemoveExistingProducts">WIX_UPGRADE_DETECTED AND NOT Installed</InstallExecute>
+      <Custom Action="KeepWhole" After="InstallFiles">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
       <!-- Not when Y removes X: that is an upgrade, and previous\ is Y's by then. -->
       <Custom Action="ForgetPrevious" Before="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>

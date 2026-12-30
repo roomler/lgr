@@ -112,6 +112,8 @@ jobs:
         run: |
           gh release download desktop-v0.1.18 --repo $env:GITHUB_REPOSITORY --pattern '*_x64_en-US.msi' --output "$env:RUNNER_TEMP/shells/Old.msi"
           if ($LASTEXITCODE) { throw "no MSI of 0.1.18 ($LASTEXITCODE)" }
+          gh release download desktop-v0.1.18 --repo $env:GITHUB_REPOSITORY --pattern '*_x64-setup.exe' --output "$env:RUNNER_TEMP/shells/OldSetup.exe"
+          if ($LASTEXITCODE) { throw "no per-user installer of 0.1.18 ($LASTEXITCODE)" }
           $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP/shells/Old.msi"
           "$($sig.Status) $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { throw 'the released MSI is not validly signed' }
