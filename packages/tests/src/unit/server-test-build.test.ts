@@ -181,7 +181,7 @@ describe('the release workflow wires it into every job that builds', () => {
 
   it('every job that runs the action passes the input on, but `adopt`, which only a tag runs', () => {
     const callers = Object.entries(jobs).filter(([, j]) => j.steps.some(s => s.uses === './.github/actions/server-version'))
-    expect(callers.map(([name]) => name)).toEqual(['adopt', 'package', 'windows', 'linux', 'linux-test', 'image'])
+    expect(callers.map(([name]) => name)).toEqual(['adopt', 'package', 'windows', 'linux', 'linux-test', 'image', 'macos'])
     for (const [name, job] of callers.slice(1)) {
       const v = job.steps.find(s => s.uses === './.github/actions/server-version')!
       expect(v.with?.test_keys, name).toBe('${{ inputs.test_keys }}')
@@ -190,7 +190,7 @@ describe('the release workflow wires it into every job that builds', () => {
 
   it('each building job reads back the kind it made, and `sign` refuses a test build before it signs anything', () => {
     expect(stepNamed('package', 'Check the package')?.run).toContain('bun scripts/check-build-kind.ts --want "$TEST_KEYS" --package dist/lgr-server')
-    for (const [job, bin] of [['windows', 'lgr-server.exe'], ['linux', 'lgr-server']]) {
+    for (const [job, bin] of [['windows', 'lgr-server.exe'], ['linux', 'lgr-server'], ['macos', 'lgr-server']]) {
       expect(stepNamed(job, 'One kind of build')?.run, job).toContain(`--package dist/lgr-server --supervisor packages/server/target/release/${bin}`)
     }
     const sign = jobs.sign.steps.map(s => s.name)

@@ -5,13 +5,15 @@ paths:
   - "packages/server/src/pointer.rs"
   - "packages/server/src/service.rs"
   - "packages/server/packaging/macos/**"
+  - "packages/server/{pdf-tools-macos,fonts}.lock.json"
+  - "scripts/{fetch-fonts,lib/macho}.ts"
   - "scripts/macos-service-lane.sh"
   - ".github/workflows/server-macos.yml"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The server on macOS
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: the server under launchd: its two LaunchDaemons, a stop, a restart, what is counted as a crash, the Mac's CI
+Part of [`nodes.md`](../nodes.md), the rule of its area: the server under launchd: its two LaunchDaemons, a stop, a restart, what is counted as a crash, the package and its signatures, the Mac's CI
 Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). How it differs from Linux: [`docs/architecture/nodes.md`](../../../docs/architecture/nodes.md).
 
 ## On macOS (FR-20.147)
@@ -37,3 +39,22 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - `cfg(unix)` is macOS too. What asks systemd says `target_os = "linux"`.
 - Lint it from any PC: `cargo clippy --target aarch64-apple-darwin --all-targets`, with a stand-in for `CC_aarch64_apple_darwin` (nothing is
   linked). The tests need a Mac: `gh workflow run server-macos.yml --ref <branch>`, ten times a Linux minute.
+
+## The macOS package (FR-20.148)
+
+- ⚠ **Nothing of a home is signed after it is assembled**: `HOME.json` counts its bytes, and a signature adds some.
+  `assemble-server-home.ts --codesign` signs first (`sign-home.sh`). The package's checksum is taken after `stapler`, which changes it.
+- ⚠ **Bun and `mongod` keep their vendors' signatures**, whose teams `sign-home.sh` pins (`mongod` ships unmodified, SSPL). A vendor
+  that signs with another team fails the build: look why before you change the pin.
+- One entitlement, for the PDF browser: `allow-jit`. ⚠ `disable-library-validation` is only for an ad hoc build, whose signature has no team.
+- ⚠ The `.pkg` carries no LaunchDaemon and its scripts set no owner: `service install --no-start` does both, after `install-bundle`
+  without `--start`. A first install runs `launchctl disable` before either, since launchd starts at the next boot whatever has a
+  definition. So the first start is `launchctl enable`, then `service install`: a disabled service cannot be loaded.
+- ⚠ Removed with its data kept, the account stays too: the keychain's secret is bound to its id. Only `uninstall.sh --purge` takes the three.
+- ⚠ **A pull request's Mac has no environment**, and its first step fails when it can read one of Apple's secrets. Name a new secret in
+  that step too (`unit/macos-package.test.ts`).
+- A pull request starts the two Macs once for each content of the package (`macos-wanted` in `server-release.yml`); each push that
+  changes `packages/server/**` also starts `server-macos.yml`. So push without a pull request until the Linux part is green.
+- A dispatch with `macos` off releases without the package: for a day Apple cannot sign and a release cannot wait.
+- A bump of the PDF tools is a bump of both locks (`pdf-tools.lock.json`, `pdf-tools-macos.lock.json`), then
+  `bun scripts/fetch-pdf-tools.ts --update-lock --target macos-arm64`.

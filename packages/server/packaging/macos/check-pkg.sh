@@ -1,5 +1,5 @@
 #!/bin/bash
-# What a macOS package holds, against the home it was built from (FR-20 B27), on a Mac:
+# What a macOS package holds, against the home it was built from (FR-20.148, B27), on a Mac:
 #   check-pkg.sh <pkg> <home>
 # Every file of the bundle inside it is the home's, byte for byte, and HOME.json counts them; every program in it has
 # a signature that holds; and beside the bundle there is what the package puts on a Mac, and nothing else.
@@ -12,7 +12,6 @@ payload=$work/pkg/component.pkg/Payload
 
 (cd "$payload" && find . ! -type d | sort) > "$work/has"
 {
-  echo ./Library/LaunchDaemons/ai.lgrai.server.plist
   (cd "$home/fonts" && for f in *; do echo "./Library/Fonts/LGR Server/$f"; done)
   echo ./opt/lgr-server/installer/lgr-server
   echo ./opt/lgr-server/installer/lgr-server-bundle.tar.gz
@@ -22,7 +21,7 @@ payload=$work/pkg/component.pkg/Payload
 diff "$work/wants" "$work/has" || { echo "the package holds something else than it should (> is what it has)"; exit 1; }
 for f in "$home"/fonts/*; do cmp "$f" "$payload/Library/Fonts/LGR Server/$(basename "$f")"; done
 cmp "$home/lgr-server" "$payload/opt/lgr-server/installer/lgr-server"
-[ "$(ls "$work/pkg/component.pkg/Scripts" | sort | tr '\n' ' ')" = 'postinstall preinstall ' ]
+[ "$(ls "$work/pkg/component.pkg/Scripts" | sort | tr '\n' ' ')" = 'postinstall preinstall ' ] || { echo "the package runs other scripts than its two"; exit 1; }
 
 mkdir "$work/bundle"
 tar -xzf "$payload/opt/lgr-server/installer/lgr-server-bundle.tar.gz" -C "$work/bundle"

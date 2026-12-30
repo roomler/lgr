@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sign every program and library of a macOS home (FR-20 B27), before HOME.json counts it and before it is packed:
+# Sign every program and library of a macOS home (FR-20.148, B27), before HOME.json counts it and before it is packed:
 #   sign-home.sh <home> <identity>      the publisher's "Developer ID Application", or - for a build with test keys
 #
 # Bun and mongod keep their vendors' own signatures, as on Windows, and mongod ships unmodified (SSPL): both are
@@ -60,7 +60,12 @@ while IFS= read -r f; do
     chrome/chrome-headless-shell) args+=(--entitlements "$jit") ;;
     tools/bin/*) [ "$identity" != - ] || args+=(--entitlements "$work/libs") ;;
   esac
-  codesign "${args[@]}" "$home/$f"
+  # Apple's timestamp service sometimes does not answer.
+  for wait in 10 30 0; do
+    codesign "${args[@]}" "$home/$f" && break
+    [ $wait != 0 ] || { echo "$f could not be signed"; exit 1; }
+    sleep $wait
+  done
   codesign --verify --strict "$home/$f"
   echo "  signed  $f"
 done < "$work/ordered"

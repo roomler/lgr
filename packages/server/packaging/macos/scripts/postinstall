@@ -1,56 +1,25 @@
 #!/bin/sh
-# LGR Server for macOS (FR-20 B27): what the .pkg does once its files are in place, as the .deb's postinst.
+# LGR Server for macOS (FR-20.148, B27): what the .pkg does once its files are in place, as the .deb's postinst.
 #
-# ⚠ It never starts, stops or restarts the server. launchd would start it at the next boot by itself, since the
-# LaunchDaemon's definition is in /Library/LaunchDaemons, so a first install leaves it disabled. The first start is
-# the operator's (docs/guides/server-install.md):
+# ⚠ It never starts, stops or restarts the server. launchd starts whatever is in /Library/LaunchDaemons at the next
+# boot, so a first install leaves the server disabled. The first start is the operator's (docs/guides/server-install.md):
 #   sudo launchctl enable system/ai.lgrai.server
-#   sudo launchctl bootstrap system /Library/LaunchDaemons/ai.lgrai.server.plist
-# An upgrade's version runs from the service's next start, and an upgrade enables and disables nothing.
+#   sudo lgr-server service install
+# An upgrade enables and disables nothing: its version runs from the service's next start, which the update helper
+# waits for and watches.
+#
+# ⚠ The account, the data's folders with their owner, the node key's secret and both LaunchDaemons are the
+# supervisor's to make, never this script's: a folder here is set by `chown` through whatever the service's user
+# put in its place (`service.rs#give_folder`). It comes before `setup-token`, which gives its file to the owner of keys/.
 set -e
 
-USER_NAME=_lgrserver
-DATA="/Library/Application Support/LGR"
 ROOT=/opt/lgr-server
-LABEL=ai.lgrai.server
 
-# The service's own account: hidden, no password, no shell. The id is the first free one from 300 for both, in the
-# range macOS keeps for services (under 500).
-if ! /usr/bin/id "$USER_NAME" >/dev/null 2>&1; then
-  taken=" $( { /usr/bin/dscl . -list /Users UniqueID; /usr/bin/dscl . -list /Groups PrimaryGroupID; } | /usr/bin/awk '{ print $NF }' | /usr/bin/tr '\n' ' ') "
-  id=300
-  while case "$taken" in *" $id "*) true ;; *) false ;; esac; do id=$((id + 1)); done
-  [ "$id" -lt 500 ] || { echo "LGR Server: no free id for its account under 500" >&2; exit 1; }
-  # A group left by an install that ended half way is taken as it is.
-  if gid=$(/usr/bin/dscl . -read "/Groups/$USER_NAME" PrimaryGroupID 2>/dev/null); then
-    gid=${gid##* }
-  else
-    gid=$id
-    /usr/bin/dscl . -create "/Groups/$USER_NAME"
-    /usr/bin/dscl . -create "/Groups/$USER_NAME" PrimaryGroupID "$gid"
-    /usr/bin/dscl . -create "/Groups/$USER_NAME" Password '*'
-  fi
-  /usr/bin/dscl . -create "/Users/$USER_NAME"
-  /usr/bin/dscl . -create "/Users/$USER_NAME" UniqueID "$id"
-  /usr/bin/dscl . -create "/Users/$USER_NAME" PrimaryGroupID "$gid"
-  /usr/bin/dscl . -create "/Users/$USER_NAME" RealName 'LGR Server'
-  /usr/bin/dscl . -create "/Users/$USER_NAME" NFSHomeDirectory "$DATA"
-  /usr/bin/dscl . -create "/Users/$USER_NAME" UserShell /usr/bin/false
-  /usr/bin/dscl . -create "/Users/$USER_NAME" Password '*'
-  /usr/bin/dscl . -create "/Users/$USER_NAME" IsHidden 1
-fi
-
-# The data outlives the package. Only the two directories themselves are set here; what the service writes inside
-# them is its own.
-/bin/mkdir -p "$DATA/keys"
-/usr/sbin/chown "$USER_NAME:$USER_NAME" "$DATA" "$DATA/keys"
-/bin/chmod 0750 "$DATA"
-/bin/chmod 0700 "$DATA/keys"
-
-# Before the version, so that an install that fails half way leaves nothing that starts at the next boot.
-[ -e "$ROOT/update/state.json" ] || /bin/launchctl disable "system/$LABEL"
+# Before the definitions, so an install that fails half way leaves nothing that starts at the next boot.
+[ -e "$ROOT/update/state.json" ] || /bin/launchctl disable system/ai.lgrai.server
 
 # The version this package carries, beside the others, and `current` pointed at it: never an older one than runs,
 # never one that failed before.
 "$ROOT/installer/lgr-server" update install-bundle
+"$ROOT/installer/lgr-server" service install --no-start
 exit 0

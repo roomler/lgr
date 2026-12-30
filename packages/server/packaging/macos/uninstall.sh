@@ -1,7 +1,9 @@
 #!/bin/sh
-# Remove LGR Server from this Mac (FR-20 B27): macOS removes no package by itself.
+# Remove LGR Server from this Mac (FR-20.148, B27): macOS removes no package by itself.
 #   sudo /opt/lgr-server/installer/uninstall.sh            keeps the data: the database, the keys, the licences
-#   sudo /opt/lgr-server/installer/uninstall.sh --purge    deletes the data and the server's account too
+#   sudo /opt/lgr-server/installer/uninstall.sh --purge    deletes the data, the node key's secret and the account too
+#
+# ⚠ The account stays with the data it owns: the secret in the System keychain is bound to its id.
 set -e
 
 ROOT=/opt/lgr-server
@@ -20,21 +22,23 @@ esac
 # The service, the update helper and every version, by the supervisor's own command.
 "$ROOT/installer/lgr-server" service uninstall --purge || true
 # Whatever that did: nothing may run from the files removed next.
-/bin/launchctl bootout "system/$LABEL" 2>/dev/null || true
-# A stop ends when the database has written what it holds: nothing below goes before that.
-i=0
-while /bin/launchctl print "system/$LABEL" >/dev/null 2>&1; do
-  i=$((i + 1))
-  [ "$i" -le 3600 ] || { echo "LGR Server did not stop within an hour, so nothing more was removed." >&2; exit 1; }
-  /bin/sleep 1
+for label in "$LABEL.update" "$LABEL"; do
+  /bin/launchctl bootout "system/$label" 2>/dev/null || true
+  i=0
+  while /bin/launchctl print "system/$label" >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -le 300 ] || { echo "$label did not stop within five minutes, so nothing more was removed." >&2; exit 1; }
+    /bin/sleep 1
+  done
+  /bin/rm -f "/Library/LaunchDaemons/$label.plist"
 done
-/bin/rm -f "/Library/LaunchDaemons/$LABEL.plist"
 [ "$(/usr/bin/readlink /usr/local/bin/lgr-server)" = "$ROOT/current/lgr-server" ] && /bin/rm -f /usr/local/bin/lgr-server
 /bin/rm -rf "/Library/Fonts/LGR Server" "$ROOT"
 /usr/sbin/pkgutil --forget "$LABEL" >/dev/null 2>&1 || true
 
 if [ "$purge" = 1 ]; then
   /bin/rm -rf "$DATA"
+  /usr/bin/security delete-generic-password -s "$LABEL.node-key" /Library/Keychains/System.keychain >/dev/null 2>&1 || true
   /usr/bin/dscl . -delete "/Users/$USER_NAME" 2>/dev/null || true
   /usr/bin/dscl . -delete "/Groups/$USER_NAME" 2>/dev/null || true
   echo "LGR Server and its data are removed."

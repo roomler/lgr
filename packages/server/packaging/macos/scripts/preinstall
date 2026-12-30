@@ -1,5 +1,5 @@
 #!/bin/sh
-# LGR Server for macOS (FR-20 B27; FR-20.13, AC 14): before anything of the package is on the disk.
+# LGR Server for macOS (FR-20.148, B27; FR-20.13, AC 14): before anything of the package is on the disk.
 #
 # A machine that cannot run a master is refused here, with the reason in /var/log/install.log, and the Installer
 # puts nothing on it. The processor and the macOS version are the package's own (distribution.xml). The same checks
