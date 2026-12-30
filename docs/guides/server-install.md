@@ -83,7 +83,7 @@ runs it.
 - **Windows:** the MSI and `lgr-server.exe` inside it are signed by **G ROX LTD** (roomler's
   identity). In PowerShell: `Get-AuthenticodeSignature .\lgr-server-<v>-x86_64-pc-windows-msvc.msi`
   says `Valid`, and its signer is `CN=G ROX LTD`.
-- **macOS:** the `.pkg` is signed by **G ROX LTD** and notarised by Apple.
+- **macOS:** the `.pkg` is signed by **G ROX EOOD** (team `4TG7586MY5`) and notarised by Apple.
   `spctl --assess --type install --verbose=4 lgr-server-<v>-aarch64-apple-darwin.pkg` says `accepted` and
   `source=Notarized Developer ID`.
 - **Any asset:** the `.asc` verifies against roomler's release key:

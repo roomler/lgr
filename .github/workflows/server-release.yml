@@ -1436,6 +1436,14 @@ jobs:
           xcrun stapler validate "$pkg"
           said="$(spctl --assess --type install --verbose=4 "$pkg" 2>&1)"; echo "$said"
           [[ "$said" == *'source=Notarized Developer ID'* ]] || { echo '::error::this Mac does not accept the package'; exit 1; }
+      # As in `linux-test`: the package refuses a machine under FR-20.13's 20 GB.
+      - name: The free disk a master needs
+        run: |
+          df -h /System/Volumes/Data
+          if [ "$(df -Pg /System/Volumes/Data | awk 'NR == 2 { print $4 }')" -lt 30 ]; then
+            sudo rm -rf /Library/Developer/CoreSimulator /Applications/Xcode*.app /usr/local/share/dotnet
+            df -h /System/Volumes/Data
+          fi
       - name: Install, start, upgrade and remove it
         run: packages/server/packaging/macos/test-install.sh "out/lgr-server-$VERSION-aarch64-apple-darwin.pkg" "$VERSION"
       - name: Leave a marker that this package was built and installed

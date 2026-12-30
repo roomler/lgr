@@ -4,7 +4,7 @@
 #
 # Bun and mongod keep their vendors' own signatures, as on Windows, and mongod ships unmodified (SSPL): both are
 # signed with a Developer ID, under the hardened runtime, with a timestamp, which is what the notary asks. Their
-# teams are pinned here. Everything else is signed with <identity>, under the hardened runtime.
+# teams are pinned here, and so is the publisher's. Everything else is signed with <identity>, under the hardened runtime.
 #
 # ⚠ One entitlement, for one program: the PDF browser compiles JavaScript as it runs (jit.entitlements).
 # ⚠ `-` is an ad hoc signature, which belongs to no team, and the hardened runtime then refuses the home's own
@@ -67,6 +67,7 @@ while IFS= read -r f; do
     sleep $wait
   done
   codesign --verify --strict "$home/$f"
+  [ "$identity" = - ] || [[ "$(codesign -dvv "$home/$f" 2>&1)" == *TeamIdentifier=4TG7586MY5* ]] || { echo "$f is signed by another team"; exit 1; }
   echo "  signed  $f"
 done < "$work/ordered"
 

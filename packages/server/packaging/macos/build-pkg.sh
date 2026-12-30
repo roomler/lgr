@@ -24,7 +24,7 @@ name="lgr-server-$version-aarch64-apple-darwin"
 export COPYFILE_DISABLE=1
 mkdir "$work/bundle"
 cp -Rp "$home" "$work/bundle/$name"
-tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -czf "$out/$name.tar.gz" -C "$work/bundle" "$name"
+/usr/bin/tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname wheel -czf "$out/$name.tar.gz" -C "$work/bundle" "$name"
 
 root=$work/root
 mkdir -p "$root/opt/lgr-server/installer" "$root/Library/Fonts/LGR Server" "$root/usr/local/bin"

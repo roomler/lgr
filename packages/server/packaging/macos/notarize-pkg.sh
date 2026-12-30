@@ -21,7 +21,8 @@ jq '{status, issues, files: (.ticketContents // [] | length)}' "$work/log.json"
 
 xcrun stapler staple "$pkg"
 xcrun stapler validate "$pkg"
-pkgutil --check-signature "$pkg"
+said=$(pkgutil --check-signature "$pkg"); echo "$said"
+[[ "$said" == *'(4TG7586MY5)'* ]] || { echo "::error::$(basename "$pkg") is not signed by the publisher's team"; exit 1; }
 spctl --assess --type install --verbose=4 "$pkg" 2>&1 | tee "$work/said"
 grep -q 'source=Notarized Developer ID' "$work/said" || { echo "::error::this Mac does not accept $(basename "$pkg") as notarised"; exit 1; }
 # The programs lie in an archive inside the package: whether Apple's ticket names each of them too.

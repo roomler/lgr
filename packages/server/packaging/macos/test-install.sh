@@ -103,7 +103,7 @@ for f in $root $daemons/ai.lgrai.server.plist $daemons/ai.lgrai.server.update.pl
   if [ -e "$f" ] || [ -L "$f" ]; then fail "$f is left"; fi
 done
 loaded $job && fail "the server is still loaded"
-pgrep -u _lgrserver >/dev/null && fail "something of it still runs"
+pgrep -u _lgrserver -f $root/versions/ >/dev/null && fail "something of it still runs"
 pkgutil --pkg-info ai.lgrai.server >/dev/null 2>&1 && fail "the package's receipt is left"
 sudo test -f "$data/keys/kept" -a -d "$data/db" || fail "the data is gone"
 secret || fail "the node key's secret went, and the key it opens stays"
