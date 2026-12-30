@@ -304,7 +304,7 @@ function onValueChange(val: any) {
  * mouse selected something (a drag, a double-click), which stays selected for Ctrl+C; a double-click closes what its
  * first click opened. A click while the menu is open closes it: the mouse-down took the focus off the field.
  */
-const field = ref<{ focus?: () => void } | null>(null)
+const field = ref<{ focus?: () => void; $el?: HTMLElement } | null>(null)
 const menu = ref(false)
 let menuWasOpen = false
 function onValueMousedown() {
@@ -329,9 +329,18 @@ function onValueClick() {
 const opened = ref(false)
 const deferred = () => !props.autoApplyResolved && !opened.value
 function onFocused(focused: boolean) {
+  if (!focused) keepTyped()
   if (!focused || opened.value) return
   opened.value = true
   if (!options.value.length || !resolvedKey.value) void loadOptions()
+}
+/**
+ * #1892: the price typed is the one the line already shows. The combobox takes no notice of it, so nothing said the
+ * person gave it, and the answer still on its way came over it.
+ */
+function keepTyped() {
+  const typed = parseTypedPrice(field.value?.$el?.querySelector('input')?.value)
+  if (props.typed && typed !== null && roundPrice(typed) === props.modelValue) emit('chosen')
 }
 function maybeLoad() {
   if (deferred()) return

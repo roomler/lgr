@@ -339,7 +339,7 @@ import { listWarehouses } from '../api/warehouses'
 import { grColumnLabel } from 'ui-shared/composables/useGRColumns'
 // What a line stages for its product, and what reaches it — shared with the supplier bill's form.
 import {
-  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice, type GRBase, type GRTier,
+  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice, type GRBase, type GRTier,
 } from 'ui-shared/composables/gr-product-update'
 
 interface Warehouse { _id: string; name: string; isDefault?: boolean; isExternal?: boolean }
@@ -929,7 +929,7 @@ const adjustsInto = computed(() => isAdjustment.value && !!form.value.toWarehous
 const stockWarehouseId = computed(() => (arriving.value || adjustsInto.value ? form.value.toWarehouseId : form.value.fromWarehouseId))
 
 /** What that warehouse holds for a line, the „stock" chip, and what a pick starts from (`useLineStock`, #1833). */
-const { readStock } = useLineStock({ warehouseId: () => stockWarehouseId.value, arriving: () => arriving.value, adjustsInto: () => adjustsInto.value })
+const { readStock, costGiven } = useLineStock({ warehouseId: () => stockWarehouseId.value, arriving: () => arriving.value, adjustsInto: () => adjustsInto.value })
 
 /** Put the article on its line; the line, or nothing where there is none. `afterPick` reads what goes with it. */
 function putArticle(idx: number, product: any) {
@@ -984,9 +984,8 @@ async function seedLineProductUpdate(line: any, costAtPick: number) {
     const { product } = await getProduct(productId)
     // The line may have been given another product while this one loaded.
     if (String(line.productId) !== productId) return
-    Object.assign(line, seedFromProduct(product, productId))
     // A cost typed while the product loaded is its new purchase price, as if typed after.
-    if (line.unitCost !== costAtPick) cascadePurchasePrice(line, line.unitCost)
+    seedPicked(line, product, productId, line.unitCost !== costAtPick ? line.unitCost : undefined)
   } catch { /* keep defaults if fetch fails */ }
 }
 
@@ -1116,7 +1115,9 @@ function setUpdate(line: any, field: string, value: any) {
  */
 function onUnitCostChange(idx: number) {
   const line = form.value.lines[idx]
-  if (!line || !grWithUpdate.value) return
+  if (!line) return
+  costGiven(line)
+  if (!grWithUpdate.value) return
   cascadePurchasePrice(line, line.unitCost)
 }
 

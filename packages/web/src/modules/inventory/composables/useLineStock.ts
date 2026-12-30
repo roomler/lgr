@@ -48,6 +48,8 @@ export function useLineStock(opts: LineStockOptions) {
   let questions = 0
   /** Picked lines whose level has not answered yet. */
   const toFill = new WeakSet<object>()
+  /** Lines a person gave their cost since the pick (#1892): the level's cost does not come over it. */
+  const given = new WeakSet<object>()
 
   async function readStock(lines: readonly StockedLine[], { prefill = false } = {}) {
     const warehouseId = opts.warehouseId()
@@ -57,7 +59,7 @@ export function useLineStock(opts: LineStockOptions) {
       asked.set(toRaw(line), question)
       line.stockQty = null
       if (!line.productId || !warehouseId) { toFill.delete(toRaw(line)); continue }
-      if (prefill) toFill.add(toRaw(line))
+      if (prefill) { toFill.add(toRaw(line)); given.delete(toRaw(line)) }
       waiting.push({ line, productId: String(line.productId) })
     }
     if (!warehouseId || !waiting.length) return
@@ -81,6 +83,9 @@ export function useLineStock(opts: LineStockOptions) {
     }
   }
 
+  /** The person typed or picked this line's cost. */
+  const costGiven = (line: object) => { given.add(toRaw(line)) }
+
   function fill(line: StockedLine, level: LineStockLevel | null | undefined, prefill: boolean) {
     if (level === null) return
     if (!level) { line.stockQty = 0; return }
@@ -89,12 +94,12 @@ export function useLineStock(opts: LineStockOptions) {
     // ⚠ An adjustment's quantity is the CHANGE, never what is on hand: started from the stock, a correction would add
     // the whole stock again. Only its price is taken from the level.
     if (opts.adjustsInto()) {
-      if (Number(level.avgCost) > 0) line.unitCost = level.avgCost!
+      if (Number(level.avgCost) > 0 && !given.has(toRaw(line))) line.unitCost = level.avgCost!
     } else if (!opts.arriving() && !Number(line.quantity)) {
       line.quantity = line.stockQty
-      line.unitCost = level.avgCost || line.unitCost
+      if (!given.has(toRaw(line))) line.unitCost = level.avgCost || line.unitCost
     }
   }
 
-  return { readStock }
+  return { readStock, costGiven }
 }

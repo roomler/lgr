@@ -12,7 +12,7 @@ import type { FormProductUpdate } from './product-update'
 
 export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProductUpdate) {
   const { config, form, emptyLine, grColumnsVisible, productPickerOpen, productPickerRowIdx, productPickerText, rememberCodes } = s
-  const { resolvePriceForLine, docPriceKey, applyDocPriceToLine, useLastPrice, applyLastPriceToLine } = pricing
+  const { priceAsks, resolvePriceForLine, docPriceKey, applyDocPriceToLine, useLastPrice, applyLastPriceToLine } = pricing
   const { seedLineProductUpdate, seedUnseededLines } = gr
 
   function onAddLedgerLines(entries: any[]) {
@@ -49,15 +49,23 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     line.productBase = undefined
     line.unitPrice = product[config.priceField] ?? 0
     const priceAtPick = line.unitPrice
+    // #1892: from here a price the person types stays, whichever of the answers below comes after it.
+    priceAsks.gave(line)
+    const stillAsked = priceAsks.since(line)
+    const article = line.productId
     line.unit = product.unit || line.unit
     if (config.resetDiscountOnProductSelect) line.discount = 0
     line.taxRate = product.taxRate ?? line.taxRate
-    if (line.productId) await resolvePriceForLine(idx)
+    if (line.productId) await resolvePriceForLine(line, stillAsked)
     // A document-wide price covers products added after it was chosen, too.
-    if (docPriceKey.value && line.productId) await applyDocPriceToLine(line)
+    if (docPriceKey.value && line.productId) await applyDocPriceToLine(line, stillAsked)
     // …and the customer's last price (#145), which wins over it.
-    if (useLastPrice.value && line.productId) await applyLastPriceToLine(line)
-    if (grColumnsVisible.value && line.productId) await seedLineProductUpdate(idx, priceAtPick)
+    if (useLastPrice.value && line.productId) await applyLastPriceToLine(line, stillAsked)
+    if (line.productId !== article) return // picked again meanwhile: that pick finishes the line
+    if (grColumnsVisible.value && line.productId) await seedLineProductUpdate(line, priceAtPick)
+    // Lines may have come and gone while the answers were awaited: this one's place now, or none.
+    idx = form.lines.indexOf(line)
+    if (idx < 0) return
     // Selecting a product on the last row appends a fresh blank row (matches legacy UX).
     if (idx === form.lines.length - 1) form.lines.push(emptyLine())
     // FR-28.27: the quantity is what the line needs next, so the cursor goes there.
@@ -68,7 +76,8 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
    * After a pick the cursor goes to the line's quantity, deferred past the search closing (and a dialog handing focus
    * back). Only while the cursor is still where the pick left it (`ui-shared` `pick-cursor.ts`): on this line (its
    * search field or Details button), nowhere, or in Details while it leaves (#974). A user who has already moved on
-   * to another field, the next blank line's search among them, keeps it.
+   * to another field, the next blank line's search among them, keeps it. So does one in this line's own quantity or
+   * price (#1892): the answers came late, and the cursor taken away put the rest of a price into the quantity.
    */
   function focusLineQuantity(idx: number) {
     if (typeof document === 'undefined') return
@@ -76,7 +85,7 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
       const row = document.querySelectorAll('.line-table tbody tr')[idx] as HTMLElement | undefined
       const input = row?.querySelector('input[type="number"]') as HTMLInputElement | null
       if (!row || !input || input.disabled || input.readOnly) return
-      if (!cursorWherePickLeft(document.activeElement, document.body, (el) => row.contains(el))) return
+      if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row.querySelector('td:nth-child(2)')?.contains(el))) return
       input.focus()
       try { input.select() } catch { /* a number input may refuse select() */ }
     }, 200)
@@ -126,6 +135,9 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
       line.productId = products[i]._id
       line.description = products[i].name
       await onProductSelected(idx, products[i])
+      // Its place now: lines may have come and gone meanwhile. Taken off by the person, the next goes where it stood.
+      const at = form.lines.indexOf(line)
+      idx = at < 0 ? Math.min(idx, form.lines.length) - 1 : at
     }
   }
 

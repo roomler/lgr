@@ -1,0 +1,202 @@
+import { describe, it, expect, beforeEach, afterAll } from 'bun:test'
+import { Vue, Pinia, settle, memoryStorage } from '../helpers/vue-harness'
+
+// The API modules read the org from the app store, which reads the browser's storage as it loads.
+const storage = memoryStorage()
+localStorage.setItem('lgr_locale', 'en') // the app store reads it as it is made; there is no browser to ask
+const { httpClient } = await import('ui-shared/composables/useHttpClient')
+Pinia.setActivePinia(Pinia.createPinia())
+const { useAppStore } = await import('ui-shared/stores/app.store')
+useAppStore().currentOrg = { id: 'o1', name: 'Fixture Org', slug: 'fixture' } as any
+const { useFormPricing } = await import('../../../web/src/modules/invoicing/composables/document-form/parts/pricing')
+const { useFormProducts } = await import('../../../web/src/modules/invoicing/composables/document-form/parts/products')
+const { seedPicked } = await import('ui-shared/composables/gr-product-update')
+
+/**
+ * #1892: a price a person typed stays, whichever answer about the line comes after it: the price of its article, of its
+ * quantity or its customer, the document-wide price, the customer's last one. Each answer here waits until the test
+ * gives it. What replaces a typed price as a rule (the customer changed after it, a price chosen for the whole document
+ * after it) still does.
+ */
+interface Ask { what: 'resolve' | 'options' | 'last-prices'; params: Record<string, string>; answer: (data: unknown) => Promise<void> }
+let asks: Ask[] = []
+const adapter = httpClient.defaults.adapter
+httpClient.defaults.adapter = (config: any) => new Promise((resolve) => {
+  asks.push({
+    what: String(config.url).split('/').pop() as Ask['what'],
+    params: config.params,
+    answer: async (data) => { resolve({ data, status: 200, statusText: 'OK', headers: {}, config } as any); await settle() },
+  })
+})
+afterAll(() => { httpClient.defaults.adapter = adapter; storage.restore() })
+beforeEach(() => { asks = []; localStorage.clear() })
+
+const price = (finalPrice: number) => ({ finalPrice, steps: [{ type: 'base', label: 'Selling price', price: finalPrice }] })
+const named = (key: string, at: number) => ({ options: [{ key: 'base', name: 'Selling price', price: 10, type: 'base' }, { key, name: key, price: at, type: 'tier' }], resolvedKey: 'base' })
+const last = (id: string, at: number) => ({ prices: { [id]: { price: at, invoiceId: 'i', invoiceNumber: 'INV-1', issueDate: '', currency: 'EUR' } } })
+/** The first question of that kind that waits, once it is on its way. */
+async function next(what: Ask['what']): Promise<Ask> {
+  await settle()
+  const i = asks.findIndex((a) => a.what === what)
+  if (i < 0) throw new Error(`no ${what} was asked for`)
+  return asks.splice(i, 1)[0]
+}
+const give = async (what: Ask['what'], data: unknown) => (await next(what)).answer(data)
+
+function setup(config: Record<string, unknown> = {}) {
+  const emptyLine = () => ({ description: '', quantity: 1, unitPrice: 0, discount: 0, taxRate: 20, taxAmount: 0, lineTotal: 0, unit: 'pcs' }) as any
+  const form = Vue.reactive({ contactId: 'c1', currency: 'EUR', lines: [emptyLine()] as any[] })
+  const said: string[] = []
+  const s = {
+    config: { docType: 'invoice', direction: 'outgoing', priceField: 'sellingPrice', priceEditor: 'combobox', ...config },
+    t: (k: string) => k, locale: Vue.ref('en'), route: { params: {} }, form, emptyLine, orgUrl: () => '/org/o1',
+    showSuccess: (m: string) => said.push(m), showError: (m: string) => said.push(m), showSnackbar: (m: string) => said.push(m),
+    isEdit: Vue.ref(false), grColumnsVisible: Vue.ref(false), productPickerOpen: Vue.ref(false), productPickerRowIdx: Vue.ref(-1), productPickerText: Vue.ref(''), rememberCodes: () => {},
+  } as any
+  const gr = { applyGRPriceCascade: () => {}, seedLineProductUpdate: async () => {}, seedUnseededLines: async () => {} } as any
+  const pricing = useFormPricing(s, gr)
+  const products = useFormProducts(s, pricing, gr)
+  /** As the form does when an article is put on a line. */
+  const pick = (idx: number, id: string, sellingPrice = 10) => {
+    form.lines[idx].productId = id
+    form.lines[idx].description = id
+    return products.onProductSelected(idx, { _id: id, sellingPrice, taxRate: 20 })
+  }
+  /** As the price's list says a typed price. */
+  const type = (line: any, value: number) => { pricing.onLinePriceGiven(line); pricing.onLinePriceChange(form.lines.indexOf(line), value) }
+  return { form, pricing, products, pick, type, said }
+}
+const prices = (form: { lines: any[] }) => form.lines.filter((l) => l.productId).map((l) => [l.productId, l.unitPrice])
+
+describe('a price typed while an answer is on its way (#1892)', () => {
+  for (const priceEditor of ['combobox', 'plain']) {
+    it(`stays over the article's own price (${priceEditor})`, async () => {
+      const w = setup({ priceEditor })
+      const picked = w.pick(0, 'a')
+      w.type(w.form.lines[0], 9.5)
+      await give('resolve', price(8))
+      await picked
+      expect(prices(w.form)).toEqual([['a', 9.5]])
+      expect(w.form.lines.length).toBe(2)
+    })
+  }
+
+  it('not typed: the answer is the price, as before', async () => {
+    const w = setup()
+    void w.pick(0, 'a')
+    await give('resolve', price(8))
+    expect(prices(w.form)).toEqual([['a', 8]])
+  })
+
+  it('stays over the document-wide price, and over the customer\'s last one, asked for after it by the pick before it', async () => {
+    const w = setup()
+    void w.pricing.applyDocPrice('T')
+    w.pricing.useLastPrice.value = true
+    void w.pick(0, 'a')
+    w.type(w.form.lines[0], 9.5)
+    await give('resolve', price(8))
+    await give('options', named('T', 7))
+    await give('last-prices', last('a', 6))
+    expect(prices(w.form)).toEqual([['a', 9.5]])
+  })
+
+  it('a change of the customer prices a line typed before it again, and leaves one typed after it', async () => {
+    const w = setup()
+    for (const [i, id] of ['a', 'b'].entries()) { void w.pick(i, id); await give('resolve', price(10)) }
+    w.type(w.form.lines[0], 9.5)
+    w.pricing.useLastPrice.value = true
+    w.form.contactId = 'c2'
+    void w.pricing.reResolveLinePrices()
+    w.type(w.form.lines[1], 4.5)
+    await give('resolve', price(8))
+    await give('resolve', price(8))
+    expect(prices(w.form)).toEqual([['a', 8], ['b', 4.5]])
+    await give('last-prices', { prices: { ...last('a', 6).prices, ...last('b', 6).prices } })
+    expect(prices(w.form)).toEqual([['a', 6], ['b', 4.5]])
+  })
+
+  it('a price chosen for the whole document leaves a line typed after the choice', async () => {
+    const w = setup()
+    for (const [i, id] of ['a', 'b'].entries()) { void w.pick(i, id); await give('resolve', price(10)) }
+    w.type(w.form.lines[0], 9.5)
+    void w.pricing.applyDocPrice('T')
+    w.type(w.form.lines[1], 4.5)
+    await give('options', named('T', 7))
+    await give('options', named('T', 7))
+    expect(prices(w.form)).toEqual([['a', 7], ['b', 4.5]])
+  })
+
+  it('a price picked on the line stays too', async () => {
+    const w = setup()
+    void w.pick(0, 'a')
+    w.pricing.onLinePriceSelected(0, { type: 'tier', name: 'T', price: 7 })
+    await give('resolve', price(8))
+    expect(prices(w.form)).toEqual([['a', 7]])
+  })
+})
+
+describe('an answer that comes too late for its line (#1892)', () => {
+  it('for another article by now: dropped, whichever comes first', async () => {
+    const w = setup()
+    void w.pick(0, 'a')
+    void w.pick(0, 'b', 20)
+    const [forA, forB] = [await next('resolve'), await next('resolve')]
+    await forB.answer(price(18))
+    await forA.answer(price(8))
+    expect(prices(w.form)).toEqual([['b', 18]])
+  })
+
+  it('for a line that is gone: nothing goes on the one that took its place, and no line is added', async () => {
+    const w = setup()
+    void w.pick(0, 'a')
+    void w.pick(0, 'a')
+    w.form.lines.push({ productId: 'z', description: 'z', quantity: 1, unitPrice: 3 })
+    w.form.lines.splice(0, 1)
+    await settle()
+    for (const ask of asks.splice(0)) await ask.answer(price(8))
+    expect(prices(w.form)).toEqual([['z', 3]])
+    expect(w.form.lines.length).toBe(1)
+  })
+
+  it('for a quantity already replaced: the list of prices asks for the new one, so the old is dropped', async () => {
+    const w = setup()
+    void w.pick(0, 'a')
+    w.form.lines[0].quantity = 6
+    await give('resolve', price(10.5))
+    expect(prices(w.form)).toEqual([['a', 10]])
+    // A credit note has no such list: its line keeps the price of the quantity it was picked with, as always.
+    const note = setup({ docType: 'credit_note', priceEditor: 'plain' })
+    void note.pick(0, 'a')
+    note.form.lines[0].quantity = 6
+    await give('resolve', price(10.5))
+    expect(prices(note.form)).toEqual([['a', 10.5]])
+  })
+
+  it('several articles picked at once, one of their lines taken off while they are priced: each other one is there', async () => {
+    const w = setup()
+    w.products.openProductPicker(0)
+    const done = w.products.onProductsPicked(['a', 'b', 'c'].map((_id) => ({ _id, name: _id, sellingPrice: 10, taxRate: 20 })))
+    await give('resolve', price(1))
+    w.form.lines.splice(1, 1)
+    await give('resolve', price(2))
+    await give('resolve', price(3))
+    await done
+    expect(prices(w.form)).toEqual([['a', 1], ['c', 3]])
+  })
+})
+
+describe('the article\'s prices typed on a bill or a receipt while the article loads (#1892)', () => {
+  const article = { _id: 'a', purchasePrice: 10, sellingPrice: 20, code: 'K1', priceTiers: [{ name: 'Цена 1', percent: 50, finalPrice: 15 }, { name: 'Цена 2', percent: 20, finalPrice: 12 }] }
+  it('the ones typed stay; the others are the article\'s, and follow a price typed on the line', () => {
+    const line: any = { productId: 'a', productUpdate: { sellingPrice: 25 }, priceTiers: [{ name: 'Цена 1', finalPrice: 17, manualOverride: true }] }
+    seedPicked(line, article, 'a', 11)
+    expect(line.productUpdate).toMatchObject({ purchasePrice: 11, sellingPrice: 25, code: 'K1' })
+    expect(line.priceTiers.map((t: any) => [t.name, t.finalPrice])).toEqual([['Цена 1', 17], ['Цена 2', 13.2]])
+  })
+  it('nothing typed: the article\'s own', () => {
+    const line: any = { productId: 'a', productUpdate: {}, priceTiers: [] }
+    seedPicked(line, article, 'a')
+    expect(line.productUpdate).toEqual(line.productBase.fields)
+    expect(line.priceTiers).toEqual(line.productBase.tiers)
+  })
+})

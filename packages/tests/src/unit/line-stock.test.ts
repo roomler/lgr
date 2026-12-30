@@ -33,7 +33,7 @@ function setup(start: ReturnType<typeof line>[], more: { warehouse?: string | nu
       })
     }),
   })
-  return { lines, world, asks, readStock: stock.readStock }
+  return { lines, world, asks, readStock: stock.readStock, costGiven: stock.costGiven }
 }
 const shown = (lines: { stockQty: number | null }[]) => lines.map(l => l.stockQty)
 
@@ -198,4 +198,24 @@ describe('what a pick fills in from the level', () => {
     await asks[2].answer(level)
     expect([lines[0].quantity, lines[0].stockQty]).toEqual([0, 9])
   })
+})
+
+describe('a cost typed while the level is read (#1892)', () => {
+  for (const adjustsInto of [true, false]) {
+    it(`stays, ${adjustsInto ? 'on an adjustment' : 'and the quantity on hand is still filled in'}`, async () => {
+      const { lines, asks, readStock, costGiven } = setup([line('p1')], { adjustsInto })
+      const done = readStock(lines, { prefill: true })
+      lines[0].unitCost = 7
+      costGiven(lines[0])
+      await asks[0].answer([{ productId: 'p1', quantity: 5, avgCost: 3 }])
+      await done
+      expect(lines[0]).toMatchObject({ unitCost: 7, quantity: adjustsInto ? 0 : 5, stockQty: 5 })
+      // Another article on the line: its level's cost again.
+      const again = readStock(lines, { prefill: true })
+      lines[0].quantity = 0
+      await asks[1].answer([{ productId: 'p1', quantity: 5, avgCost: 3 }])
+      await again
+      expect(lines[0].unitCost).toBe(3)
+    })
+  }
 })

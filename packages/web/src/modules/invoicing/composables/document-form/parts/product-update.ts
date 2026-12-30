@@ -5,7 +5,7 @@
 import { watch } from 'vue'
 import { getProduct, listProducts, type Product } from '../../../api/products'
 import { listProductCategories } from '../../../api/product-categories'
-import { cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice } from 'ui-shared/composables/gr-product-update'
+import { cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice } from 'ui-shared/composables/gr-product-update'
 import type { FormState, Line } from './state'
 
 export function useFormProductUpdate(s: FormState) {
@@ -31,17 +31,15 @@ export function useFormProductUpdate(s: FormState) {
   }
 
   /** Load the line's product and stage its current fields and tiers on the line, with their base. */
-  async function seedLineProductUpdate(idx: number, priceAtPick?: number) {
-    const line = form.lines[idx]
-    if (!line?.productId) return
+  async function seedLineProductUpdate(line: Line, priceAtPick?: number) {
+    if (!line.productId) return
     const productId = String(line.productId)
     const priceBefore = priceAtPick ?? line.unitPrice
     const product = await fetchProductForSeed(productId)
     // The line may have been given another product while this one loaded.
     if (!product || String(line.productId) !== productId) return
-    Object.assign(line, seedFromProduct(product, productId))
     // A price typed while the product loaded is its new purchase price, as if typed after.
-    if (line.unitPrice !== priceBefore) cascadePurchasePrice(line, line.unitPrice)
+    seedPicked(line, product, productId, line.unitPrice !== priceBefore ? line.unitPrice : undefined)
   }
 
   /**

@@ -133,6 +133,20 @@ export function seedFromProduct(product: any, productId?: string): Required<Pick
 }
 
 /**
+ * Seed a line whose article was just picked, once the article has loaded. What the person staged in the meantime stays,
+ * as if typed after (#1892): the columns are open while it loads, and a selling price or a price level typed then was
+ * put back to the article's own. `price`: the document's price of the line, when it was typed meanwhile too.
+ */
+export function seedPicked(line: GRLine, product: any, productId: string, price?: number): void {
+  const fields = Object.entries(line.productUpdate || {})
+  const tiers = [...(line.priceTiers || [])]
+  Object.assign(line, seedFromProduct(product, productId))
+  if (price !== undefined) cascadePurchasePrice(line, price)
+  for (const [field, value] of fields) if (value !== undefined) setProductField(line, field, value)
+  for (const tier of tiers) setTierPrice(line, tier.name, tier.finalPrice)
+}
+
+/**
  * A value typed into a product column, kept as typed: a number field is read as a number when the
  * payload is built. Coercing it here would hand the input back „12" while „12." is being typed.
  * A blank one stages nothing for that field.

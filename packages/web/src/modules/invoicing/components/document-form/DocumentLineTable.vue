@@ -231,7 +231,7 @@
                 class="flex-grow-1"
                 @update:model-value="onLinePriceChange(idx, $event)"
                 @update:price-explanation="line.priceExplanation = $event"
-                @chosen="line.pricePinned = true"
+                @chosen="onLinePriceGiven(line)"
               />
               <!-- A credit note (outgoing) and the bills take a typed figure here; on a SALES document only a role
                    that may type a price does (FR-27 `sales-docs.manual-price`): the others pick with the icon. -->
@@ -247,6 +247,7 @@
                 :readonly="!typesPrice"
                 :title="typesPrice ? undefined : $t('invoicing.pricePickOnly')"
                 data-testid="price-plain"
+                @update:model-value="onLinePriceGiven(line)"
                 @change="onLinePriceManualChange(idx)"
               />
             </div>
@@ -367,6 +368,7 @@ const {
   onProductScanned,
   openProductPicker,
   onLinePriceChange,
+  onLinePriceGiven,
   onLinePriceManualChange,
   onLinePriceSelected,
   docPriceEnabled,

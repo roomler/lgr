@@ -3328,6 +3328,8 @@
     "session": "Session",
     "searchProducts": "Search products...",
     "cart": "Cart",
+    "quantityInvalid": "The quantity on line {lines} must be above 0, with at most three decimals. Nothing was sold.",
+    "quantityKept": "The quantity must be above 0. It stays {quantity}.",
     "emptyCart": "Cart is empty",
     "subtotal": "Subtotal",
     "tax": "Tax",

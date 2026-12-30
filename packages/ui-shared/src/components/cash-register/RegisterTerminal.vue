@@ -247,11 +247,12 @@ export interface RegisterLine {
 import { rowKey } from '../../composables/row-key'
 import { formatMoney, intlLocale } from '../../format/format'
 import DecimalField from '../DecimalField.vue'
-import { FISCAL_QTY_DECIMALS, roundTo } from '../../composables/price-precision'
+import { FISCAL_QTY_DECIMALS, formatQtyText, roundTo } from '../../composables/price-precision'
 import { computed, nextTick, onMounted, ref, toRaw, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDisplay } from 'vuetify'
 import { httpClient } from '../../composables/useHttpClient'
+import { useSnackbar } from '../../composables/useSnackbar'
 import TagInput from '../TagInput.vue'
 import PriceSelectButton from '../PriceSelectButton.vue'
 import { tierLabel } from 'config/price-tiers'
@@ -313,6 +314,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const { showSnackbar } = useSnackbar()
 
 /** The app's language as a BCP 47 tag, for the figures the dialog prints. */
 const localeTag = computed(() => intlLocale(String(locale.value)))
@@ -435,8 +437,9 @@ function fmt(n: number, decimals = 2) {
 
 /**
  * #145: a typed quantity. Decimals are allowed (metres, kilograms); zero removes the line, which is
- * what the minus button does at 1; an empty, negative or non-numeric entry goes back to 1 rather
- * than leaving a line the server would refuse.
+ * what the minus button does at 1; an empty or non-numeric entry goes back to 1 rather than leaving
+ * a line the server would refuse. One below 0, or that is 0 at the device's three decimals, is
+ * refused in words and the line keeps what it had (#1892).
  */
 function setQuantity(idx: number, value: unknown) {
   // A number field reports a cleared entry, and one it cannot read, as '': `Number('')` is 0, which
@@ -444,6 +447,10 @@ function setQuantity(idx: number, value: unknown) {
   if (typeof value === 'string' && !value.trim()) value = 1
   const q = Number(value)
   if (q === 0 || (typeof value === 'number' && value <= 0)) { emit('remove', idx); return }
+  if (q < 0 || (q > 0 && roundTo(q, FISCAL_QTY_DECIMALS) === 0)) {
+    showSnackbar(t('pos.quantityKept', { quantity: formatQtyText(Number(props.lines[idx]?.quantity) || 0) }), 'warning')
+    return
+  }
   // A fiscal device takes a quantity to three places (`FISCAL_QTY_DECIMALS`), and every line of the cart goes to one.
   emit('quantity', idx, Number.isFinite(q) && q > 0 ? roundTo(q, FISCAL_QTY_DECIMALS) : 1)
 }
