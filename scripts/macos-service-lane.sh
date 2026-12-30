@@ -139,7 +139,8 @@ echo "ok: the database it left ($left) was ended"
 say "installed again over it: what an administrator put in the data stays an administrator's"
 sudo mkdir -p "$DATA/config"
 echo "# an administrator's" | sudo tee "$DATA/config/api.env" >/dev/null
-sudo $ROOT/installer/lgr-server service install
+said=$(sudo $ROOT/installer/lgr-server service install)
+[[ "$said" != *"another user id"* ]] || fail "its own secret is taken for another's: $said"
 until_true 120 "1.0.1 serves after the install" serves 1.0.1
 [ "$(sudo stat -f %Su "$DATA/config" "$DATA/config/api.env" | sort -u)" = root ] || fail "the install took the administrator's file"
 [ "$(sudo stat -f '%Su %Lp' "$DATA/keys")" = "_lgrserver 700" ] || fail "keys/ is not the service's alone"
@@ -152,4 +153,14 @@ until_true 10 "nothing of it runs" gone
 ls /Library/LaunchDaemons | grep lgrai && fail "a definition stayed"
 sudo test -d "$DATA/db" -a -d "$DATA/keys" || fail "the data went with it"
 sudo du -sh "$DATA/db"
+
+say "a secret bound to another user id is said at the install, and kept"
+KC=/Library/Keychains/System.keychain ITEM=ai.lgrai.server.node-key
+sudo security find-generic-password -s $ITEM -a "$(id -u _lgrserver)" $KC >/dev/null || fail "the secret is not under the service's id, or an uninstall took it"
+sudo security delete-generic-password -s $ITEM $KC >/dev/null || fail "root cannot take the secret out, which is the way out"
+sudo security add-generic-password -s $ITEM -a 12345 -w another $KC
+said=$(sudo $ROOT/installer/lgr-server service install --no-start)
+[[ "$said" == *"bound to another user id"* ]] || fail "the install says nothing of it: $said"
+sudo security find-generic-password -s $ITEM -a 12345 $KC >/dev/null || fail "the install took the secret of another id"
+sudo $ROOT/installer/lgr-server service uninstall
 echo "PASSED"

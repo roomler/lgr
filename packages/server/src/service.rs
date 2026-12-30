@@ -635,6 +635,12 @@ pub mod platform {
         #[cfg(target_os = "macos")]
         {
             use crate::launchd::{helper_plist, live::launchctl, load, plist_of, HELPER_LABEL, LABEL};
+            // Before the definitions: with one there, the next boot starts the server, which would find no
+            // secret and write its node key plain. Root's to make, the service's to read.
+            let uid = id("-u")?;
+            if !crate::keychain::make(uid)? {
+                println!("{}", crate::keychain::anothers_word(USER, uid, data));
+            }
             let clock = &mut crate::helper::Wall(std::time::Instant::now());
             // An installed server is named by its links, so a switch moves them and never the plist.
             let root = crate::install::Root::here();
@@ -648,9 +654,6 @@ pub mod platform {
                     load(&mut launchctl, HELPER_LABEL, &helper, clock)?;
                 }
             }
-            // Before the service's first start, which makes the node key. Root's to make, the service's to read.
-            let uid = std::process::Command::new("/usr/bin/id").args(["-u", USER]).output().context("running id")?;
-            crate::keychain::make(String::from_utf8_lossy(&uid.stdout).trim().parse().context("the service's user has no id")?)?;
             // Not started: launchd loads both at the next boot.
             if start {
                 load(&mut launchctl, LABEL, &plist, clock)?;
@@ -740,6 +743,15 @@ mod tests {
         let install = &source[source.find("    pub fn install(data: &Path, start: bool)").unwrap()..];
         let recursive = install.find("sh(\"chown\", &[\"-R\"").expect("Linux's");
         assert!(install[..recursive].ends_with("#[cfg(not(target_os = \"macos\"))]\n        {\n            "), "never on a Mac");
+    }
+
+    /// macOS: a secret that cannot be made ends the install with no definition written, so no boot starts a
+    /// server without it.
+    #[test]
+    fn the_node_keys_secret_is_made_before_launchd_has_a_definition() {
+        let source = include_str!("service.rs").replace("\r\n", "\n");
+        let install = &source[source.find("    pub fn install(data: &Path, start: bool)").unwrap()..];
+        assert!(install.find("crate::keychain::make(uid)?").unwrap() < install.find("write_plist(&").unwrap());
     }
 
     #[cfg(unix)]

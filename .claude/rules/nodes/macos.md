@@ -30,7 +30,10 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - Exits 7 and 8 (a wrong configuration, a refusal) are started again every 5 s, as on Windows: launchd tells no exit code from another.
 - A rule of an update is never written for macOS: `launchd.rs` answers with an `Observed`, `helper.rs` judges it.
 - ⚠ The keychain's secret is made once and never again: a new one opens no key sealed before. `service uninstall` leaves it, as the data.
-  It is bound to a user id: an account made again under another id is refused, and the server says its key does not open.
+  It is made before a LaunchDaemon is written: a boot without it would write the node key plain.
+- ⚠ It is bound to a user id, which is the item's account. An account made again under another id is refused: the install says so, and
+  the way out (`keychain.rs#anothers_word`): delete the item, move `keys/node.key` away, `service install`, register again. The data
+  keeps the old id too, since an install gives only its folders: a person gives it to the new account, with the server stopped.
 - `cfg(unix)` is macOS too. What asks systemd says `target_os = "linux"`.
 - Lint it from any PC: `cargo clippy --target aarch64-apple-darwin --all-targets`, with a stand-in for `CC_aarch64_apple_darwin` (nothing is
   linked). The tests need a Mac: `gh workflow run server-macos.yml --ref <branch>`, ten times a Linux minute.

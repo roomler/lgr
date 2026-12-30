@@ -7,7 +7,11 @@
 //! same program still reads it, so an update signed ad hoc keeps the key.
 //!
 //! The key itself stays in `keys/node.key`, as on Windows, sealed: another user reads neither, and the
-//! file alone (a copied disk, a backup) opens nowhere else.
+//! file alone (a backup, a copied data folder) opens nowhere else. ⚠ A copy of the whole disk carries the
+//! System keychain and what opens it, as it carries DPAPI's: it opens there.
+//!
+//! The item's account is the user id it is bound to, so an install sees that a secret is another id's
+//! ([`make`]) and says the way out ([`anothers_word`]).
 //!
 //! What a real signing identity would add: the item bound to the identity too, so that another program
 //! running as the service's user is refused as well.
@@ -45,6 +49,35 @@ pub fn open(secret: &Secret, sealed: &[u8]) -> Result<Vec<u8>> {
     Ok(plain.to_vec())
 }
 
+/// Whose the secret in the keychain is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Whose {
+    Nobodys,
+    Ours,
+    /// Bound to another user id: the system hands it to that one alone.
+    Anothers,
+}
+
+/// `there`: whether the keychain holds the item, of the account named or (None) of any.
+pub fn whose(uid: u32, there: &dyn Fn(Option<&str>) -> Result<bool>) -> Result<Whose> {
+    Ok(if there(Some(&uid.to_string()))? {
+        Whose::Ours
+    } else if there(None)? {
+        Whose::Anothers
+    } else {
+        Whose::Nobodys
+    })
+}
+
+/// What an install says of a secret that is another user id's (an account made again), and the way out.
+pub fn anothers_word(user: &str, uid: u32, data: &std::path::Path) -> String {
+    let key = data.join("keys").join("node.key");
+    format!(
+        "The node key's secret in the System keychain is bound to another user id than {user}'s ({uid}), so this server cannot open its node key: it sells on, and its link to lgrai.app stays down. The way out, as root: `security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain`; move \"{}\" away; `lgr-server service install` again; then register the server with lgrai.app again.",
+        key.display()
+    )
+}
+
 /// The secret, for the service's user. `None`: none was made (a server run by hand), or not a Mac.
 #[cfg(not(target_os = "macos"))]
 pub fn secret() -> Result<Option<Secret>> {
@@ -62,7 +95,6 @@ mod mac {
 
     const KEYCHAIN: &[u8] = b"/Library/Keychains/System.keychain\0";
     const SERVICE: &[u8] = b"ai.lgrai.server.node-key";
-    const ACCOUNT: &[u8] = b"_lgrserver";
     const NOT_FOUND: i32 = -25300;
     const GENERIC_PASSWORD: u32 = u32::from_be_bytes(*b"genp");
     const USE_ONLY_UID: u32 = 1;
@@ -114,12 +146,13 @@ mod mac {
         Ok(Keychain(k))
     }
 
+    /// The item is found by its service alone: another user's is refused, never taken for none.
     pub fn secret() -> Result<Option<Secret>> {
         let k = system()?;
         let (mut len, mut data) = (0u32, null_mut());
         // SAFETY: the names carry their lengths; `data` is freed below, once, after it was copied.
         let rc = unsafe {
-            SecKeychainFindGenericPassword(k.0, SERVICE.len() as u32, SERVICE.as_ptr().cast(), ACCOUNT.len() as u32, ACCOUNT.as_ptr().cast(), &mut len, &mut data, null_mut())
+            SecKeychainFindGenericPassword(k.0, SERVICE.len() as u32, SERVICE.as_ptr().cast(), 0, null(), &mut len, &mut data, null_mut())
         };
         match rc {
             0 => {
@@ -132,26 +165,39 @@ mod mac {
         }
     }
 
-    /// Made once, as root, for the user `uid` alone. One that is there stays: a new one would open no
-    /// key sealed before.
-    pub fn make(uid: u32) -> Result<()> {
-        let k = system()?;
+    fn there(k: &Keychain, account: Option<&str>) -> Result<bool> {
+        let account = account.unwrap_or_default();
         let mut item = null();
-        // SAFETY: asks for the item, never for what it holds, which root may not read either.
-        let there = unsafe {
-            SecKeychainFindGenericPassword(k.0, SERVICE.len() as u32, SERVICE.as_ptr().cast(), ACCOUNT.len() as u32, ACCOUNT.as_ptr().cast(), null_mut(), null_mut(), &mut item)
+        // SAFETY: asks for the item, never for what it holds, which root may not read either. An account of
+        // no length is not looked for.
+        let rc = unsafe {
+            let name = if account.is_empty() { null() } else { account.as_ptr().cast() };
+            SecKeychainFindGenericPassword(k.0, SERVICE.len() as u32, SERVICE.as_ptr().cast(), account.len() as u32, name, null_mut(), null_mut(), &mut item)
         };
-        if there == 0 {
-            unsafe { CFRelease(item) };
-            return Ok(());
+        match rc {
+            0 => {
+                unsafe { CFRelease(item) };
+                Ok(true)
+            }
+            NOT_FOUND => Ok(false),
+            rc => bail!("the System keychain could not be searched ({rc})"),
         }
-        if there != NOT_FOUND {
-            bail!("the System keychain could not be searched ({there})");
+    }
+
+    /// Made once, as root, for the user `uid` alone. One that is there stays: a new one would open no
+    /// key sealed before. `false`: the one that is there is another user id's.
+    pub fn make(uid: u32) -> Result<bool> {
+        let k = system()?;
+        match whose(uid, &|account| there(&k, account))? {
+            Whose::Ours => return Ok(true),
+            Whose::Anothers => return Ok(false),
+            Whose::Nobodys => {}
         }
         let mut secret: Secret = [0; SECRET_LEN];
         SystemRandom::new().fill(&mut secret).map_err(|_| anyhow::anyhow!("no randomness for the node key's secret"))?;
-        let attr = |tag: &[u8; 4], value: &'static [u8]| Attribute { tag: u32::from_be_bytes(*tag), length: value.len() as u32, data: value.as_ptr().cast() };
-        let attrs = [attr(b"svce", SERVICE), attr(b"acct", ACCOUNT), attr(b"labl", b"LGR Server node key")];
+        let account = uid.to_string();
+        let attr = |tag: &[u8; 4], value: &[u8]| Attribute { tag: u32::from_be_bytes(*tag), length: value.len() as u32, data: value.as_ptr().cast() };
+        let attrs = [attr(b"svce", SERVICE), attr(b"acct", account.as_bytes()), attr(b"labl", b"LGR Server node key")];
         let list = AttributeList { count: attrs.len() as u32, attr: attrs.as_ptr() };
         // SAFETY: every pointer is to a live local; `access` is released once it was used.
         let rc = unsafe {
@@ -166,7 +212,7 @@ mod mac {
         if rc != 0 {
             bail!("the node key's secret could not be put in the System keychain ({rc})");
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -184,6 +230,18 @@ mod tests {
         for (secret, bytes) in [([2; 32], &sealed[..]), ([1; 32], &cut[..]), ([1; 32], &sealed[..5]), ([1; 32], b"")] {
             assert!(open(&secret, bytes).is_err());
         }
+    }
+
+    /// An account made again under another id: told at the install, and the secret stays.
+    #[test]
+    fn a_secret_of_another_user_id_is_seen_at_the_install() {
+        let holds = |held: Option<&'static str>| move |asked: Option<&str>| Ok(held.is_some_and(|h| asked.is_none_or(|a| a == h)));
+        assert_eq!(whose(499, &holds(None)).unwrap(), Whose::Nobodys);
+        assert_eq!(whose(499, &holds(Some("499"))).unwrap(), Whose::Ours);
+        assert_eq!(whose(499, &holds(Some("498"))).unwrap(), Whose::Anothers);
+        assert!(whose(499, &|_| bail!("-25293")).is_err(), "a refusal is never taken for none");
+        let word = anothers_word("_lgrserver", 499, std::path::Path::new("/data"));
+        assert!(word.contains("security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain") && word.contains("node.key"), "{word}");
     }
 
     /// Run by `scripts/macos-service-lane.sh` as each user in turn, after `service install`: this is not
