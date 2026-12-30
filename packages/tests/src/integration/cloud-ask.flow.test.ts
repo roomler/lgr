@@ -641,6 +641,13 @@ describe('the alarm for a way back, from the health alone', () => {
     }
   })
 
+  it('is told by its mark, where the version was not confirmed and the one gone back to says nothing of it', async () => {
+    const s = await shop('cloudmark')
+    await s.health(FROM, { ...BACK, by: 'handover', confirmedAt: null, goingBack: { left: FROM, to: TO } })
+    await s.health(TO, null)
+    expect(await alarmsOf(s)).toEqual([['way_back', TO]])
+  })
+
   it('is written with the health that shows it: a process that ends after one write loses neither', async () => {
     const s = await shop('cloudonewrite')
     await s.health(FROM, BACK)
