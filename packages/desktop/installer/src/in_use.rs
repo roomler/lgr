@@ -6,7 +6,8 @@
 //!
 //! In `%ProgramData%`: the till's user may write there and nowhere in Program Files, and the installer, SYSTEM, finds it
 //! whether a shell runs or not. ⚠ Anybody may write it, so it is read as a hint and never followed: it holds the length
-//! of the file it speaks of, and one that fits no longer says nothing. All it can do is keep a version longer.
+//! of the file it speaks of, and one that fits no longer says nothing. All it can do is keep a version longer. The
+//! installer only ever reads it: it is written, and removed once the installed version is proven, by the shell.
 #![allow(dead_code)]
 
 use std::fs;
@@ -32,13 +33,50 @@ pub fn say(program_data: &Path, kept: &Path) -> io::Result<()> {
 
 /// ⚠ Anything that cannot be read is no.
 pub fn says(program_data: &Path, kept: &Path) -> bool {
-    let file = file(program_data);
-    let small = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= 20);
-    let said = small.then(|| fs::read_to_string(&file).ok()).flatten().and_then(|t| t.trim().parse::<u64>().ok());
+    let said = read(&file(program_data)).ok().and_then(|t| t.trim().parse::<u64>().ok());
     said.is_some() && said == fs::metadata(kept).ok().map(|m| m.len())
 }
 
-/// The installed version is proven: the next one keeps it.
+/// A small plain file in a plain folder: no link of either is followed, and nothing but a file on a disk is read.
+fn read(file: &Path) -> io::Result<String> {
+    use std::io::Read;
+    // Held until the file is read, so that the folder stays the one that was looked at.
+    let folder = open(file.parent().expect("it has a folder"))?;
+    if !folder.metadata()?.is_dir() {
+        return Err(io::Error::other("its folder is none"));
+    }
+    let file = open(file)?;
+    let what = file.metadata()?;
+    if !what.is_file() || what.len() > 20 {
+        return Err(io::Error::other("it is no small file"));
+    }
+    let mut text = String::new();
+    file.take(20).read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// A link is opened itself, and then is neither a file nor a folder. ⚠ A pipe is not let act as whoever opens it.
+#[cfg(windows)]
+pub(crate) fn open(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem as w;
+    let file = fs::File::options()
+        .read(true)
+        .share_mode(w::FILE_SHARE_READ | w::FILE_SHARE_WRITE)
+        .custom_flags(w::FILE_FLAG_OPEN_REPARSE_POINT | w::FILE_FLAG_BACKUP_SEMANTICS)
+        .security_qos_flags(w::SECURITY_ANONYMOUS)
+        .open(path)?;
+    match unsafe { w::GetFileType(file.as_raw_handle().cast()) } {
+        w::FILE_TYPE_DISK => Ok(file),
+        _ => Err(io::Error::other("it is not on a disk")),
+    }
+}
+#[cfg(not(windows))]
+pub(crate) fn open(path: &Path) -> io::Result<fs::File> {
+    if fs::symlink_metadata(path)?.is_symlink() { Err(io::Error::other("it is a link")) } else { fs::File::open(path) }
+}
+
+/// The installed version is proven: the next one keeps it. ⚠ The shell's alone, with the rights of who is signed in.
 pub fn over(program_data: &Path) -> io::Result<()> {
     match fs::remove_file(file(program_data)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),

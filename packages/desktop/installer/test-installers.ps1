@@ -96,6 +96,18 @@ if ($Real) {
   Check 'with another DLL it is not' (Refused 'Shipped' 'the DLL in it is not' @{ Dll = "$here/target/release/stand-in.exe" })
   Check 'without the fragment it is not' (Refused 'X' 'has no action')
   Check "with the test's own actions it is not" (Refused 'Y' "the test's own actions")
+  # The shipped one with one condition changed.
+  $windows = New-Object -ComObject WindowsInstaller.Installer
+  foreach ($a in 'SameFolder', 'AskShell', 'KeepPlan', 'KeepUndo', 'KeepPrevious', 'KeepCommit', 'InstallExecute', 'ForgetPrevious') {
+    Copy-Item "$Out/Shipped.msi" "$Out/$a.msi" -Force
+    $db = $windows.OpenDatabase("$Out\$a.msi", 1)
+    $view = $db.OpenView("UPDATE ``InstallExecuteSequence`` SET ``Condition`` = 'WIX_UPGRADE_DETECTED OR REMOVE' WHERE ``Action`` = '$a'")
+    $view.Execute() | Out-Null
+    $view.Close() | Out-Null
+    $db.Commit() | Out-Null
+    foreach ($o in $view, $db) { [Runtime.InteropServices.Marshal]::ReleaseComObject($o) | Out-Null }
+    Check "with $a on another condition it is not" (Refused $a "$a runs on another condition")
+  }
 }
 if ($script:failed) { throw "$script:failed check(s) failed" }
 
@@ -103,7 +115,7 @@ if ($script:failed) { throw "$script:failed check(s) failed" }
 $installer = New-Object -ComObject WindowsInstaller.Installer
 foreach ($name in $(if ($Real) { 'RealY' } else { 'Y', 'Yplain' })) {
   $db = $installer.OpenDatabase((Join-Path $Out "$name.msi"), 0)
-  $view = $db.OpenView('SELECT `Sequence`, `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` > 1000 AND `Sequence` < 1700 ORDER BY `Sequence`')
+  $view = $db.OpenView('SELECT `Sequence`, `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` > 0 AND `Sequence` < 1700 ORDER BY `Sequence`')
   $view.Execute()
   "--- $name"
   while ($row = $view.Fetch()) { '{0,5} {1,-24} {2}' -f $row.StringData(1), $row.StringData(2), $row.StringData(3) }
@@ -143,7 +155,7 @@ function Invoke-AsSystem([string]$label, [string]$arguments, [scriptblock]$meanw
   Unregister-ScheduledTask -TaskName $task -Confirm:$false
   "=== $label`: msiexec $arguments -> $code" | Out-Host
   $lines = @(Get-Content $log)
-  $lines | Where-Object { $_ -match 'LGR Desktop: |2613|LogonUser = |was not updated|^Action start .*: (AskShell|Keep\w+|Forget\w+|InstallValidate|InstallExecute|RemoveExistingProducts|InstallFiles|InstallFinalize)\.|Executing op: CustomActionSchedule\(Action=(Keep|Forget|Test)\w+|MainEngineThread is returning|Restart Manager|RESTART MANAGER' } |
+  $lines | Where-Object { $_ -match 'LGR Desktop: |2613|LogonUser = |was not (updated|installed)|^Action start .*: (SameFolder|AskShell|Keep\w+|Forget\w+|InstallValidate|InstallExecute|RemoveExistingProducts|InstallFiles|InstallFinalize)\.|Executing op: CustomActionSchedule\(Action=(Keep|Forget|Test)\w+|MainEngineThread is returning|Restart Manager|RESTART MANAGER' } |
     ForEach-Object { '  | ' + $_.Substring(0, [Math]::Min(210, $_.Length)) } | Out-Host
   [pscustomobject]@{ Code = $code; Lines = $lines }
 }
@@ -261,11 +273,36 @@ Check 'Z is installed, and says that X stays' ($run.Code -in 0, 3010 -and (At $r
 Check "X, the one that works, is still in previous\ (which holds $(Kept)), and still runs" ((Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe' -and -not $back.HasExited)
 $back | Where-Object { -not $_.HasExited } | Stop-Process -Force
 Start-Sleep 1
+
+# A repair by SYSTEM, with what an upgrade's actions run on: they are an install's alone.
+$before = (Get-ChildItem $folder -Recurse -File | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n"
+$run = Invoke-AsSystem 'repair' "/fa `"$Out\Z.msi`" WIX_UPGRADE_DETECTED={00000000-0000-0000-0000-000000000001}"
+Check 'a repair asks nobody, keeps nothing and forgets nothing' ($run.Code -eq 0 -and (At $run 'Action start .*: InstallFiles') -ge 0 -and (At $run 'Action start .*: (SameFolder|AskShell|Keep\w+|Forget\w+)\.') -lt 0)
+Check 'and changes no file' ($before -eq ((Get-ChildItem $folder -Recurse -File | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }) -join "`n"))
+
+$word = Get-Content -Raw (Join-Path $says.FullName 'runs-previous')
 $run = Invoke-AsSystem 'uninstall-again' "/x `"$Out\Z.msi`""
 Check 'an uninstall leaves nothing again' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '')
 
+Check 'and touches nothing of the shell''s own in ProgramData' ((Get-Content -Raw (Join-Path $says.FullName 'runs-previous')) -ceq $word)
+Remove-Item (Join-Path $says.FullName 'runs-previous')
+
+# Where it goes: where the version installed is, and only under Program Files.
+$elsewhere = 'C:\b59 tills\LGR'
+$run = Invoke-AsSystem 'y-first-elsewhere' "/i `"$Out\Y.msi`" INSTALLDIR=`"$elsewhere`""
+Check 'a first install outside Program Files is refused in words' ($run.Code -eq 1603 -and (At $run 'was not installed, and nothing was changed: .*only under C:\\Program Files, not in C:\\b59 tills\\LGR') -ge 0 -and -not (Test-Path $elsewhere) -and (Registered) -eq '')
+$run = Invoke-AsSystem 'x-elsewhere' "/i `"$Out\X.msi`" INSTALLDIR=`"$elsewhere`""
+$run = Invoke-AsSystem 'y-over-x-elsewhere' "/i `"$Out\Y.msi`""
+Check 'and so is Y over an X there, which is left as it was' ($run.Code -eq 1603 -and (At $run 'was not installed, and nothing was changed: the version installed is in C:\\b59 tills\\LGR') -ge 0 -and (Same "$elsewhere\lgr-desktop.exe" 'X') -and (Registered) -eq '0.0.1' -and -not (Test-Path $folder))
+$run = Invoke-AsSystem 'x-elsewhere-uninstall' "/x `"$Out\X.msi`""
+$chosen = Join-Path $env:ProgramFiles 'Tills\LGR'
+$run = Invoke-AsSystem 'x-chosen' "/i `"$Out\X.msi`" INSTALLDIR=`"$chosen`""
+$run = Invoke-AsSystem 'y-over-x-chosen' "/i `"$Out\Y.msi`""
+Check 'over an X in a folder of its own under Program Files, Y goes there and keeps X there' ($run.Code -eq 0 -and (Same "$chosen\lgr-desktop.exe" 'Y') -and (Same "$chosen\previous\lgr-desktop.exe" 'X') -and (Registered) -eq '0.0.2' -and -not (Test-Path $folder))
+$run = Invoke-AsSystem 'y-chosen-uninstall' "/x `"$Out\Y.msi`""
+Check 'and an uninstall leaves nothing there' ($run.Code -eq 0 -and -not (Test-Path $chosen) -and (Registered) -eq '')
+
 # Killed midway: Y is gone, and Z's file is not there yet. As after a cut of the power.
-Check 'the uninstall took the word of a till gone back with it' (-not (Test-Path (Join-Path $says.FullName 'runs-previous')))
 $hang = New-Item -ItemType File -Force (Join-Path $public.FullName 'hang')
 $run = Invoke-AsSystem 'x-third' "/i `"$Out\X.msi`""
 $run = Invoke-AsSystem 'y-third' "/i `"$Out\Y.msi`""
@@ -291,6 +328,36 @@ $run = Invoke-AsSystem 'z-after-the-cut' "/i `"$Out\Z.msi`""
 Check 'the install run again brings Z, and Y stays in previous\' ($run.Code -in 0, 3010 -and (Same $exe 'Z') -and (Same $previous 'Y') -and (Registered) -eq '0.0.3')
 Check 'with no line left' (-not (Net))
 $back | Where-Object { -not $_.HasExited } | Stop-Process -Force
+Start-Sleep 1
+
+# The same a moment later: Z's own file is there, and its install is not done.
+$run = Invoke-AsSystem 'uninstall-after-the-cut' "/x `"$Out\Z.msi`""
+$run = Invoke-AsSystem 'x-fourth' "/i `"$Out\X.msi`""
+$hang = New-Item -ItemType File -Force (Join-Path $public.FullName 'hang-after')
+$run = Invoke-AsSystem 'y-cut-after-its-file' "/i `"$Out\Y.msi`" LGR_TEST_HANG=1" {
+  $until = (Get-Date).AddSeconds(60)
+  while (-not (Get-Process ping -ErrorAction SilentlyContinue) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+  Start-Sleep 1
+  Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 2
+}
+"  the disk holds: $(@(Get-ChildItem $folder -Recurse -Name) -join ', '); registered: $(Registered)"
+Check 'an installer ended after its own file leaves Y there, and X whole in previous\' ((Same $exe 'Y') -and (Same $previous 'X'))
+Check 'it had said that the line for a cut is on the disk' ((At $run 'KeepPrevious: kept .*, with the line for a cut on the disk') -ge 0 -and [bool](Net))
+Remove-Item $hang.FullName
+Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -Force
+$run = Invoke-AsSystem 'y-again-after-its-file' "/i `"$Out\Y.msi`""
+"  after it: $(@(Get-ChildItem $folder -Recurse -Name) -join ', '); registered: $(Registered)"
+Check 'the install run again brings Y, and X, the one that works, is still in previous\, alone' ($run.Code -in 0, 3010 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe' -and (Registered) -eq '0.0.2' -and -not (Net))
+
+# A person with no administrator's rights in the installer, as after a double click.
+$log = Join-Path $public.FullName 'z-by-the-till.log'
+$p = Start-Process msiexec.exe -ArgumentList "/i `"$Out\Z.msi`" /qn /norestart /l*v `"$log`"" -Credential $till -WorkingDirectory $public.FullName -PassThru -Wait
+"=== z-by-the-till -> $($p.ExitCode)"
+$lines = @(Get-Content $log -ErrorAction SilentlyContinue)
+$lines | Where-Object { $_ -match 'LGR Desktop|error|Action start .*(SameFolder|AskShell)|MainEngineThread is returning' } | Select-Object -Last 15 | ForEach-Object { '  | ' + $_.Substring(0, [Math]::Min(330, $_.Length)) }
+Check 'an installer started with a standard user''s rights changes nothing' ($p.ExitCode -ne 0 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Registered) -eq '0.0.2')
+"  the words of a double click: $(if ($lines -match 'A double click is not enough') { 'seen' } else { 'NOT seen, Windows refused it before' })"
 
 # How long it takes on a slow PC: a program as large as a real one, and four times as much work as the PC has cores for.
 $shell = Start-Till $exe 'yes'

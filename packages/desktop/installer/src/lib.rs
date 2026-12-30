@@ -4,6 +4,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod ask;
+mod folder;
 mod in_use;
 mod keep;
 #[cfg(windows)]

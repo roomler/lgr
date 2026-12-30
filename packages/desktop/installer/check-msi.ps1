@@ -24,7 +24,7 @@ function Rows([string]$sql, [int]$columns) {
 try {
   # What each entry of the DLL is run as: 1 = from the Binary table, 0x40 its failure is passed over, 0x400 deferred,
   # 0x100 at the rollback, 0x200 at the commit, 0x800 as SYSTEM.
-  $types = [ordered]@{ AskShell = 1; KeepPlan = 1; KeepUndo = 3393; KeepPrevious = 3073; KeepCommit = 3649; ForgetPrevious = 3649 }
+  $types = [ordered]@{ SameFolder = 1; AskShell = 1; KeepPlan = 1; KeepUndo = 3393; KeepPrevious = 3073; KeepCommit = 3649; ForgetPrevious = 3649 }
   $actions = @{}
   foreach ($a in Rows 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`' 4) { $actions[$a[0]] = $a }
   foreach ($a in $types.Keys) {
@@ -36,15 +36,17 @@ try {
   $at = @{}
   foreach ($r in Rows 'SELECT `Action`, `Sequence`, `Condition` FROM `InstallExecuteSequence`' 3) { $at[$r[0]] = $r }
   # Before InstallValidate nothing is changed and no program is closed; X is removed only once it is kept.
-  foreach ($order in @('AskShell', 'InstallValidate'), @('KeepPlan', 'InstallInitialize', 'KeepUndo', 'KeepPrevious', 'KeepCommit', 'InstallExecute', 'RemoveExistingProducts', 'InstallFiles', 'InstallFinalize'), @('ForgetPrevious', 'InstallFinalize')) {
+  foreach ($order in @('FindRelatedProducts', 'AppSearch', 'SameFolder', 'CostInitialize'), @('AskShell', 'InstallValidate'), @('KeepPlan', 'InstallInitialize', 'KeepUndo', 'KeepPrevious', 'KeepCommit', 'InstallExecute', 'RemoveExistingProducts', 'InstallFiles', 'InstallFinalize'), @('ForgetPrevious', 'InstallFinalize')) {
     foreach ($a in $order) { if (-not $at[$a]) { Refuse "$a does not run at all" } }
     for ($i = 1; $i -lt $order.Count; $i++) {
       if ([int]$at[$order[$i - 1]][1] -ge [int]$at[$order[$i]][1]) { Refuse "$($order[$i - 1]) runs after $($order[$i])" }
     }
   }
-  foreach ($a in 'AskShell', 'KeepUndo', 'KeepPrevious', 'KeepCommit', 'InstallExecute') {
-    if ($at[$a][2] -ne 'WIX_UPGRADE_DETECTED') { Refuse "$a runs on another condition: $($at[$a][2])" }
-  }
+  # An install and an uninstall run them, a repair none. ForgetPrevious empties previous\: never in an upgrade.
+  $upgrade = 'WIX_UPGRADE_DETECTED AND NOT Installed'
+  $when = @{ SameFolder = 'NOT Installed'; KeepPlan = "($upgrade) OR REMOVE=`"ALL`""; ForgetPrevious = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' }
+  foreach ($a in 'AskShell', 'KeepUndo', 'KeepPrevious', 'KeepCommit', 'InstallExecute') { $when[$a] = $upgrade }
+  foreach ($a in $when.Keys) { if ($at[$a][2] -cne $when[$a]) { Refuse "$a runs on another condition: $($at[$a][2])" } }
   $properties = @{}
   foreach ($p in Rows 'SELECT `Property`, `Value` FROM `Property`' 2) { $properties[$p[0]] = $p[1] }
   if ($properties.MSIRESTARTMANAGERCONTROL -ne 'Disable') { Refuse 'Windows would close the till for it (MSIRESTARTMANAGERCONTROL)' }

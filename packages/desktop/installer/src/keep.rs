@@ -47,12 +47,16 @@ pub enum Did {
 }
 
 /// Copies the installed program of X (`from`) to `previous\`. `runs`: whether the till runs the program there now
-/// (`in_use.rs`).
-pub fn keep(from: &Path, install_dir: &Path, runs: impl Fn(&Path) -> bool) -> io::Result<Did> {
+/// (`in_use.rs`). `through`: [`on_disk`].
+pub fn keep(from: &Path, install_dir: &Path, runs: impl Fn(&Path) -> bool, through: impl Fn(&Path) -> io::Result<()>) -> io::Result<Did> {
     if !from.is_file() {
         return Ok(Did::Nothing);
     }
     let kept = Kept::of(install_dir);
+    // ⚠ An install that was cut off after it had kept X, and is gone on with: what is installed by now may be Y itself.
+    if kept.program().is_file() && (kept.part("old").exists() || kept.part("first").exists()) {
+        return Ok(Did::Kept);
+    }
     fs::create_dir_all(&kept.dir)?;
     // Left by an install that was cut off: its version kept before is the one to go on from.
     if kept.part("old").exists() {
@@ -70,6 +74,8 @@ pub fn keep(from: &Path, install_dir: &Path, runs: impl Fn(&Path) -> bool) -> io
         return Ok(Did::Stays);
     }
     fs::copy(from, kept.part("new"))?;
+    // ⚠ Before its name says that it is whole, and before X is removed: the power may go in between.
+    through(&kept.part("new"))?;
     if kept.program().exists() {
         fs::rename(kept.program(), kept.part("old"))?;
     } else {
@@ -79,9 +85,18 @@ pub fn keep(from: &Path, install_dir: &Path, runs: impl Fn(&Path) -> bool) -> io
     Ok(Did::Kept)
 }
 
-/// The install failed: `previous\` as it was before [`keep`], however far that came.
-pub fn undo(install_dir: &Path) -> io::Result<()> {
+/// Windows writes a file's bytes some seconds after the program that wrote them: this returns once they are on the disk.
+pub fn on_disk(file: &Path) -> io::Result<()> {
+    fs::File::options().write(true).open(file)?.sync_all()
+}
+
+/// The install failed: `previous\` as it was before [`keep`], however far that came. `false`: nothing was changed, since
+/// no program is installed and the one kept is all this till has (an install that was cut off, then failed again).
+pub fn undo(install_dir: &Path) -> io::Result<bool> {
     let kept = Kept::of(install_dir);
+    if kept.program().is_file() && !install_dir.join(PROGRAM).is_file() {
+        return Ok(false);
+    }
     remove(&kept.part("new"))?;
     if kept.part("old").exists() {
         fs::rename(kept.part("old"), kept.program())?;
@@ -91,7 +106,7 @@ pub fn undo(install_dir: &Path) -> io::Result<()> {
     }
     // Only when it is empty.
     let _ = fs::remove_dir(&kept.dir);
-    Ok(())
+    Ok(true)
 }
 
 /// The install is done: the version kept before goes.
@@ -121,7 +136,7 @@ mod tests {
     use crate::in_use;
 
     fn keep(from: &Path, install_dir: &Path) -> io::Result<Did> {
-        super::keep(from, install_dir, |_| false)
+        super::keep(from, install_dir, |_| false, on_disk)
     }
 
     #[test]
@@ -130,8 +145,8 @@ mod tests {
         let data = t.0.join("data");
         let kept = t.0.join(FOLDER).join(PROGRAM);
         let next = |version: &str, failed: bool| {
-            let did = super::keep(&t.installed(version), &t.0, |p| in_use::says(&data, p)).unwrap();
-            if failed { undo(&t.0) } else { commit(&t.0) }.unwrap();
+            let did = super::keep(&t.installed(version), &t.0, |p| in_use::says(&data, p), on_disk).unwrap();
+            if failed { undo(&t.0).map(|_| ()) } else { commit(&t.0) }.unwrap();
             did
         };
         assert_eq!(next("X, which works", false), Did::Kept);
@@ -162,6 +177,27 @@ mod tests {
             assert!(!in_use::says(&t.0, &kept), "{text}");
         }
         assert!(in_use::say(&t.0, &t.0.join("none")).is_err());
+    }
+
+    /// The folder is the shell's, and the installer reads one file in it.
+    #[cfg(windows)]
+    #[test]
+    fn a_word_behind_a_link_or_in_no_file_is_not_read() {
+        let t = Till::new("link");
+        let kept = t.installed("X");
+        let (there, here) = (t.0.join("elsewhere"), t.0.join("data"));
+        in_use::say(&there, &kept).unwrap();
+        assert!(in_use::says(&there, &kept));
+        fs::create_dir_all(&here).unwrap();
+        let link = here.join("LGR Desktop");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(there.join("LGR Desktop")).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(fs::read_to_string(link.join("runs-previous")).unwrap(), "1", "the link leads there");
+        assert!(!in_use::says(&here, &kept));
+        fs::remove_dir(&link).unwrap();
+        fs::create_dir_all(link.join("runs-previous")).unwrap();
+        assert!(!in_use::says(&here, &kept), "a folder in its place");
+        assert!(in_use::open(Path::new(r"\\.\NUL")).is_err(), "no file of a disk");
     }
 
     struct Till(PathBuf);
@@ -239,6 +275,68 @@ mod tests {
         fs::write(t.0.join(FOLDER).join(format!("{PROGRAM}.new")), "half").unwrap();
         keep(&t.installed("Y"), &t.0).unwrap();
         undo(&t.0).unwrap();
+        assert_eq!(t.previous(), only("X"));
+    }
+
+    #[test]
+    fn an_install_cut_off_after_its_own_file_keeps_x_when_it_is_run_again() {
+        for older in [None, Some("W")] {
+            let t = Till::new(&format!("again-{}", older.is_some()));
+            if let Some(w) = older {
+                keep(&t.installed(w), &t.0).unwrap();
+                commit(&t.0).unwrap();
+            }
+            keep(&t.installed("X"), &t.0).unwrap();
+            // Y's file is there, the power goes, and Windows goes on with the install.
+            assert_eq!(keep(&t.installed("Y"), &t.0).unwrap(), Did::Kept);
+            commit(&t.0).unwrap();
+            assert_eq!(t.previous(), only("X"), "older: {older:?}");
+            // And the next one keeps Y, as ever.
+            keep(&t.0.join(PROGRAM), &t.0).unwrap();
+            commit(&t.0).unwrap();
+            assert_eq!(t.previous(), only("Y"));
+        }
+    }
+
+    #[test]
+    fn an_undo_never_takes_the_only_program_of_a_till() {
+        for older in [None, Some("W")] {
+            let t = Till::new(&format!("only-{}", older.is_some()));
+            if let Some(w) = older {
+                keep(&t.installed(w), &t.0).unwrap();
+                commit(&t.0).unwrap();
+            }
+            keep(&t.installed("X"), &t.0).unwrap();
+            fs::remove_file(t.0.join(PROGRAM)).unwrap();
+            assert_eq!(keep(&t.0.join(PROGRAM), &t.0).unwrap(), Did::Nothing);
+            assert!(!undo(&t.0).unwrap());
+            assert_eq!(fs::read_to_string(t.0.join(FOLDER).join(PROGRAM)).unwrap(), "X");
+            // The next install that is done leaves that one alone.
+            t.installed("Y");
+            commit(&t.0).unwrap();
+            assert_eq!(t.previous(), only("X"));
+        }
+    }
+
+    #[test]
+    fn what_is_kept_is_on_the_disk_before_it_takes_its_name() {
+        let t = Till::new("through");
+        keep(&t.installed("W"), &t.0).unwrap();
+        commit(&t.0).unwrap();
+        let seen = std::cell::RefCell::new(vec![]);
+        let x = t.installed("X");
+        super::keep(&x, &t.0, |_| false, |file| {
+            seen.borrow_mut().push((file.to_path_buf(), t.previous()));
+            on_disk(file)
+        })
+        .unwrap();
+        let new = format!("{PROGRAM}.new");
+        assert_eq!(*seen.borrow(), [(t.0.join(FOLDER).join(&new), vec![(PROGRAM.into(), "W".into()), (new, "X".into())])]);
+        commit(&t.0).unwrap();
+        // One that cannot be written through is an install that fails, and nothing is lost.
+        let y = t.installed("Y");
+        assert!(super::keep(&y, &t.0, |_| false, |_| Err(io::Error::other("the disk"))).is_err());
+        assert!(undo(&t.0).unwrap());
         assert_eq!(t.previous(), only("X"));
     }
 

@@ -219,6 +219,15 @@ fn held_while_the_till_sells_and_75_seconds_after_a_command() {
 #[test]
 fn both_ends_meet_in_the_objects() {
     use super::windows::*;
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::CreateEventW};
+    // Anybody's object of another kind under that name: no installer for the shell, and no installer goes on beside it.
+    let name: Vec<u16> = INSTALLER.encode_utf16().chain(Some(0)).collect();
+    let other = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+    assert!(!other.is_null());
+    let (there, raised) = (Ask::there(), Ask::raise("0.2.0").map(|_| ()));
+    unsafe { CloseHandle(other) };
+    assert!(!there && raised.is_err(), "{there} {raised:?}");
+    assert!(!Ask::there());
     // A section in Global\ needs a right that a standard user does not have: an installer has it.
     let Ok(ask) = Ask::raise("0.2.0") else { return };
     assert!(Ask::raise("0.3.0").is_err(), "never taken over");
@@ -229,6 +238,15 @@ fn both_ends_meet_in_the_objects() {
     drop(shell);
     drop(ask);
     assert!(Ask::open().is_none(), "gone with the installer");
+}
+
+#[test]
+fn an_installer_with_no_right_to_ask_says_how_it_is_started() {
+    let no_right = could_not_ask(r"Global\LgrDesktopInstaller: error 5");
+    assert!(no_right.contains("A double click is not enough") && no_right.contains("Run as administrator") && !no_right.contains("Try again later"), "{no_right}");
+    for other in [r"Global\LgrDesktopInstaller: error 6", r"Global\LgrDesktopInstaller is there already"] {
+        assert!(could_not_ask(other).ends_with("Try again later"), "{other}");
+    }
 }
 
 // --- the wait after "go on" ---

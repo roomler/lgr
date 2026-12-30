@@ -1,8 +1,11 @@
-//! The actions as Windows Installer calls them. `AskShell` and `KeepPlan` are immediate: the first runs before
-//! anything is changed, and only an immediate action can read the properties. The others run in the script, as SYSTEM,
-//! with the folders `KeepPlan` wrote down for them.
+//! The actions as Windows Installer calls them. `SameFolder`, `AskShell` and `KeepPlan` are immediate: the first two run
+//! before anything is changed, and only an immediate action can read the properties. The others run in the script, as
+//! SYSTEM, with the folders `KeepPlan` wrote down for them.
+//!
+//! ⚠ As SYSTEM nothing is written, moved or removed but in a folder of its own under Program Files (`folder.rs`), and
+//! its one line in the machine's registry (`net.rs`).
 
-use crate::{ask, in_use, keep, net};
+use crate::{ask, folder, in_use, keep, net};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -88,18 +91,18 @@ static ASKING: Mutex<Option<ask::windows::Ask>> = Mutex::new(None);
 /// The look, then the question. `Err`: the words for whoever reads the log or sits at the screen.
 fn free(install: MSIHANDLE) -> Result<(), String> {
     if ask::windows::sells() {
-        return Err("this till sells now, or a document printed on it a moment ago".into());
+        return Err("this till sells now, or a document printed on it a moment ago. Try again later".into());
     }
     let version = property(install, "ProductVersion").unwrap_or_default();
     // ⚠ With no right to make it, nobody can say whether a shell runs: no going on.
-    let asking = ask::windows::Ask::raise(&version).map_err(|e| format!("LGR Desktop could not be asked ({e}). Run the installer as an administrator"))?;
+    let asking = ask::windows::Ask::raise(&version).map_err(|e| ask::could_not_ask(&e))?;
     match ask::wait(asking.word(), &Steady(Instant::now())) {
         ask::Installer::GoesOn { shell } => {
             say(install, if shell { "the shell says go on" } else { "no shell answers, going on" });
             *ASKING.lock().unwrap_or_else(|e| e.into_inner()) = Some(asking);
             Ok(())
         }
-        ask::Installer::TriesLater(why) => Err(why.into()),
+        ask::Installer::TriesLater(why) => Err(format!("{why}. Try again later")),
     }
 }
 
@@ -107,13 +110,36 @@ fn free(install: MSIHANDLE) -> Result<(), String> {
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "system" fn AskShell(install: MSIHANDLE) -> u32 {
-    match std::panic::catch_unwind(|| free(install)).unwrap_or_else(|_| Err("LGR Desktop could not be asked".into())) {
+    before(install, "updated", free)
+}
+
+/// A look before anything is changed: its refusal is the installer's end, in words.
+fn before(install: MSIHANDLE, not: &str, look: fn(MSIHANDLE) -> Result<(), String>) -> u32 {
+    match std::panic::catch_unwind(|| look(install)).unwrap_or_else(|_| Err("its installer failed".into())) {
         Ok(()) => ERROR_SUCCESS,
         Err(why) => {
-            tell(install, INSTALLMESSAGE_ERROR | MB_ICONERROR, &format!("LGR Desktop was not updated, and nothing was changed: {why}. Try again later."));
+            tell(install, INSTALLMESSAGE_ERROR | MB_ICONERROR, &format!("LGR Desktop was not {not}, and nothing was changed: {why}."));
             ERROR_INSTALL_FAILURE
         }
     }
+}
+
+/// `DllEntry="SameFolder"`: before Windows Installer settles its folders. ⚠ The template takes INSTALLDIR from the
+/// registry of the ACCOUNT that installs, so SYSTEM would put Y elsewhere than a person put X.
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn SameFolder(install: MSIHANDLE) -> u32 {
+    before(install, "installed", |install| {
+        let x = property(install, "WIX_UPGRADE_DETECTED").unwrap_or_default().split(';').find_map(location);
+        match folder::choose(&folder::program_files()?, x, property(install, "INSTALLDIR").map(PathBuf::from))? {
+            Some(dir) if !set_property(install, "INSTALLDIR", &dir.display().to_string()) => Err(format!("its folder {} cannot be set", dir.display())),
+            Some(dir) => {
+                say(install, &format!("it goes where the version installed is, {}", dir.display()));
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    })
 }
 
 /// No path holds a `|`.
@@ -125,7 +151,6 @@ fn plan(install: MSIHANDLE) -> u32 {
     // An uninstall: where this product is, whatever INSTALLDIR says today.
     let own = property(install, "ProductCode").and_then(|p| location(&p)).unwrap_or_else(|| PathBuf::from(&to));
     let old = property(install, "WIX_UPGRADE_DETECTED").unwrap_or_default();
-    // X may be in another folder than Y: installed by a person who chose one.
     let from = old.split(';').find_map(location).unwrap_or_else(|| PathBuf::from(&to)).join(keep::PROGRAM);
     say(install, &format!("the version installed is {} at {}, kept in {to}{}", if old.is_empty() { "none" } else { &old }, from.display(), keep::FOLDER));
     let keep = format!("{}|{to}", from.display());
@@ -134,6 +159,12 @@ fn plan(install: MSIHANDLE) -> u32 {
         && set_property(install, "KeepCommit", &to)
         && set_property(install, "ForgetPrevious", &own.display().to_string());
     if set { ERROR_SUCCESS } else { ERROR_INSTALL_FAILURE }
+}
+
+/// ⚠ First in each action that runs as SYSTEM and touches a file.
+fn ours(dir: &str) -> Result<&Path, String> {
+    let files = folder::program_files()?;
+    if folder::under(&files, Path::new(dir)) { Ok(Path::new(dir)) } else { Err(format!("{dir} is not under {}", files.display())) }
 }
 
 /// A panic must not unwind into msiexec.
@@ -162,18 +193,20 @@ pub extern "system" fn KeepPlan(install: MSIHANDLE) -> u32 {
 #[no_mangle]
 pub extern "system" fn KeepPrevious(install: MSIHANDLE) -> u32 {
     guarded(install, "KeepPrevious", |data| {
+        let (from, to) = data.split_once('|').ok_or("its folders cannot be read")?;
+        let to = ours(to)?;
+        ours(from)?;
         // ⚠ First: from here no till sells, or a shell took its word back and nothing is changed.
         let asking = ask::windows::Ask::open().ok_or("its object is gone, so no till can be told")?;
         ask::begins(asking.word()).map_err(|stands| format!("the till did not wait any longer, and nothing was changed ({stands:?}). Try again later"))?;
         drop(asking);
-        let (from, to) = data.split_once('|').ok_or("its folders cannot be read")?;
         // ⚠ A folder it cannot be written for is no reason to refuse the install.
-        let net = net::arm(Path::new(to)).map_or_else(|e| format!(", and NO till starts by itself after a cut: {e}"), |()| String::new());
+        let net = net::arm(to).map_or_else(|e| format!(", and NO till starts by itself after a cut: {e}"), |()| ", with the line for a cut on the disk".into());
         let runs = |kept: &Path| in_use::program_data().is_some_and(|dir| in_use::says(&dir, kept));
-        match keep::keep(Path::new(from), Path::new(to), runs) {
+        match keep::keep(Path::new(from), to, runs, keep::on_disk) {
             Ok(keep::Did::Kept) => Ok(format!("kept {from}{net}")),
             Ok(keep::Did::Nothing) => Ok(format!("nothing to keep, no {from}")),
-            Ok(keep::Did::Stays) => Ok(format!("this till runs the version in {to}{}, so that one stays", keep::FOLDER)),
+            Ok(keep::Did::Stays) => Ok(format!("this till runs the version in {}, so that one stays", to.join(keep::FOLDER).display())),
             Err(e) => Err(e.to_string()),
         }
     })
@@ -183,7 +216,10 @@ pub extern "system" fn KeepPrevious(install: MSIHANDLE) -> u32 {
 #[no_mangle]
 pub extern "system" fn KeepUndo(install: MSIHANDLE) -> u32 {
     guarded(install, "KeepUndo", |to| {
-        keep::undo(Path::new(to)).map_err(|e| e.to_string())?;
+        // ⚠ With its line for the next sign-in.
+        if !keep::undo(ours(to)?).map_err(|e| e.to_string())? {
+            return Ok("no program is installed, so the version kept stays".into());
+        }
         net::disarm().map(|()| "as it was".into())
     })
 }
@@ -192,8 +228,11 @@ pub extern "system" fn KeepUndo(install: MSIHANDLE) -> u32 {
 #[no_mangle]
 pub extern "system" fn KeepCommit(install: MSIHANDLE) -> u32 {
     guarded(install, "KeepCommit", |to| {
+        let to = ours(to)?;
+        // Before the line for a cut goes: Y too is whole on the disk by then. One that cannot be opened now is no failure.
+        let whole = keep::on_disk(&to.join(keep::PROGRAM)).map_or_else(|e| format!(", but Y is not on the disk for sure: {e}"), |()| String::new());
         net::disarm()?;
-        keep::commit(Path::new(to)).map(|()| "done".into()).map_err(|e| e.to_string())
+        keep::commit(to).map(|()| format!("done{whole}")).map_err(|e| e.to_string())
     })
 }
 
@@ -202,9 +241,7 @@ pub extern "system" fn KeepCommit(install: MSIHANDLE) -> u32 {
 pub extern "system" fn ForgetPrevious(install: MSIHANDLE) -> u32 {
     guarded(install, "ForgetPrevious", |own| {
         net::disarm()?;
-        if let Some(dir) = in_use::program_data() {
-            in_use::over(&dir).map_err(|e| e.to_string())?;
-        }
-        keep::forget(Path::new(own)).map(|()| "gone".into()).map_err(|e| e.to_string())
+        // The till's word in ProgramData stays: a number that means nothing without the program it was said of.
+        keep::forget(ours(own)?).map(|()| "gone".into()).map_err(|e| e.to_string())
     })
 }

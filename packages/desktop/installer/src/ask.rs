@@ -105,6 +105,17 @@ pub fn wait(word: &AtomicU32, clock: &dyn Clock) -> Installer {
     }
 }
 
+/// The words when its object could not be made. ⚠ An action of this kind has the rights of whoever started the installer,
+/// and Windows asks for more only later: a double click never has them, not an administrator's either.
+pub fn could_not_ask(error: &str) -> String {
+    if error.ends_with("error 5") {
+        return format!(
+            "LGR Desktop runs or may run here, and this installer has not the rights to ask it ({error}). A double click is not enough: open a command prompt with \"Run as administrator\" and start it there (msiexec /i and the name of this file), or install it with your management tool"
+        );
+    }
+    format!("LGR Desktop could not be asked, as another installer or program is in the way ({error}). Try again later")
+}
+
 /// Right before the installer's first change. ⚠ An error: a shell took its word back, or the word cannot be read, and
 /// nothing may be changed. It decides against [`take_back`] in one step: files are changed, or the till sells.
 pub fn begins(word: &AtomicU32) -> Result<(), State> {
@@ -261,7 +272,7 @@ pub mod windows {
     //! The objects. ⚠ `Global\` on both, and neither depends on who made it: any answer but "there is no such object"
     //! counts as "there is one".
     use super::{AtomicU32, State};
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::System::Memory::{
@@ -365,11 +376,12 @@ pub mod windows {
             Self::map(Handle(handle)).ok()
         }
 
-        /// Whether one is there. ⚠ Any error but "not found" is one that is there.
+        /// Whether one is there. ⚠ Any error but "not found" is one that is there, or the name is another kind of
+        /// object's: no installer goes on beside that one, as it cannot make its own.
         pub fn there() -> bool {
             let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide(INSTALLER).as_ptr()) };
             if handle.is_null() {
-                return unsafe { GetLastError() } != ERROR_FILE_NOT_FOUND;
+                return !matches!(unsafe { GetLastError() }, ERROR_FILE_NOT_FOUND | ERROR_INVALID_HANDLE);
             }
             drop(Handle(handle));
             true

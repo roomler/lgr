@@ -14,9 +14,11 @@
 
   and an install that fails later still rolls back X, and previous\ with it (`test-installers.ps1` shows all of it).
 
-  Before all of it, AskShell: it ends the install with "try later" while the till sells, and asks a shell that runs
+  Before all of it, SameFolder: Y goes where X is, and only under Program Files. Then AskShell: it ends the install with "try later" while the till sells, and asks a shell that runs
   (`src/ask.rs`). ⚠ Before InstallValidate, not only before InstallInitialize: InstallValidate is where Windows
   Installer closes the programs that hold its files.
+
+  ⚠ All of it belongs to an install and to an uninstall, never to a repair (`NOT Installed`).
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
@@ -26,6 +28,7 @@
     <Property Id="REBOOT" Value="ReallySuppress" />
 
     <Binary Id="LgrDesktopMsi" SourceFile="$(sys.SOURCEFILEDIR)..\target\release\lgr_desktop_msi.dll" />
+    <CustomAction Id="SameFolder" BinaryKey="LgrDesktopMsi" DllEntry="SameFolder" Execute="immediate" Return="check" />
     <CustomAction Id="AskShell" BinaryKey="LgrDesktopMsi" DllEntry="AskShell" Execute="immediate" Return="check" />
     <CustomAction Id="KeepPlan" BinaryKey="LgrDesktopMsi" DllEntry="KeepPlan" Execute="immediate" Return="check" />
     <CustomAction Id="KeepUndo" BinaryKey="LgrDesktopMsi" DllEntry="KeepUndo" Execute="rollback" Impersonate="no" Return="ignore" />
@@ -34,12 +37,13 @@
     <CustomAction Id="ForgetPrevious" BinaryKey="LgrDesktopMsi" DllEntry="ForgetPrevious" Execute="commit" Impersonate="no" Return="ignore" />
 
     <InstallExecuteSequence>
-      <Custom Action="AskShell" Before="InstallValidate">WIX_UPGRADE_DETECTED</Custom>
-      <Custom Action="KeepPlan" Before="InstallInitialize">WIX_UPGRADE_DETECTED OR REMOVE="ALL"</Custom>
-      <Custom Action="KeepUndo" Before="KeepPrevious">WIX_UPGRADE_DETECTED</Custom>
-      <Custom Action="KeepPrevious" Before="KeepCommit">WIX_UPGRADE_DETECTED</Custom>
-      <Custom Action="KeepCommit" Before="InstallExecute">WIX_UPGRADE_DETECTED</Custom>
-      <InstallExecute Before="RemoveExistingProducts">WIX_UPGRADE_DETECTED</InstallExecute>
+      <Custom Action="SameFolder" Before="CostInitialize">NOT Installed</Custom>
+      <Custom Action="AskShell" Before="InstallValidate">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="KeepPlan" Before="InstallInitialize">(WIX_UPGRADE_DETECTED AND NOT Installed) OR REMOVE="ALL"</Custom>
+      <Custom Action="KeepUndo" Before="KeepPrevious">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="KeepPrevious" Before="KeepCommit">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="KeepCommit" Before="InstallExecute">WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+      <InstallExecute Before="RemoveExistingProducts">WIX_UPGRADE_DETECTED AND NOT Installed</InstallExecute>
       <!-- Not when Y removes X: that is an upgrade, and previous\ is Y's by then. -->
       <Custom Action="ForgetPrevious" Before="InstallFinalize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>

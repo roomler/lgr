@@ -323,7 +323,8 @@ mod here {
     /// while that one changes files, but never between two commands of a receipt: `sells_beside` says why none is open then.
     fn beside(app: &tauri::AppHandle) {
         let state = app.state::<crate::AppState>();
-        let mut shut = true;
+        // ⚠ As it stands: a till that only looked too late is not shut yet.
+        let mut shut = state.bridge.held();
         while there() && !stops(app) {
             let asking = ask::windows::Ask::open();
             let sells = ask::sells_beside(asking.as_ref().map(|a| a.word()));

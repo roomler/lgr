@@ -267,6 +267,12 @@ once a shell has acknowledged its question: it goes on by that shell's word, or 
   the stub hub. **Found there:** the shell asked Windows for the version of the file it runs from, which answers from memory, so after a good install
   the old one found itself, said the install was called off and went on. It reads the file's bytes now (`rollback.rs#file_version`). The released
   0.1.18 is the older shell in it, and Y's start guard starts it from `previous\`. The till's user is the runner's own there: another one gets no window.
+- **Where it goes** (2026-12-30): where X is, and only under Program Files (`folder.rs`); another folder is refused in words before anything is
+  changed. As SYSTEM the installer writes nowhere else. A repair runs none of its actions, and an uninstall leaves the shell's own file in `%ProgramData%`.
+- **An install that was cut off keeps X, whenever it was cut**: run again after Y's file was there, it copies nothing over X. The kept program and the
+  line for the next sign-in are on the disk before X is removed, and Y's file before that line goes. The runner ends `msiexec`; no power was cut.
+- **A double click cannot update a till**: Windows gives the look the rights of who clicked. The refusal says how it is done, from a command prompt
+  opened as an administrator or by a management tool. A first install takes a double click.
 
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 

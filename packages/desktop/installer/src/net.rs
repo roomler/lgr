@@ -31,18 +31,38 @@ pub fn line(install_dir: &Path) -> Result<String, String> {
 }
 
 #[cfg(windows)]
+use windows_sys::Win32::System::Registry::HKEY;
+
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
 #[cfg(windows)]
 pub fn arm(install_dir: &Path) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
+    use windows_sys::Win32::System::Registry::{RegFlushKey, HKEY_LOCAL_MACHINE};
+    arm_at(HKEY_LOCAL_MACHINE, KEY, install_dir, |key| unsafe { RegFlushKey(key) })
+}
+
+/// `flush`: ⚠ the line is on the disk when this returns. Windows writes the registry seconds later, and it is for a cut
+/// of the power.
+#[cfg(windows)]
+fn arm_at(root: HKEY, key: &str, install_dir: &Path, flush: impl Fn(HKEY) -> u32) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegSetValueExW, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ};
     let line = wide(&line(install_dir)?);
-    match unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(KEY).as_ptr(), wide(NAME).as_ptr(), REG_SZ, line.as_ptr().cast(), (line.len() * 2) as u32) } {
-        0 => Ok(()),
-        e => Err(format!("error {e}")),
-    }
+    let mut open = std::ptr::null_mut();
+    let done = unsafe {
+        match RegOpenKeyExW(root, wide(key).as_ptr(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &mut open) {
+            0 => {
+                let set = RegSetValueExW(open, wide(NAME).as_ptr(), 0, REG_SZ, line.as_ptr().cast(), (line.len() * 2) as u32);
+                let done = if set == 0 { flush(open) } else { set };
+                RegCloseKey(open);
+                done
+            }
+            e => e,
+        }
+    };
+    if done == 0 { Ok(()) } else { Err(format!("error {done}")) }
 }
 
 #[cfg(windows)]
@@ -69,5 +89,35 @@ mod tests {
         );
         assert!(line(Path::new(r"C:\100% till")).is_err());
         assert!(line(Path::new(&format!(r"C:\{}", "a".repeat(120)))).is_err());
+    }
+
+    /// In a key of this test's own, never in the machine's.
+    #[cfg(windows)]
+    #[test]
+    fn the_line_is_written_down_and_flushed() {
+        use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyW, RegDeleteKeyW, RegFlushKey, RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        let key = format!(r"Software\lgr-installer-test-{}", std::process::id());
+        let folder = Path::new(r"C:\Program Files\LGR Desktop");
+        assert_eq!(arm_at(HKEY_CURRENT_USER, &key, folder, |_| 0), Err("error 2".into()), "no such key is said");
+        // What is there at the moment of the flush.
+        let seen = std::cell::RefCell::new(vec![]);
+        let flush = |open: HKEY| {
+            let (mut said, mut bytes) = ([0u16; 512], 1024);
+            unsafe {
+                assert_eq!(RegGetValueW(open, std::ptr::null(), wide(NAME).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), said.as_mut_ptr().cast(), &mut bytes), 0);
+                seen.borrow_mut().push(said[..bytes as usize / 2].to_vec());
+                RegFlushKey(open)
+            }
+        };
+        let mut open = std::ptr::null_mut();
+        let armed = unsafe {
+            assert_eq!(RegCreateKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr(), &mut open), 0);
+            RegCloseKey(open);
+            let armed = [arm_at(HKEY_CURRENT_USER, &key, folder, flush), arm_at(HKEY_CURRENT_USER, &key, folder, |_| 1453)];
+            RegDeleteKeyW(HKEY_CURRENT_USER, wide(&key).as_ptr());
+            armed
+        };
+        assert_eq!(armed, [Ok(()), Err("error 1453".into())]);
+        assert_eq!(*seen.borrow(), [wide(&line(folder).unwrap())]);
     }
 }
