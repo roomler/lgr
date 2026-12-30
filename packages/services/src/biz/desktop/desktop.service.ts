@@ -19,6 +19,7 @@ import { isUpgrade, meetsMinimum, olderVersion, parseVersion } from './version.j
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
 import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
+import { yesesAloneOf } from './till-yes-end.js'
 import { TOKEN_MAX } from '../session-token.js'
 import { dropBackAsks } from './till-turn-left.js'
 import {
@@ -831,7 +832,8 @@ export async function updateDesktop(
   const movedOn = input.fiscalDeviceIds === undefined ? [] : [...new Set(input.fiscalDeviceIds.filter(id => !had.includes(id)))]
   // #1425 (item 5): a till in its turn carries the devices its yes refuses, and no other: refused before anything is
   // written. A turn's devices are fixed at its yes, so a device added meanwhile would print while the till installs.
-  if (movedOn.length && (await liveTurnOf(orgId, String(desktop._id)))) throw tillUpdating()
+  // FR-20 B59: a yes with no turn (the per-machine build) refuses those of its question alone, too.
+  if (movedOn.length && ((await liveTurnOf(orgId, String(desktop._id))) || (await yesesAloneOf(orgId, String(desktop._id))).length)) throw tillUpdating()
   if (input.fiscalDeviceIds !== undefined) desktop.fiscalDeviceIds = input.fiscalDeviceIds as any
   if (input.startPath !== undefined && (input.startPath || undefined) !== before.startPath) {
     desktop.startPath = input.startPath || undefined
@@ -843,7 +845,8 @@ export async function updateDesktop(
     // reads the till's devices after it keeps its own write, `till-turn-confirm.service.ts#confirmTurn`, so one of the two
     // sees the other). At `asked` the yes to come reads it; past it, the device is taken off again.
     const live = await liveTurnOf(orgId, String(desktop._id))
-    if (live && live.step !== 'asked' && movedOn.some(id => !live.deviceIds.includes(id))) {
+    const refusing = [...(live && live.step !== 'asked' ? [live] : []), ...(await yesesAloneOf(orgId, String(desktop._id)))]
+    if (refusing.some(yes => movedOn.some(id => !yes.deviceIds.includes(id)))) {
       await undoUpdate(orgId, desktop._id, undo, movedOn, movedOff)
       throw tillUpdating()
     }

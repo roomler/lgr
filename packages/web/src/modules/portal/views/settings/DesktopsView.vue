@@ -113,6 +113,7 @@
         <div v-for="text in printerHeldTexts(t, rollout.printerHeld, tillName)" :key="text" class="text-warning" data-testid="rollout-printer-held">{{ text }}</div>
         <div v-if="rollout.wentBack?.length" data-testid="rollout-went-back">{{ $t('desktops.rollout.wentBack', { names: rollout.wentBack.map(tillName).join(', ') }) }}</div>
         <div v-if="rollout.noWayBack?.length" class="text-warning" data-testid="rollout-no-way-back">{{ $t('desktops.rollout.noWayBack', { names: rollout.noWayBack.map(tillName).join(', ') }) }}</div>
+        <RolloutAlone v-if="rollout.alone?.length" :alone="rollout.alone" :name="tillName" @release="releaseDevices" />
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
           {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
           <!-- B56 mend 3 (F3): an admin's word releases a till that will not speak again; the server refuses it otherwise. -->
@@ -539,6 +540,7 @@ import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
 import TillGoBackDialog from './TillGoBackDialog.vue'
+import RolloutAlone from './RolloutAlone.vue'
 import RolloutBacks from './RolloutBacks.vue'
 import { backStopText, printerHeldTexts } from './rollout-back'
 import { updateWaitWords } from './update-wait'
@@ -627,7 +629,7 @@ const rollouts = ref<Rollout[]>([])
 const shownRollouts = computed(() => {
   const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
   const held = rollouts.value.find(r => r.turn) ?? null
-  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length || r.backAsks?.some(a => a.state !== 'ended') || r.backNotMade?.length)
+  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.alone?.length || r.stuck?.length || r.backAsks?.some(a => a.state !== 'ended') || r.backNotMade?.length)
   return [held, main, ...refusing].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
 })
 /** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */

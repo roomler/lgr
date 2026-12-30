@@ -9,6 +9,7 @@ import { sameVersion } from './till-turn-crash.service.js'
 import { releasedAsks } from './till-turn-left.js'
 import { orderAfresh, tookBefore, type TookWhy } from './till-turn-shut.js'
 import { checksOf, holdsRollout, isHeld, silentCheck } from './till-turn-stop.js'
+import { HOLDS_ALONE, aloneOf, stillInstallsAlone } from './till-yes-end.js'
 import { compareVersions, parseVersion, type SemVer } from './version.js'
 
 /**
@@ -80,6 +81,8 @@ export interface RolloutView {
   stuck: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
   /** Tills gone on without whose printing stays refused until each speaks again (N3). */
   silentRefused: string[]
+  /** FR-20 B59: tills somebody else installs, from their `installing`: refused until each says how it ended. `silent`: no word for 15 minutes. */
+  alone?: Array<{ desktopId: string; since: string; silent: boolean }>
   waiting: Array<{ desktopId: string; since: string; reason: string }>
   /** FR-20.128: each till's last check after its update. `holds`: it holds the rollout (*Go on without it*, *Stop*). */
   checks: Array<Pick<IRolloutCheck, 'outcome' | 'page' | 'bridge' | 'printer' | 'devices'> & { desktopId: string; at: string; holds: boolean }>
@@ -159,7 +162,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
   const crashing = await Desktop.find({ orgId, status: 'active', 'updateRecovery.kind': 'crash_loop' }, { name: 1, updateRecovery: 1 }).lean()
   const holding = await DesktopRollout.find({
     orgId,
-    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { backAsks: { $elemMatch: { endedAt: null } } }, { backNotMade: { $elemMatch: { over: null } } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
+    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, HOLDS_ALONE, { backAsks: { $elemMatch: { endedAt: null } } }, { backNotMade: { $elemMatch: { over: null } } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
   }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
@@ -202,6 +205,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
         .map(d => ({ desktopId: String(d._id), name: d.name, fallback: d.updateRecovery!.fallback ?? null, reason: d.updateRecovery!.reason ?? null })),
       // #1540: a yes taken back and not heard of since refuses too.
       silentRefused: [...(r.silentRefused ?? []).map(s => String(s.desktopId)), ...(!t && r.turn && turnRefuses(r.turn, now) ? [String(r.turn.desktopId)] : [])],
+      alone: aloneOf(r, now),
       waiting: r.waiting.filter(w => stillWaits(w, now)).map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
       checks: checksOf(r, now).map(c => ({
         desktopId: String(c.desktopId), at: iso(c.at)!, outcome: c.outcome, page: c.page, bridge: c.bridge, printer: c.printer,
@@ -381,6 +385,9 @@ export async function releaseTillDevices(orgId: string, desktopId: string): Prom
   const till = await Desktop.findOne({ _id: desktopId, orgId }, { _id: 1 }).lean()
   if (!till) throw new RolloutError(404, 'desktop_not_found', 'Desktop not found')
   const versions = await releaseSilentRefused(orgId, desktopId)
+  if (!versions.length && await stillInstallsAlone(orgId, desktopId)) {
+    throw new RolloutError(409, 'still_installing', 'An installer began on this till less than 15 minutes ago: it may still be at work. Wait until 15 minutes have passed.')
+  }
   if (!versions.length) throw new RolloutError(409, 'nothing_refused', 'No rollout keeps this till\'s printing refused. Look at the rollout again.')
   return versions
 }

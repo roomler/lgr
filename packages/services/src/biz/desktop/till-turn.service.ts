@@ -7,6 +7,7 @@ import type { TillSells, TillSellsReason } from './till-sells.service'
 import { keepCrash, sameEvent, stopFor } from './till-turn-crashes'
 import { LEGACY_TRIAL_MS, checksOf, isHeld, isStopped, readStop, silentCheck } from './till-turn-stop'
 import { backAfterItsTurn, checkGoesOn, givenBack, leftVersion, notMade, operators, stopForWord } from './till-turn-left'
+import { releaseAlone } from './till-yes-end'
 
 export { LEGACY_TRIAL_MS }
 import { deviceTillTookIt, keepShut, legacyTook, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, lateNotMade, olderThanYes, type WordMade } from './till-turn-shut'
@@ -705,7 +706,8 @@ export async function releaseSilentRefused(orgId: string, desktopId: string, dev
     if (await writeIf(back, { turn: null }, keepShut(back.turn, Date.now()), { 'turn.name': back.turn.name })) break
   }
   const rows = await DesktopRollout.find({ orgId, 'silentRefused.desktopId': id }, { version: 1 }).lean<IDesktopRollout[]>()
-  if (!rows.length) return []
+  const alone = await releaseAlone(orgId, desktopId, deviceIds, gone)
+  if (!rows.length) return alone
   if (!deviceIds) {
     await DesktopRollout.updateMany({ orgId, 'silentRefused.desktopId': id }, { $pull: { silentRefused: { desktopId: id } }, $inc: { rev: 1 } })
   } else if (deviceIds.length) {
@@ -715,7 +717,7 @@ export async function releaseSilentRefused(orgId: string, desktopId: string, dev
       { arrayFilters: [{ 'e.desktopId': id }] },
     )
   }
-  return rows.map(r => r.version)
+  return [...alone, ...rows.map(r => r.version)]
 }
 
 /**
