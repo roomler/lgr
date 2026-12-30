@@ -683,6 +683,10 @@ pub mod platform {
             // The helper first: it would start the service again.
             crate::pointer::remove_helper()?;
             crate::launchd::bootout(&mut crate::launchd::live::launchctl, crate::launchd::LABEL, &mut crate::helper::Wall(std::time::Instant::now()))?;
+            // Before anybody removes the files it runs from. With no account nothing of it runs.
+            if let Ok(uid) = id("-u") {
+                crate::launchd::live::end_leftovers(uid);
+            }
             let _ = std::fs::remove_file(crate::launchd::plist_of(crate::launchd::LABEL));
         }
         #[cfg(not(target_os = "macos"))]
@@ -704,6 +708,8 @@ pub mod platform {
         #[cfg(target_os = "macos")]
         crate::launchd::live::clear_leftovers();
         let code = crate::night_restart::run_or_reexec(|| {
+            #[cfg(target_os = "macos")]
+            let _awake = crate::awake::hold();
             crate::run_supervisor_blocking(async {
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
                 tokio::select! {

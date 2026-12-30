@@ -73,7 +73,9 @@ pub fn whose(uid: u32, there: &dyn Fn(Option<&str>) -> Result<bool>) -> Result<W
 pub fn anothers_word(user: &str, uid: u32, data: &std::path::Path) -> String {
     let key = data.join("keys").join("node.key");
     format!(
-        "The node key's secret in the System keychain is bound to another user id than {user}'s ({uid}), so this server cannot open its node key: it sells on, and its link to lgrai.app stays down. The way out, as root: `security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain`; move \"{}\" away; `lgr-server service install` again; then register the server with lgrai.app again.",
+        "The node key's secret in the System keychain is bound to another user id than {user}'s ({uid}), so this server cannot open its node key, and its link to lgrai.app stays down. It sells on only if {user} owns the data: look with `ls -ld \"{}\"`, and if that names another owner, give it with `chown -R {user}:{user} \"{}\"` while the server is stopped. The way out for the key, as root: `security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain`; move \"{}\" away; `lgr-server service install` again; then register the server with lgrai.app again.",
+        data.display(),
+        data.display(),
         key.display()
     )
 }
@@ -242,6 +244,8 @@ mod tests {
         assert!(whose(499, &|_| bail!("-25293")).is_err(), "a refusal is never taken for none");
         let word = anothers_word("_lgrserver", 499, std::path::Path::new("/data"));
         assert!(word.contains("security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain") && word.contains("node.key"));
+        // The data of an old id is closed to the new account, and its database then does not start.
+        assert!(word.contains("sells on only if _lgrserver owns the data") && word.contains("chown -R _lgrserver:_lgrserver \"/data\""));
     }
 
     /// Run by `scripts/macos-service-lane.sh` as each user in turn, after `service install`: this is not

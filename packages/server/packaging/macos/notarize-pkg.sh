@@ -17,7 +17,12 @@ cat "$work/answer.json"
 id=$(jq -r '.id // empty' "$work/answer.json")
 [ -z "$id" ] || xcrun notarytool log "$id" "${key[@]}" "$work/log.json" || true
 [ "$(jq -r '.status // empty' "$work/answer.json")" = Accepted ] || { cat "$work/log.json" 2>/dev/null || true; echo "::error::Apple did not accept $(basename "$pkg")"; exit 1; }
-jq '{status, issues, files: (.ticketContents // [] | length)}' "$work/log.json"
+# Apple's log may come later than its answer, which is what counts.
+if [ -s "$work/log.json" ]; then
+  jq '{status, issues, files: (.ticketContents // [] | length)}' "$work/log.json" || true
+else
+  echo "::warning::Apple accepted $(basename "$pkg") and gave no log of it yet"
+fi
 
 xcrun stapler staple "$pkg"
 xcrun stapler validate "$pkg"

@@ -2,7 +2,7 @@
 # The package on a Mac nobody uses (CI; FR-20.148, B27):
 #   test-install.sh <pkg> <version>
 # Installed and started by nothing, installed again, started as the guide says, upgraded under a server that runs with
-# no update helper beside it, removed with its data kept, installed on that data, and removed with it. It changes this
+# no update helper beside it, removed with its data kept, started on that data, and removed with it. It changes this
 # Mac: an account, a secret in the System keychain, two LaunchDaemons, fonts.
 set -euo pipefail
 pkg=${1:?usage: test-install.sh <pkg> <version>}
@@ -31,6 +31,7 @@ secret() { sudo security find-generic-password -s ai.lgrai.server.node-key -a "$
 pid() { sudo launchctl print $job | awk '/^\tpid = /{print $3}'; }
 helper_runs() { [[ "$(sudo launchctl print $job.update)" == *'state = running'* ]]; }
 helper_rests() { ! helper_runs; }
+awake() { [[ "$(pmset -g assertions)" == *'named: "LGR Server: '* ]]; }
 serves() { sudo lgr-server status --json | jq -e --arg v "$1" '.homeVersion == $v and .api.ok == true and ([.children[]? | select(.state == "running")] | length >= 2)'; }
 until_true() { # <seconds> <what> <command...>
   local left=$1 what=$2; shift 2
@@ -40,6 +41,19 @@ until_true() { # <seconds> <what> <command...>
   done
   echo "ok: $what"
 }
+
+say "a machine that cannot run a server is refused"
+refused() { # <what is asked for too much> <its number> <the word it is refused with>
+  local said
+  sed "s/^$1=.*/$1=$2/" "$here/scripts/preinstall" > "$work/preinstall"
+  if said=$(sudo sh "$work/preinstall" 2>&1); then fail "$1=$2 is not refused"; fi
+  [[ "$said" == *"$3"* ]] || fail "$1=$2 is refused without its reason: $said"
+  echo "$said"
+}
+refused MIN_RAM_KIB 99999999999 'of RAM usable'
+refused MIN_FREE_KIB 99999999999 'at least 20 GB needed'
+# What the preinstall asks of a network disk, asked of the one mount here that is not local. Said, never a failure.
+if df -l /System/Volumes/Data/home >/dev/null 2>&1; then echo "::warning::df -l takes a mount that is not local: a network disk would not be refused"; else echo "ok: df -l refuses a mount that is not local"; fi
 
 say "installed, and nothing of it started"
 df -h /
@@ -67,9 +81,15 @@ loaded $job && fail "the second install started the server"
 [ "$(id -u _lgrserver)" = "$id" ] || fail "the second install changed the account"
 
 say "started, as the guide says"
-sudo launchctl enable $job
 sudo lgr-server service install
 until_true 180 "$version serves" serves "$version"
+disabled && fail "the first start leaves the server disabled at the next boot"
+awake || fail "the server does not keep this Mac awake: $(pmset -g assertions)"
+power=$(sudo lgr-server status --json | jq -c .power)
+[[ "$power" == *'"keptAwake":true'* ]] || fail "the status does not say that this Mac is kept awake: $power"
+sudo lgr-server status
+fdesetup status
+pmset -g
 # Said at the end, so one run of a Mac answers for the rest too.
 for _ in $(seq 60); do
   printed=$(sudo cat "$data"/logs/lgr-server.log | grep -E 'PDFs print with this browser|PDF browser' || true)
@@ -106,17 +126,22 @@ loaded $job && fail "the server is still loaded"
 pgrep -u _lgrserver -f $root/versions/ >/dev/null && fail "something of it still runs"
 pkgutil --pkg-info ai.lgrai.server >/dev/null 2>&1 && fail "the package's receipt is left"
 sudo test -f "$data/keys/kept" -a -d "$data/db" || fail "the data is gone"
+awake && fail "something still keeps this Mac awake"
 secret || fail "the node key's secret went, and the key it opens stays"
 
-say "installed on the data it left, then removed with it"
-setup "$pkg"
+say "installed on the data it left, started on it, then removed with it"
+# The version that wrote it.
+setup "$work/out/lgr-server-$next-aarch64-apple-darwin.pkg"
 [ "$(id -u _lgrserver)" = "$id" ] || fail "the account that owns the data has another id"
 sudo test -f "$data/keys/kept" || fail "an install on kept data lost it"
 disabled || fail "an install after a removal would start at the next boot"
+sudo lgr-server service install
+until_true 180 "$next serves on the data it left" serves $next
 sudo $root/installer/uninstall.sh --purge
 sudo test ! -e "$data" || fail "--purge left the data"
 secret && fail "--purge left the node key's secret"
 id _lgrserver >/dev/null 2>&1 && fail "--purge left the account"
 rm -rf "$work"
 [[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || { echo "::error::the server's PDF browser does not print: $printed"; exit 1; }
+jq -e '.portable == false and .fileVault == false' <<< "$power" >/dev/null || { echo "::error::the status reads this Mac wrong: $power"; exit 1; }
 echo "PASSED"

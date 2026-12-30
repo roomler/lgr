@@ -32,6 +32,10 @@ on:
         description: 'Linux: GPG detached signature with the release key'
         type: boolean
         default: true
+      installer:
+        description: 'The certificate that signs the macOS server package: opens, and is the right one (a Linux minute, no Mac)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -118,8 +122,8 @@ jobs:
           echo "APP=$APP" >> "$GITHUB_ENV"
 
       # Inline rather than roomler's sign-macos action. That action is all-or-nothing on SIX Apple
-      # secrets, including the Installer certificate, and lgr deliberately holds five: it ships a
-      # DMG, not a .pkg (FR-14.3). Same identity, same checks: hardened runtime, notarytool,
+      # secrets, including the Installer certificate, which `installer` below looks at: the desktop
+      # ships a DMG, not a .pkg (FR-14.3). Same identity, same checks: hardened runtime, notarytool,
       # staple, Gatekeeper.
       - name: Sign, notarise and staple with roomler's Developer ID
         env:
@@ -220,3 +224,20 @@ jobs:
           [ "$primary" = "$GPG_KEY_ID" ] \
             || { echo "::error::signed by $primary, expected the key in GPG_KEY_ID"; exit 1; }
           echo "signature verified against the published roomler release key"
+
+  # FR-20.148 (B27): only a release rehearsal signs a .pkg, at the end of a Mac's build. What can be known of its
+  # certificate before: `gh workflow run signing-smoke.yml -f windows=false -f macos=false -f linux=false`.
+  installer:
+    if: ${{ inputs.installer }}
+    name: The macOS installer certificate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: It opens with its password and is the right one
+        env:
+          INSTALLER_P12: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_BASE64 }}
+          APP_P12:       ${{ secrets.APPLE_DEVELOPER_ID_APP_P12_BASE64 }}
+          CERT_PW:       ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: bash scripts/check-apple-installer-cert.sh

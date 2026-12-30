@@ -10,6 +10,7 @@ updater and the field lanes have run it.
 | Windows 10/11, Server 2019+, x64 | `lgr-server-<v>-x86_64-pc-windows-msvc.msi` | `C:\Program Files\LGR Server` | `C:\ProgramData\LGR` |
 | Ubuntu 22.04+, Debian 12, x64 | `lgr-server_<v>_amd64.deb` | `/opt/lgr-server` | `/var/lib/lgr` |
 | other Linux, x64 | `lgr-server-<v>-x86_64-unknown-linux-gnu.tar.gz` | where you unpack it | `/var/lib/lgr` |
+| macOS 13+, Apple silicon | `lgr-server-<v>-aarch64-apple-darwin.pkg` | `/opt/lgr-server` | `/Library/Application Support/LGR` |
 | Docker Compose, Kubernetes (k3s), x64 | `ghcr.io/roomler/lgr-server:<v>`, or `lgr-server-<v>-image-amd64.tar.zst` with `lgr-server-<v>-compose.yaml` and `lgr-server-<v>-k8s.yaml` | the image | a volume at `/var/lib/lgr` |
 
 Each asset has a `.sha256` and a `.asc`, and the release carries SLSA build provenance (the image
@@ -17,7 +18,8 @@ on GHCR too).
 
 ## What the machine needs (FR-20.13)
 
-- **A Mac:** macOS 13 or later on Apple silicon (M1 and later). There is no package for an Intel Mac.
+- **A Mac:** macOS 13 or later on Apple silicon (M1 and later), set up [to run all day](#a-mac-that-is-the-shops-server). There is no
+  package for an Intel Mac.
 - **CPU:** x86-64 with **AVX**, or ARMv8.2-A (every Apple silicon Mac has it): MongoDB 5.0 and later will not start without it. Old
   Celeron and Atom shop PCs, and the Raspberry Pi 4, do not have it.
 - **Memory:** a machine with at least **4 GB** of RAM. The OS never reports all of it (firmware, an
@@ -172,12 +174,11 @@ from an older `.deb` gets the profile only with an `apt install` of a newer one;
 
 ```bash
 sudo installer -pkg lgr-server-<v>-aarch64-apple-darwin.pkg -target /
-sudo launchctl enable system/ai.lgrai.server
 sudo lgr-server service install
 ```
 
 The first line can be a double click on the package. It never starts, stops or restarts the server, on install or on upgrade, as on
-Linux; the other two lines are the first start, and only then does the server start with the machine. The package:
+Linux; the second line is the first start, and from then on the server starts with the machine. The package:
 - installs the version it carries into `/opt/lgr-server/versions/<v>/`, with `/opt/lgr-server/current` pointing at it (see
   [Versions](#versions-and-updates)), and the command `lgr-server`;
 - creates the hidden account `_lgrserver`, and the data's folder `/Library/Application Support/LGR`;
@@ -188,7 +189,27 @@ Linux; the other two lines are the first start, and only then does the server st
 
 Run it **before** `lgr-server setup-token`, which needs the account.
 
-After an upgrade the new version runs from the service's next start. When it suits the shop:
+### A Mac that is the shop's server
+
+It has to run all day and to come back by itself. While the server runs it **keeps the Mac awake**; the screen may still go dark. It
+changes no setting of the Mac for that, so there is nothing to put back when it is stopped or removed. The rest is yours to set once:
+
+1. **After a power cut the Mac stays off**, unless you turn on *Start up automatically after a power failure* (System Settings, Energy; Energy Saver on macOS 13),
+   or run `sudo pmset -a autorestart 1`. A MacBook has no such setting: it runs on its battery, and is turned on by hand once that is empty.
+2. **With FileVault on, the server does not start until a person types a password at the Mac's screen**, after every restart and every
+   power cut. Until then the tills have no server. Turn FileVault off (System Settings, Privacy & Security) if the Mac has to come back
+   with nobody there. Then a stolen Mac's disk is not protected by a password: keep the Mac locked away.
+3. **Do not choose Sleep in the Apple menu, and leave a MacBook's lid open.** Both put the Mac to sleep whatever the server does.
+4. **An update of macOS restarts the Mac.** Turn its automatic installing off (System Settings, General, Software Update) and install it
+   when the shop is closed.
+
+`sudo lgr-server status` says how this Mac stands: whether it is kept awake, what it does after a power cut, and FileVault.
+
+### Updates on a Mac
+
+**A Mac's server does not update itself yet**, registered with lgrai.app or not, and nothing tells you that a new version is out. Look at
+the releases, download the newer `.pkg` and install it as the first one. It leaves the running server alone: the new version runs from
+the service's next start. When it suits the shop:
 `sudo launchctl kill SIGTERM system/ai.lgrai.server` (launchd starts it again at once). The update helper waits for that start,
 watches it, and goes back to the version before if it does not run.
 
@@ -198,6 +219,17 @@ macOS removes no package by itself:
 sudo /opt/lgr-server/installer/uninstall.sh            # keeps the data, and the account that owns it
 sudo /opt/lgr-server/installer/uninstall.sh --purge    # deletes the data, the secret and the account too
 ```
+
+It takes itself away too. To delete the data later, after a removal that kept it:
+
+```bash
+sudo rm -rf "/Library/Application Support/LGR"
+sudo security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain
+sudo dscl . -delete /Users/_lgrserver
+sudo dscl . -delete /Groups/_lgrserver
+```
+
+When macOS refuses the last two, give the terminal Full Disk Access (System Settings, Privacy & Security) and run them again.
 
 ⚠ **When the install says that the secret is "bound to another user id"**, the account was deleted and made again under another
 number. The server cannot open its key, so its link to lgrai.app stays down. If the data still belongs to the old number, the database
@@ -383,7 +415,7 @@ can stay or go.
 
 The packages install a version beside the others and point the service at it (FR-20.20):
 
-| | Windows | Linux |
+| | Windows | Linux, macOS |
 |---|---|---|
 | a version | `C:\Program Files\LGR Server\versions\<v>\` | `/opt/lgr-server/versions/<v>/` |
 | what the service runs | the service's image path | `/opt/lgr-server/current` |
@@ -450,7 +482,7 @@ The packages install a version beside the others and point the service at it (FR
 - The helper's log is `update/helper.log` under the install, on both systems
   (`/opt/lgr-server/update/helper.log` on Linux). `journalctl -u lgr-server-update` shows only
   when systemd started and stopped it.
-- **Automatic updates** (a server registered with lgrai.app): every night between 22:00 and 06:00,
+- **Automatic updates** (a server registered with lgrai.app, on Windows or Linux; [not yet on a Mac](#updates-on-a-mac)): every night between 22:00 and 06:00,
   when no till has a session open and no receipt is printing, the server installs the version
   lgrai.app offers it, after checking both signatures against the keys it carries. In
   `config/api.env`:
@@ -467,7 +499,7 @@ The packages install a version beside the others and point the service at it (FR
   `update/last-attempt.json`, and its whole story `update/helper.log`. It tries again an hour later
   in the window, or the next night. A failing update does not hold the
   [night's restart for libraries](#security-updates-on-ubuntu-and-debian).
-- **By hand** (a server with no internet): download the bundle and its `.sig` (and on Linux its
+- **By hand** (a server with no internet; on a Mac, [the package](#updates-on-a-mac)): download the bundle and its `.sig` (and on Linux its
   `.asc`) from the release, then as an administrator or root:
   ```
   lgr-server update apply lgr-server-<v>-x86_64-unknown-linux-gnu.tar.gz --sig <...>.tar.gz.sig --asc <...>.tar.gz.asc
@@ -716,9 +748,10 @@ serves, so the wait never lets a number go out twice.
 ## Settings: `config/api.env`
 
 The operator's settings are in `config/api.env` under the data directory
-(`C:\ProgramData\LGR\config\api.env`, `/var/lib/lgr/config/api.env`), one `NAME=value` per line.
+(`C:\ProgramData\LGR\config\api.env`, `/var/lib/lgr/config/api.env`, on a Mac `/Library/Application Support/LGR/config/api.env`), one
+`NAME=value` per line.
 The service reads them when it starts, so restart it after a change: `Restart-Service LGRServer`,
-`sudo systemctl restart lgr-server`, or `docker compose restart`.
+`sudo systemctl restart lgr-server`, `sudo launchctl kill SIGTERM system/ai.lgrai.server`, or `docker compose restart`.
 
 What setup chose is kept apart, in `state/setup.json`, and this file **overrides** it: a line here
 always wins, and setup never edits this file. Set something here only to change what setup chose.

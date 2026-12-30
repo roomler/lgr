@@ -19,7 +19,8 @@ case "${1:-}" in
 esac
 [ "$(/usr/bin/id -u)" = 0 ] || { echo "Run it with sudo." >&2; exit 1; }
 
-# The service, the update helper and every version, by the supervisor's own command.
+# The service, the update helper and every version, by the supervisor's own command, which also ends what a
+# supervisor left that launchd ended before it had stopped its database.
 "$ROOT/installer/lgr-server" service uninstall --purge || true
 # Whatever that did: nothing may run from the files removed next.
 for label in "$LABEL.update" "$LABEL"; do
@@ -32,6 +33,10 @@ for label in "$LABEL.update" "$LABEL"; do
   done
   /bin/rm -f "/Library/LaunchDaemons/$label.plist"
 done
+if /usr/bin/pgrep -u "$USER_NAME" -f "$ROOT/versions/" >/dev/null 2>&1; then
+  echo "Part of the server still runs, so nothing more was removed. Restart this Mac, then run this again." >&2
+  exit 1
+fi
 [ "$(/usr/bin/readlink /usr/local/bin/lgr-server)" = "$ROOT/current/lgr-server" ] && /bin/rm -f /usr/local/bin/lgr-server
 /bin/rm -rf "/Library/Fonts/LGR Server" "$ROOT"
 /usr/sbin/pkgutil --forget "$LABEL" >/dev/null 2>&1 || true

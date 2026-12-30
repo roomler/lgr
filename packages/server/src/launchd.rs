@@ -204,9 +204,11 @@ pub fn bootout(ctl: Launchctl, label: &str, clock: &mut dyn crate::helper::Clock
     Ok(())
 }
 
-/// Load `label` from `plist`, in place of what is loaded.
+/// Load `label` from `plist`, in place of what is loaded. ⚠ Enabled first: a first install by the package leaves the
+/// server disabled, and launchd loads no disabled job. For a start a person asks for alone (`service install`).
 pub fn load(ctl: Launchctl, label: &str, plist: &Path, clock: &mut dyn crate::helper::Clock) -> Result<()> {
     bootout(ctl, label, clock)?;
+    ctl(&["enable", &format!("system/{label}")])?;
     ctl(&["bootstrap", "system", &plist.to_string_lossy()]).map(|_| ())
 }
 
@@ -332,15 +334,21 @@ pub mod live {
     /// End what a killed supervisor left (the database holds its files, the API its port), before the
     /// service starts them again.
     pub fn clear_leftovers() {
+        // SAFETY: geteuid(2) cannot fail.
+        end_leftovers(unsafe { libc::geteuid() });
+    }
+
+    /// What a supervisor of the user `uid` left when it was ended: launchd ends one that takes over 60 s to stop,
+    /// and its database would run on over files a removal deletes.
+    pub fn end_leftovers(uid: u32) {
         let Some(root) = Root::here() else { return };
-        // SAFETY: geteuid(2) cannot fail; killpg(2) takes a group's number.
-        let uid = unsafe { libc::geteuid() };
         let mut look = || {
             let out = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid=,uid=,comm="]).output();
             out.map(|o| leftovers(&String::from_utf8_lossy(&o.stdout), std::process::id(), uid, &root.versions())).unwrap_or_default()
         };
         let mut signal = |pids: &[u32], kill: bool| {
-            tracing::warn!(?pids, kill, "the last supervisor was ended without its children: ending them before this one starts its own");
+            tracing::warn!(?pids, kill, "the last supervisor was ended without its children: ending them");
+            // SAFETY: killpg(2) takes a group's number.
             pids.iter().for_each(|&p| unsafe { libc::killpg(p as i32, if kill { libc::SIGKILL } else { libc::SIGTERM }); });
         };
         end_in_turn(&mut look, &mut signal, &mut crate::helper::Wall(Instant::now()));
@@ -447,7 +455,7 @@ mod tests {
             looks += (a[0] == "print") as u32;
             if a[0] == "print" && looks > 3 { anyhow::bail!("113") } else { Ok(String::new()) }
         }, LABEL, Path::new("/p"), &mut Fake::default()).unwrap();
-        assert_eq!(calls, ["print", "bootout", "print", "print", "print", "bootstrap"]);
+        assert_eq!(calls, ["print", "bootout", "print", "print", "print", "enable", "bootstrap"]);
         // One that never goes is said, and nothing is loaded over it.
         assert!(load(&mut |a: &[&str]| { assert_ne!(a[0], "bootstrap"); Ok(String::new()) }, LABEL, Path::new("/p"), &mut Fake::default()).is_err());
     }
