@@ -162,14 +162,14 @@ describe('a backup folder that does not answer (#1883)', () => {
     await until(async () => (await backupBeforeUpdate()).ok)
   }, 60_000)
 
-  // A share: what is written waits in this server's memory, and a flush or the close waits until it is over there, at 100 MB/s.
+  // A share: what is written waits in this server's memory, and the close waits until it is over there, at 100 MB/s.
   it('a healthy copy to a slow share is not given up: what the share took is a step, and the close has little left', async () => {
     const file = join(TMP, `night-${n}`)
     writeFileSync(file, Buffer.alloc(100 << 20, 7))
     const handle = await open(file, 'r')
     const of = Object.getPrototypeOf(handle)
     await handle.close()
-    const real = { write: of.write, close: of.close, datasync: of.datasync }
+    const real = { write: of.write, close: of.close }
     let inMemory = 0
     let longest = 0
     const arrives = async () => {
@@ -179,18 +179,15 @@ describe('a backup folder that does not answer (#1883)', () => {
       await Bun.sleep(ms)
     }
     of.write = async function (this: unknown, ...a: unknown[]) { const w = await real.write.apply(this, a); inMemory += w.bytesWritten; return w }
-    of.datasync = async function (this: unknown) { await arrives(); return real.datasync.call(this) }
-    of.close = async function (this: unknown) { await arrives(); return real.close.call(this) }
+    of.close = async function (this: unknown) { await real.close.call(this); await arrives() }
     folderLimits.answerMs = 700
     const copy = () => pushBundleToLocalPath({ orgId: 'x', manifest: { orgSlug: 'shop', kind: 'full' } as any, absolutePath: file, filename: 'lgr-shop-full-2026-12-30.ndjson.zst', sha256: 'x' })
     try {
       expect(await copy()).toMatchObject({ status: 'reached', bytes: 100 << 20 })
       expect(longest).toBeLessThan(folderLimits.answerMs / 2)
-      // A folder that knows no flush is copied to as before; one that says that the write failed has no copy.
+      // A share that is full says so in the close.
       folderLimits.answerMs = saved.answerMs
-      of.datasync = async () => { throw Object.assign(new Error('invalid argument'), { code: 'EINVAL' }) }
-      expect((await copy())!.status).toBe('reached')
-      of.datasync = async () => { throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }) }
+      of.close = async function (this: unknown) { await real.close.call(this); if (inMemory) { inMemory = 0; throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }) } }
       expect(await copy()).toMatchObject({ status: 'failed', reason: 'no space left' })
       expect(copies()).toHaveLength(1)
     } finally {

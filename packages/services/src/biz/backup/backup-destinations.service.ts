@@ -28,7 +28,6 @@
  */
 
 import { mkdir, open, readdir, readFile, rename, rm, stat, statfs } from 'node:fs/promises'
-import { createReadStream } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { config, nodeRole } from 'config'
@@ -606,35 +605,40 @@ function safeSegment(s: string): string {
 }
 
 /**
- * ⚠ A share takes the pieces into this server's memory, and the wait for them is in the close: one step that grows with the file, in which a
- * healthy copy to a slow share was given up (#1883). So what was written is waited for each so many bytes. Smaller, a local disk is slower;
- * larger, the mark of the legal numbers waits too long for its turn on a slow share.
+ * ⚠ A share takes what is written into this server's memory, and the wait until it is over there is in the close: one step that grows with
+ * the file, in which a healthy copy to a slow share was given up (#1883). So the copy is closed, and opened again, each so many bytes.
+ * Smaller, a share is asked more often; larger, the mark of the legal numbers waits too long for its turn on a slow one.
  */
-const FLUSH_BYTES = 16 << 20
-/** What a folder says that has no such wait. It is copied to as before: what is read back decides. Any other answer is a write that failed. */
-const NO_FLUSH = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EISDIR'])
+const PIECE_BYTES = 16 << 20
 
-/** Copies `from` to `to`, on the backup folder, in pieces, and says the SHA-256 of what was written. */
+/**
+ * Copies `from` to `to`, on the backup folder, in pieces, and says the SHA-256 of what was written.
+ *
+ * ⚠ It never waits for the share with the file open (no `sync`, no `datasync`): a process that the API starts gets a copy of each open
+ * file and closes it before it runs. With bytes unwritten on a share that is gone that close never ends, and the API, which waits for the
+ * start, answers nobody again. A close gives up its descriptor first and waits then. So a piece is read whole before the file is opened.
+ */
 async function copyInPieces(from: string, to: string, there: AtFolder): Promise<{ sha256: string; bytes: number }> {
   const hash = createHash('sha256')
   let bytes = 0
-  let inMemory = 0
-  const out = await there(() => open(to, 'w'))
+  const source = await open(from, 'r')
   try {
-    for await (const piece of createReadStream(from, { highWaterMark: 1 << 20 }) as AsyncIterable<Buffer>) {
-      for (let at = 0; at < piece.length;) {
-        at += (await there(() => out.write(piece, at, piece.length - at))).bytesWritten
+    const piece = Buffer.allocUnsafe(PIECE_BYTES)
+    for (;;) {
+      const { bytesRead } = await source.read(piece, 0, piece.length)
+      if (!bytesRead && bytes) break
+      const out = await there(() => open(to, bytes ? 'a' : 'w'))
+      try {
+        for (let at = 0; at < bytesRead;) at += (await there(() => out.write(piece, at, bytesRead - at))).bytesWritten
+      } finally {
+        await there(() => out.close(), 'cleanup')
       }
-      hash.update(piece)
-      bytes += piece.length
-      inMemory += piece.length
-      if (inMemory >= FLUSH_BYTES) {
-        await there(() => out.datasync()).catch(e => { if (!NO_FLUSH.has(e?.code)) throw e })
-        inMemory = 0
-      }
+      if (!bytesRead) break
+      hash.update(piece.subarray(0, bytesRead))
+      bytes += bytesRead
     }
   } finally {
-    await there(() => out.close(), 'cleanup')
+    await source.close()
   }
   return { sha256: hash.digest('hex'), bytes }
 }
