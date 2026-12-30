@@ -43,14 +43,14 @@ workers in worktrees runs each block, in the same shape. So every term below is 
 
 | Hive | Here |
 |---|---|
-| **project**, **workspace** | this repository with [`.hive/project.toml`](../../.hive/project.toml). Three workspaces: `lgr` (the product), `deploy` (the field harness, production's manifests, promotion) and `infra` (the cluster's hosts) |
+| **project**, **workspace** | this repository with [`.hive/project-draft.toml`](../../.hive/project-draft.toml). Three workspaces: `lgr` (the product), `deploy` (the field harness, production's manifests, promotion) and `infra` (the cluster's hosts) |
 | **tracker**, **ticket** | the tickets of this repository. One per block, sub-tickets of the tracking ticket, each shown as blocked by what it starts after |
 | **plan**, **planner** | `blocks.mjs` and the tool. The planner's preflight is `lint` and `ready`: code, and nothing is spent when it says no |
 | **wave** | the longest path of "starts after". Blocks of one wave can run side by side |
 | **swarm** | [`block-delivery`](../../.hive/swarms/block-delivery.yaml) and [`lane-delivery`](../../.hive/swarms/lane-delivery.yaml): a coordinator with up to four workers at once, reviewers counted, each worker in a worktree of its own and each reviewer in a fresh session |
 | **workflow** | [`block`](../../.hive/workflows/block.yaml), [`field-lane`](../../.hive/workflows/field-lane.yaml) and [`rollout`](../../.hive/workflows/rollout.yaml): steps that are a script, a swarm, an agent, a gate or a wait |
 | **checklist** | each line names its checker: a `script`, a `verifier` in a fresh session, a script on a real `node`, or the `person`. An agent ticking its own work is the weakest evidence, so no line is ticked that way |
-| **gate**, **standing rule** | a gate is answered by a rule the person gave once (`merge-on-green`, `deploy-on-merge`, `promote-on-green`) or by the person. `project.toml` lists both, and what no rule ever answers |
+| **gate**, **standing rule** | a gate is answered by a rule the person gave once (`merge-on-green`, `deploy-on-merge`, `promote-on-green`) or by the person. `project-draft.toml` lists both, and what no rule ever answers |
 | **needs-you**, **inbox** | the section *Needs the person* of the tracking ticket, ordered by how much waits behind each item, and the open points with their recommendations |
 | **router**, **tier**, **pin** | [`.hive/routes.toml`](../../.hive/routes.toml). The supervisor, migrations, the mirror, the move, promotion and what reaches a public tracker are pinned to `max` |
 | **node**, **landscape** | nodes are named as the person named them: `shop-host`, `cloud-host`, `storage-host`, `production`, `first-shop`. Which machine a name stands for, and who holds it now, is in a private file outside every repository |

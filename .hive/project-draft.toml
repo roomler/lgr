@@ -1,4 +1,8 @@
-# .hive/project.toml   (syntax follows Hive's sketches, not final)
+# .hive/project-draft.toml   (syntax follows Hive's sketches, not final)
+#
+# The name is on purpose none that Hive reads. Hive takes a `.hive/project.toml` in its own format alone
+# and refuses to start a session beside one that it cannot read. Until this file is brought to that
+# format, Hive goes by the project file of the installation.
 #
 # The project as Hive sees it: where its code is, where its tickets are, what starts a run, and what
 # the person has already answered for every time. Nothing here names a machine, an account or an
