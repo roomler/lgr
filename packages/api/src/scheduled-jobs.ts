@@ -16,6 +16,7 @@ export async function scheduledJobs(): Promise<SchedulerDef[]> {
   }
 
   const owner = await import('services/background/task-owner')
+  const tasks = await import('services/background/task.service')
   return [
     // FR-24.46: a device marked `online` that no live presence row holds (on any pod) is `offline`.
     {
@@ -187,7 +188,7 @@ export async function scheduledJobs(): Promise<SchedulerDef[]> {
     },
     // FR-20.23 — background tasks: this process's heartbeat on the tasks it runs, and failing the
     // tasks whose process stopped (a deploy, a crash), so no screen polls a dead task for a week.
-    { name: 'task-heartbeat', where: 'every-pod', intervalMs: owner.HEARTBEAT_MS, tick: owner.heartbeatOwnedTasks },
+    { name: 'task-heartbeat', where: 'every-pod', intervalMs: owner.HEARTBEAT_MS, tick: async () => { await tasks.writeOwedEnds(); return owner.heartbeatOwnedTasks() } },
     { name: 'orphaned-task-reaper', where: 'every-pod', intervalMs: 60_000, immediate: true, tick: () => owner.failOrphanedTasks() },
     // FR-29.16: the journal entries still owed (`postingjobs`), tried again with a growing delay. Every pod may run it.
     {

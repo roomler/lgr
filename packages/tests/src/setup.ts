@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 // Loaded only where a file starts its own (no shared replica set): ~75 ms a file otherwise (#1018).
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { mongoose } from 'db/connection'
+import { taskStore } from 'services/background/task.store'
+import { workInFlight } from 'services/background/work-in-flight'
 import { initServiceContext } from 'services/context'
 import {
   catalogChange, forgetCatalogChanges, installWriteTracking, stopVouching, takeWritten, trackDatabase, trackedDatabase,
@@ -163,9 +165,29 @@ export function testDbUri(): string {
   return mongod.getUri(mongoose.connection.name)
 }
 
+/** With what the teardown itself takes, below the five seconds a hook has. */
+const WAIT_FOR_WORK_MS = 2_000
+/** Pieces of work an earlier file left standing: they never end, and are waited for no second time. */
+let leftStanding = 0
+
+/** #1852: what goes on after its request answered (a job, an audit entry) is let end before the database is closed under it. */
+async function backgroundWorkEnded(): Promise<void> {
+  const until = performance.now() + WAIT_FOR_WORK_MS
+  while (taskStore.running().length || workInFlight().length > leftStanding) {
+    if (performance.now() > until) {
+      debug(`left standing: ${[...taskStore.running(), ...workInFlight()].map(w => w.name).join(', ')}`)
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  taskStore.clear()
+  leftStanding = workInFlight().length
+}
+
 export async function teardownTestDB() {
   refCount--
   if (refCount > 0) return
+  await backgroundWorkEnded()
   connectingPromise = null
   if (SHARED_URI) await leaveMark()
   await mongoose.disconnect()
