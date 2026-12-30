@@ -58,9 +58,9 @@ pub fn offered(state: &UpdateState, running: &str, kept: Option<&str>) -> Option
 
 /// Starts the version in `previous\`. `Ok`: it runs, or handed over to a shell that does, and the caller leaves for it.
 /// ⚠ Never a question for rights: `Command` is `CreateProcess`, which fails where `ShellExecute` would ask.
-pub fn start(kept: &Path, own: impl Iterator<Item = std::ffi::OsString>, warn: impl Fn(&str)) -> Result<(), String> {
+pub fn start(kept: &Path, program_data: Option<PathBuf>, own: impl Iterator<Item = std::ffi::OsString>, warn: impl Fn(&str)) -> Result<(), String> {
     // ⚠ First: an X from before this block writes none, and the next installer would keep the version that failed.
-    let said = crate::till_object::in_use::program_data().ok_or("no ProgramData".to_string()).and_then(|d| crate::till_object::in_use::say(&d, kept).map_err(|e| e.to_string()));
+    let said = program_data.ok_or("no ProgramData".to_string()).and_then(|d| crate::till_object::in_use::say(&d, kept).map_err(|e| e.to_string()));
     if let Err(e) = said {
         warn(&format!("the next installer cannot be told which version works here: {e}"));
     }

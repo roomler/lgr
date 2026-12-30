@@ -3259,7 +3259,7 @@ fn start_guard_inner() {
         update::Guard::Beside { fallback, starts, first } => {
             let why = if first { format!("crash-looped ({starts} starts in a row without the UI)") } else { "was gone back from on this till".into() };
             logger.warn(&format!("update: {running} {why}: starting {fallback}, kept beside it, and leaving (FR-20.145)"));
-            let started = beside::here().ok_or("it is gone".to_string()).and_then(|k| beside::start(&k, std::env::args_os().skip(1), |m| logger.warn(&format!("update: {m}"))));
+            let started = beside::here().ok_or("it is gone".to_string()).and_then(|k| beside::start(&k, till_object::in_use::program_data(), std::env::args_os().skip(1), |m| logger.warn(&format!("update: {m}"))));
             match started {
                 Ok(()) => {
                     reopen::hand_back(&reopen::path_in(&dir), running);

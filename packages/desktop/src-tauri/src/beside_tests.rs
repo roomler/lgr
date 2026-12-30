@@ -73,3 +73,19 @@ fn a_file_with_no_signature_is_not_started() {
     println!("asked for its signature in {:.2} s", began.elapsed().as_secs_f32());
     assert!(matches!(said, Err(KeptError::Invalid(_))), "{said:?}");
 }
+
+/// Windows' own `cmd` in the kept program's place: it sees what was written down before it was started, and ends as told.
+#[cfg(windows)]
+#[test]
+fn the_kept_program_is_started_after_the_next_installer_was_told_and_one_that_ends_with_an_error_did_not_start() {
+    let data = std::env::temp_dir().join(format!("lgr-beside-{}", crate::check::new_id()));
+    let said = data.join("LGR Desktop").join("runs-previous");
+    let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+    let run = |args: &[&str]| start(cmd, Some(data.clone()), args.iter().map(std::ffi::OsString::from), |e| panic!("{e}"));
+    assert_eq!(run(&["/d", "/c", "if", "exist", &said.display().to_string(), "(exit", "0)", "else", "(exit", "3)"]), Ok(()));
+    assert!(run(&["/d", "/c", "exit 3"]).unwrap_err().contains("it ended at once"));
+    // The shell it would wait for is this one, which leaves.
+    assert_eq!(run(&["--after=1", "/d", "/c", "exit 0"]), Ok(()));
+    assert!(start(&data.join("none.exe"), Some(data.clone()), std::iter::empty(), |_| {}).unwrap_err().contains("not_started"));
+    std::fs::remove_dir_all(&data).unwrap();
+}
