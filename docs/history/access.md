@@ -877,7 +877,7 @@ both told 200, every time, and nobody was left who could manage the organisation
   safety copy (`restore_no_administrator`). An organisation that had none before is restored as it was.
 - **A role is deleted in one transaction with the question whether anyone has it.**
 - ⚠ **What switches a member off or on is told from the row read inside the transaction**, and a field the form sends back as it
-  was read is not written (`unchangedPersonFields`, #1835): else an old form puts back a name the person changed meanwhile.
+  was read is not written (`unchangedPersonFields`, #1835): else a save under way puts back a name the person changed meanwhile. A form that stood open still does.
   A person's own rename writes the person and their memberships together.
 - **The activation link** of a waiting person who is switched on goes to the address the save left them with. It went to the
   one before, where it proves nothing.

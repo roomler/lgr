@@ -66,7 +66,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   meet there. Asked before the transaction alone, each still sees the other, and the organisation is left with none.
 
 - ⚠ **What switches a member off or on is told from the row read inside the transaction**, and a field the form sends back as it
-  was read is not written (`unchangedPersonFields`, #1835): else an old form puts back a name the person changed meanwhile.
+  was read is not written (`unchangedPersonFields`, #1835): else a save under way puts back a name the person changed meanwhile. A form that stood open still does.
 
 ## Adding someone who already has an account (owner, 2026-12-13)
 
