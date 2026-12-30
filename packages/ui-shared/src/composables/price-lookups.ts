@@ -9,6 +9,11 @@
 
 export const PRICE_LOOKUP_DELAY_MS = 250
 
+/** What a line's price was asked for, as one key: another article, customer or quantity is another question. */
+export function priceQuestion(productId?: string, contactId?: string | null, quantity?: number): string {
+  return `${productId || ''}|${contactId || ''}|${quantity ?? ''}`
+}
+
 const waiting = new Set<() => Promise<void>>()
 
 /** A lookup is waiting; `run` does it now. Returns the way to say it no longer waits. */

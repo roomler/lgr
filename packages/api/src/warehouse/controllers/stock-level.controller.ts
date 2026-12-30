@@ -111,7 +111,7 @@ export const stockLevelController = new Elysia({ prefix: '/org/:orgId/warehouse/
   // line. The levels alone, by their index: no article is read, so one that is gone still answers what is left of it.
   .get('/for-lines', async ({ params: { orgId }, query: { warehouseId, productIds }, user }) => {
     const rows = await getRepos().stockLevels.findMany(
-      { orgId, warehouseId, productId: { $in: productIds.split(',') } }, undefined, { select: ['productId', 'quantity', 'availableQuantity', 'avgCost'] },
+      { orgId, warehouseId, productId: { $in: productIds.split(',') } }, { productId: 1 }, { select: ['productId', 'quantity', 'availableQuantity', 'avgCost'] },
     )
     // FR-27.6: a stock level's average cost is a cost figure.
     const grant = grantOf(user)

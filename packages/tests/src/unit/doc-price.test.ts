@@ -4,7 +4,6 @@ import {
   BASE_CHOICE,
   choiceKeyOf,
   collectDocPriceChoices,
-  mapLimit,
   optionForChoice,
   type PriceOptionLike,
 } from '../../../web/src/modules/invoicing/composables/document-form/doc-price'
@@ -72,25 +71,6 @@ describe('optionForChoice', () => {
   })
 })
 
-describe('mapLimit', () => {
-  it('keeps input order and never runs more than `limit` at once', async () => {
-    let running = 0
-    let peak = 0
-    const out = await mapLimit([5, 1, 4, 2, 3, 0, 6], 3, async (n) => {
-      running++
-      peak = Math.max(peak, running)
-      await new Promise(r => setTimeout(r, n))
-      running--
-      return n * 10
-    })
-    expect(out).toEqual([50, 10, 40, 20, 30, 0, 60])
-    expect(peak).toBeLessThanOrEqual(3)
-  })
-
-  it('handles an empty list', async () => {
-    expect(await mapLimit([], 6, async (n: number) => n)).toEqual([])
-  })
-})
 
 describe('line amount after discount', () => {
   it('the line value is qty × price less the discount — what the line column now shows', () => {

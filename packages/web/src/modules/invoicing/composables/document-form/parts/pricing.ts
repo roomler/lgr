@@ -10,7 +10,7 @@ import { getLastPrices, resolvePrice, type LastPricesParams, type PriceResolvePa
 import { fetchPriceOptions, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import { rememberedFlag } from 'ui-shared/composables/useUserDefaults'
 import { resolvesSalesPrice } from '../document-payload'
-import { BASE_CHOICE, collectDocPriceChoices, mapLimit, optionForChoice, type DocPriceChoice } from '../doc-price'
+import { BASE_CHOICE, collectDocPriceChoices, optionForChoice, type DocPriceChoice } from '../doc-price'
 import type { FormState, Line } from './state'
 import type { FormProductUpdate } from './product-update'
 
@@ -18,8 +18,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
   const { config, t, locale, route, showSuccess, showError, showSnackbar, isEdit, form, orgUrl } = s
   const { applyGRPriceCascade } = gr
 
-  async function resolvePriceForLine(idx: number) {
-    const line = form.lines[idx]
+  async function resolvePriceForLine(line: Line | undefined) {
     // A purchase document keeps the purchase price `onProductSelected` put on the line (B-10).
     if (!line?.productId || !resolvesSalesPrice(config)) return
     try {
@@ -27,6 +26,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
       if (form.contactId) params.contactId = form.contactId
       if (line.quantity) params.quantity = String(line.quantity)
       const data = await resolvePrice(params)
+      if (!data) return
       line.unitPrice = data.finalPrice
       line.priceExplanation = data.steps
       line.resolvedPrice = data.finalPrice
@@ -137,7 +137,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     }
     docPriceLoading.value = true
     try {
-      docPriceChoices.value = collectDocPriceChoices(await mapLimit(lines, 6, lineOptions))
+      docPriceChoices.value = collectDocPriceChoices(await Promise.all(lines.map(lineOptions)))
     } finally {
       docPriceLoading.value = false
     }
@@ -158,7 +158,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     docPriceKey.value = key || null
     if (!docPriceKey.value) {
       // Back to automatic: every line resolves its own price again, as on a contact change.
-      form.lines.forEach((l, i) => {
+      form.lines.forEach((l) => {
         // #1339: a note's line copied from the document it corrects goes back to the price that document charged.
         if (l.chargedPrice !== undefined) {
           l.unitPrice = l.chargedPrice
@@ -167,7 +167,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
           return
         }
         l.pricePinned = false
-        if (l.productId) void resolvePriceForLine(i) // it keeps the line's price on a failure
+        if (l.productId) void resolvePriceForLine(l) // it keeps the line's price on a failure
       })
       return
     }
@@ -176,7 +176,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     docPriceLoading.value = true
     let applied = 0
     try {
-      applied = (await mapLimit(lines, 6, applyDocPriceToLine)).filter(Boolean).length
+      applied = (await Promise.all(lines.map(applyDocPriceToLine))).filter(Boolean).length
     } finally {
       docPriceLoading.value = false
     }
@@ -244,12 +244,16 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     }
   }
 
-  /** One line, as a product is picked while the checkbox is on. */
-  async function applyLastPriceToLine(line: Line) {
-    if (!useLastPrice.value || !form.contactId || !line.productId) return
+  /** The lines just given an article while the checkbox is on, in one request. */
+  async function applyLastPriceToLines(lines: Line[]) {
+    if (!useLastPrice.value || !form.contactId) return
+    const picked = lines.map((line) => ({ line, productId: line.productId as string }))
     try {
-      const lp = (await fetchLastPrices([line.productId]))[line.productId]
-      if (lp && useLastPrice.value) setLastPrice(line, lp)
+      const prices = await fetchLastPrices(picked.map((p) => p.productId))
+      for (const { line, productId } of picked) {
+        const lp = prices[productId]
+        if (lp && useLastPrice.value && line.productId === productId) setLastPrice(line, lp)
+      }
     } catch { /* the line keeps the price it resolved to */ }
   }
 
@@ -275,11 +279,11 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
    * top, once the lines without such a price have their new resolved one.
    */
   async function reResolveLinePrices() {
-    await Promise.all(form.lines.map((l, i) => {
+    await Promise.all(form.lines.map((l) => {
       // #1339: a note's line copied from the document it corrects keeps that document's price.
       if (!l?.productId || l.chargedPrice !== undefined) return undefined
       l.pricePinned = false
-      return resolvePriceForLine(i)
+      return resolvePriceForLine(l)
     }))
     if (docPriceKey.value) await applyDocPrice(docPriceKey.value)
     // #145: the last price belongs to the customer — a new customer, a new last price.
@@ -290,7 +294,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     resolvePriceForLine, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected,
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, priceOptionsCache, loadDocPriceChoices,
     applyDocPriceToLine, applyDocPrice,
-    lastPriceEnabled, useLastPrice, lastPriceLoading, applyLastPriceToLine, onUseLastPriceChange, reResolveLinePrices,
+    lastPriceEnabled, useLastPrice, lastPriceLoading, applyLastPriceToLines, onUseLastPriceChange, reResolveLinePrices,
   }
 }
 

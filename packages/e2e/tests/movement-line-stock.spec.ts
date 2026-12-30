@@ -163,3 +163,20 @@ test('the first warehouse\'s answer, arriving after the second\'s, changes nothi
   await page.waitForTimeout(300)
   await expect(stockCells(page)).toHaveText(second)
 })
+
+test('a movement read again after a refused confirm shows its lines\' stock, not a dash', async ({ page }) => {
+  const w = await world('again')
+  const { stockMovement } = await w.api.post('/warehouse/movement', {
+    type: 'dispatch', date: today(), fromWarehouseId: w.main._id, totalAmount: 0, lines: [{ productId: w.articles[1]._id, quantity: 1, unitCost: 1, totalCost: 1 }],
+  })
+  await signInForUx(page)
+  await page.goto(`/inventory/movements/${stockMovement._id}`, { waitUntil: 'networkidle' })
+  await expect(stockCells(page).first()).toHaveText('2.5')
+  // This org books past what is on hand, so the refusal is the test's own; the form then reads the movement again.
+  let refused = false
+  await page.route('**/warehouse/movement/*/confirm', (route) => { refused = true; return route.fulfill({ status: 409, json: { message: 'отказано' } }) })
+  const again = page.waitForResponse(r => refused && r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith(`/warehouse/movement/${stockMovement._id}`))
+  await page.getByRole('button', { name: 'Запази и потвърди' }).click()
+  await again
+  await expect(stockCells(page).first()).toHaveText('2.5')
+})

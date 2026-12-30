@@ -322,3 +322,23 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A kept entry is named by `getPreviewFields`**: number, party, first article (`kept-preview`), never
   a type, a currency or a count, which two of a kind share. A new form's `entityType` needs its word under
   `pendingChanges.kinds` in the four languages (`unit/kept-preview.test.ts`).
+
+## Past 60 lines a row out of view is text (2026-12-30, FR-30.33, #1833)
+
+`DocumentLineTable` keeps a `<tr>` for every line, but past 60 lines only the rows near the screen hold fields
+(`ui-shared/composables/rows-in-view.ts`); the rest are `DocumentLineText`.
+
+- ⚠ **A field that asks for something asks only while it is drawn.** A line whose price is not answered yet stays drawn
+  (`unfinished`); a new cell that loads or works out a value of the line names its wait there, or a line out of view never
+  gets it and the total is wrong until somebody scrolls. Better: work it out in the form's parts, not in a cell.
+- ⚠ **A new column gets its words in `line-text.ts`**, and what hangs under a field its place in `DocumentLineText`: a row
+  must keep its height when its fields come.
+- ⚠ **Code that puts the cursor in another row draws it first** (`drawRow`; `useGridNavigation` does). A browser test scrolls
+  to the row (`scrollIntoViewIfNeeded`) before it looks for its field.
+
+## What a line asks goes with the other lines' questions (2026-12-30, FR-30.34, #1833)
+
+- ⚠ **`resolvePrice` and `fetchPriceOptions` gather what is asked in one moment** (`ui-shared/composables/asked-together.ts`). A loop
+  that awaits each line's price before it asks for the next undoes it: put the articles on their lines first, then ask with `Promise.all`.
+- ⚠ **The two `/for-lines` routes read the org's articles themselves** and answer null for another's; their answers pass the same
+  redaction as the ones for one line. A change to `redactResolution` or `redactPriceOptions` goes to both.

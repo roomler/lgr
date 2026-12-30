@@ -1,3 +1,5 @@
+import { PRICED_LINES_PER_REQUEST } from 'config/stock-lines'
+import { askedTogether, pricedLineText } from 'ui-shared/composables/asked-together'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath } from './org-path'
 import type { PriceStep } from './documents'
@@ -22,10 +24,22 @@ export interface PriceResolution {
   steps: PriceStep[]
 }
 
-export async function resolvePrice(params: PriceResolveParams): Promise<PriceResolution> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/resolve`), { params })
-  return data
-}
+const lineText = (p: PriceResolveParams) => pricedLineText(p.productId, Number(p.quantity) || undefined)
+
+/** A line's price; null when its article is gone. The lines asked about in one moment go in one request (#1833). */
+export const resolvePrice = askedTogether<PriceResolveParams, PriceResolution | null>({
+  key: p => (lineText(p) ? `${orgPath('')}|${p.contactId ?? ''}` : JSON.stringify(p)),
+  most: PRICED_LINES_PER_REQUEST,
+  async send(asked) {
+    const lines = asked.map(lineText)
+    if (asked.length < 2 || lines.includes(null)) {
+      return Promise.all(asked.map(async params => (await httpClient.get(orgPath(`${BASE}/resolve`), { params })).data))
+    }
+    const { contactId } = asked[0]
+    const { data } = await httpClient.get(orgPath(`${BASE}/resolve/for-lines`), { params: { lines: lines.join(','), ...(contactId ? { contactId } : {}) } })
+    return data.lines
+  },
+})
 
 /** The query of `GET /last-prices`. */
 export interface LastPricesParams {

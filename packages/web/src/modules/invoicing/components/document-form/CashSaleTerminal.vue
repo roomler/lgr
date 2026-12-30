@@ -487,7 +487,7 @@ function onCartQuantity(i: number, quantity: number) {
   line.quantity = quantity
   // Quantity can move the resolved tier (minQuantity prices) — re-resolve unless the price was
   // manually overridden.
-  if (line.resolvedPrice !== undefined && line.unitPrice === line.resolvedPrice) resolvePriceForLine(idx)
+  if (line.resolvedPrice !== undefined && line.unitPrice === line.resolvedPrice) resolvePriceForLine(form.lines[idx])
 }
 
 /** A card or a scan: increment an existing cart line or fill/append a new one. */
@@ -514,7 +514,7 @@ async function addToCart(p: RegisterCatalogProduct) {
   line.taxRate = p.taxRate ?? line.taxRate
   line.warehouseId = docWarehouseId.value || line.warehouseId
   // Contact-aware resolution (tag/tier prices) + audit-trail explanation.
-  await resolvePriceForLine(idx)
+  await resolvePriceForLine(form.lines[idx])
 }
 
 // ── FR-21.31 (D-13): the author's open session, which this sale joins ──

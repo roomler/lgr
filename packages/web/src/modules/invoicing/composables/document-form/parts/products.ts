@@ -5,14 +5,14 @@
  */
 import { computed } from 'vue'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
-import type { FormState } from './state'
+import type { FormState, Line } from './state'
 import type { FormPricing } from './pricing'
 import type { FormProductUpdate } from './product-update'
 
 export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProductUpdate) {
   const { config, form, emptyLine, grColumnsVisible, productPickerOpen, productPickerRowIdx, productPickerText, rememberCodes } = s
-  const { resolvePriceForLine, docPriceKey, applyDocPriceToLine, useLastPrice, applyLastPriceToLine } = pricing
-  const { seedLineProductUpdate, seedUnseededLines } = gr
+  const { resolvePriceForLine, docPriceKey, applyDocPriceToLine, useLastPrice, applyLastPriceToLines } = pricing
+  const { seedPickedLines, seedUnseededLines } = gr
 
   function onAddLedgerLines(entries: any[]) {
     for (const entry of entries) {
@@ -36,8 +36,16 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
   async function onProductSelected(idx: number, product: any) {
     const line = form.lines[idx]
     if (!line) return
+    takeArticle(line, product)
+    await afterPick([line])
+  }
+
+  /** The article on its line, as far as it is known without asking. */
+  function takeArticle(line: Line, product: any) {
     // Its codes come with it: the code columns show them without reading the article again.
     rememberCodes(product)
+    // …and its name: the line's chip reads no article to show it (#1833: a request for each article picked).
+    if (product?._id && typeof product.name === 'string') line.knownProduct = { id: String(product._id), name: product.name }
     // A price chosen for the previous product means nothing for this one, nor the price the corrected
     // document charged for it (#1339)…
     line.pricePinned = false
@@ -47,20 +55,28 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     line.priceTiers = []
     line.productBase = undefined
     line.unitPrice = product[config.priceField] ?? 0
-    const priceAtPick = line.unitPrice
     line.unit = product.unit || line.unit
     if (config.resetDiscountOnProductSelect) line.discount = 0
     line.taxRate = product.taxRate ?? line.taxRate
-    if (line.productId) await resolvePriceForLine(idx)
+  }
+
+  /**
+   * What an article on its line still needs, for all the lines of one pick together (#1833): each question is asked for
+   * all of them in one request. The cursor goes to the first.
+   */
+  async function afterPick(lines: Line[]) {
+    const pricesAtPick = lines.map((l) => l.unitPrice)
+    const picked = lines.filter((l) => l.productId)
+    await Promise.all(picked.map(resolvePriceForLine))
     // A document-wide price covers products added after it was chosen, too.
-    if (docPriceKey.value && line.productId) await applyDocPriceToLine(line)
+    if (docPriceKey.value) await Promise.all(picked.map(applyDocPriceToLine))
     // …and the customer's last price (#145), which wins over it.
-    if (useLastPrice.value && line.productId) await applyLastPriceToLine(line)
-    if (grColumnsVisible.value && line.productId) await seedLineProductUpdate(idx, priceAtPick)
+    if (useLastPrice.value && picked.length) await applyLastPriceToLines(picked)
+    if (grColumnsVisible.value && picked.length) await seedPickedLines(lines, pricesAtPick)
     // Selecting a product on the last row appends a fresh blank row (matches legacy UX).
-    if (idx === form.lines.length - 1) form.lines.push(emptyLine())
+    if (form.lines.indexOf(lines[lines.length - 1]) === form.lines.length - 1) form.lines.push(emptyLine())
     // FR-28.27: the quantity is what the line needs next, so the cursor goes there.
-    focusLineQuantity(idx)
+    focusLineQuantity(form.lines.indexOf(lines[0]))
   }
 
   /**
@@ -112,20 +128,22 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
 
   /**
    * FR-28.28: several articles at once. The first goes on the line the dialog was opened from, as one pick would;
-   * each of the others on the next free line. Each runs the line's own after-pick logic — price resolution, unit and
-   * tax — in the order ticked. A repeated article is a line of its own, as it is when picked one at a time.
+   * each of the others on the next free line, in the order ticked: all of them at once, and their prices after (#1833). A repeated article is a line of its own, as it is when picked one at a time.
    */
   async function onProductsPicked(products: any[]) {
     let idx = productPickerRowIdx.value
     productPickerRowIdx.value = -1
     if (idx < 0 || !products.length || !form.lines[idx]) return
-    for (let i = 0; i < products.length; i++) {
+    const lines: Line[] = []
+    for (const [i, product] of products.entries()) {
       if (i > 0) idx = lineAfter(idx)
       const line = form.lines[idx]
-      line.productId = products[i]._id
-      line.description = products[i].name
-      await onProductSelected(idx, products[i])
+      line.productId = product._id
+      line.description = product.name
+      takeArticle(line, product)
+      lines.push(line)
     }
+    await afterPick(lines)
   }
 
   async function onProductPicked(product: any) {
