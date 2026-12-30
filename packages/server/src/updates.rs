@@ -193,6 +193,8 @@ pub enum By {
     Backup,
     /// `UPDATE_AUTO=off`.
     Off,
+    /// The API gave no answer: said as any other, and weighs less than what is known.
+    Silent,
     Other,
 }
 
@@ -204,24 +206,27 @@ impl By {
             By::Desktop => "desktop",
             By::Backup => "backup",
             By::Off => "off",
-            By::Other => "other",
+            By::Silent | By::Other => "other",
         }
     }
 }
 
-/// The one thing the owner does, for the log and `lgr-server status`; `by` is [`By::word`]'s.
-pub fn what_to_do(by: &str) -> &'static str {
+/// The one thing the owner does, for the log and `lgr-server status`; `by` is [`By::word`]'s. `last_step`: what waits is the
+/// restart that ends an update. ⚠ No restart installs an update that waits.
+pub fn what_to_do(by: &str, last_step: bool) -> &'static str {
     match by {
         "tills" => "Close the tills at night",
         "desktop" => "Update the desktop app on that till, or revoke a till that is gone",
         "backup" => "Put right what the backup says: the rest follows by itself",
         "off" => "Turn automatic updates on, or restart the server at a quiet moment",
-        _ => "Restart the server at a quiet moment",
+        _ if last_step => "Restart the server at a quiet moment",
+        _ => "Restart the server at a quiet moment: the update then installs by itself at night, once nothing is in its way",
     }
 }
 
-/// What was in the way at one look. `weight`: within one night the heavier is kept, a try that failed (2) over a till (1) over
-/// the rest (0): with the gate open once that night, a till at another hour was not what kept the window.
+/// What was in the way at one look. `weight`: within one night the heavier is kept, a try that failed (3) over a till (2) over
+/// an API that gave no answer (1) over the rest (0): with the gate open once that night, a till at another hour was not what
+/// kept the window; and a till left open all night is, though one look at its end had no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cause {
     pub by: By,
@@ -235,7 +240,9 @@ impl Cause {
     }
 }
 /// The weight of a try that failed.
-const FAILED: u8 = 2;
+const FAILED: u8 = 3;
+/// The weight of a till, and of all else that is known to be at work.
+const BUSY: u8 = 2;
 
 impl Gate {
     fn closed(reason: impl Into<String>) -> Self {
@@ -249,7 +256,15 @@ impl Gate {
     pub fn cause(&self) -> Option<Cause> {
         match self {
             Gate::Open => None,
-            Gate::Closed { reason, busy, by } => Some(Cause { by: *by, why: reason.clone(), weight: u8::from(*busy) }),
+            Gate::Closed { reason, busy, by } => Some(Cause {
+                by: *by,
+                why: reason.clone(),
+                weight: match (busy, by) {
+                    (false, _) => 0,
+                    (true, By::Silent) => 1,
+                    (true, _) => BUSY,
+                },
+            }),
         }
     }
 }
@@ -387,19 +402,19 @@ fn asked(f: &GateFacts, closed_tills: bool) -> Gate {
         return Gate::closed(format!("the network changed {} minutes ago", s / 60));
     }
     match if closed_tills { f.pos_open } else { Some(0) } {
-        None => return Gate::busy(By::Other, "the API cannot say whether a till is open"),
+        None => return Gate::busy(By::Silent, "the API cannot say whether a till is open"),
         Some(n) if n > 0 => return Gate::busy(By::Tills, format!("{n} POS session(s) open")),
         _ => {}
     }
     match f.fiscal_in_flight {
-        None => return Gate::busy(By::Other, "the API cannot say whether a fiscal command is in flight"),
+        None => return Gate::busy(By::Silent, "the API cannot say whether a fiscal command is in flight"),
         Some(n) if n > 0 => return Gate::busy(By::Other, "a fiscal command is in flight"),
         _ => {}
     }
     // B56 (row 84): a till in its turn holds the gate, 15 minutes at most from its install; shut, as
     // for a busy till, when the API cannot say.
     match f.till_turn {
-        None => return Gate::busy(By::Other, "the API cannot say whether a till holds its turn"),
+        None => return Gate::busy(By::Silent, "the API cannot say whether a till holds its turn"),
         Some(t) if t.holds() => {
             return Gate::busy(By::Other, "a till is updating in its turn");
         }
@@ -411,7 +426,7 @@ fn asked(f: &GateFacts, closed_tills: bool) -> Gate {
         // refuses the helper's reads): never read as a release that needs nothing.
         Some(Err(why)) => Gate::busy(By::Other, format!("the desktop app the version to install needs is not known: {why}")),
         Some(Ok(DesktopNeed { release, need, below: None })) => {
-            Gate::busy(By::Other, format!("{release} needs desktop app {need} or newer, and the API cannot say which desktop app each till runs"))
+            Gate::busy(By::Silent, format!("{release} needs desktop app {need} or newer, and the API cannot say which desktop app each till runs"))
         }
         Some(Ok(DesktopNeed { release, need, below: Some(below) })) if !below.is_empty() => Gate::busy(
             By::Desktop,
@@ -733,7 +748,7 @@ pub fn alarm_words(update: &serde_json::Value) -> String {
     }
     let windows = update["blockedWindows"].as_u64().unwrap_or(0);
     match (update["inTheWay"]["by"].as_str(), update["inTheWay"]["why"].as_str()) {
-        (Some(by), Some(why)) => format!("  ALARM: for {windows} windows; in the last: {why}. {}", what_to_do(by)),
+        (Some(by), Some(why)) => format!("  ALARM: for {windows} windows; in the last: {why}. {}", what_to_do(by, update["lastStep"] == true)),
         _ => format!("  ALARM: for {windows} windows"),
     }
 }
@@ -1290,10 +1305,10 @@ impl Updates {
                 step.count = true;
                 cause = Some(failed);
             }
-            let cause = cause.or_else(|| step.count.then(|| Cause { by: By::Other, why: "the update helper was woken for it, and it did not come".into(), weight: 1 }));
+            let cause = cause.or_else(|| step.count.then(|| Cause { by: By::Other, why: "the update helper was woken for it, and it did not come".into(), weight: BUSY }));
             let (windows, new) = self.count_window(deferrals, &follows::counted_as(owed), night.day, step.count, cause.as_ref());
             if let Some(w) = deferrals.in_the_way.as_ref().filter(|_| new && windows >= ALARM_WINDOWS) {
-                tracing::error!(version = %owed.serves, windows, "the last step of an update, a restart of the server, has waited through {windows} maintenance windows: no newer version installs before it. In the last: {}. {}", w.why, what_to_do(&w.by));
+                tracing::error!(version = %owed.serves, windows, "the last step of an update, a restart of the server, has waited through {windows} maintenance windows: no newer version installs before it. In the last: {}. {}", w.why, what_to_do(&w.by, true));
             } else if new {
                 tracing::warn!(version = %owed.serves, windows, "the last step of an update, a restart of the server, waits: `lgr-server status` says for what");
             }
@@ -1463,7 +1478,7 @@ impl Updates {
                     if let Some(night) = night {
                         let (blocked, _) = self.count_window(&mut deferrals, v, night.day, true, gate.cause().as_ref());
                         if let Some(w) = deferrals.in_the_way.as_ref().filter(|_| blocked >= ALARM_WINDOWS) {
-                            tracing::error!(version = %v, windows = blocked, "this update has been kept from installing through {blocked} maintenance windows. In the last: {}. {}", w.why, what_to_do(&w.by));
+                            tracing::error!(version = %v, windows = blocked, "this update has been kept from installing through {blocked} maintenance windows. In the last: {}. {}", w.why, what_to_do(&w.by, false));
                         }
                     }
                 }
@@ -1833,7 +1848,7 @@ mod tests {
             }
             let said = status_of(&look(Some(&c), &day, &d, None, None));
             assert_eq!((said["inTheWay"]["by"].as_str(), said["inTheWay"]["why"].as_str()), (Some(by), Some(cause.why.as_str())));
-            assert_eq!(alarm_words(&said), format!("  ALARM: for 7 windows; in the last: {}. {}", cause.why, what_to_do(by)));
+            assert_eq!(alarm_words(&said), format!("  ALARM: for 7 windows; in the last: {}. {}", cause.why, what_to_do(by, false)));
             // Another version's windows are none of this one's, nor is what was in their way.
             let newer = candidate("0.1.914");
             let other = status_of(&look(Some(&newer), &day, &d, None, None));
@@ -1844,6 +1859,48 @@ mod tests {
         let old: Deferrals = serde_json::from_str(r#"{"version":"0.1.913","windows":["1","2","3","4","5","6","7"]}"#).unwrap();
         assert_eq!(alarm_words(&status_of(&look(Some(&c), &day, &old, None, None))), "  ALARM: for 7 windows");
         assert_eq!(alarm_words(&status_of(&look(Some(&c), &day, &Deferrals::default(), None, None))), "");
+    }
+
+    /// FR-20.146: a till left open all night stays what kept it, though the API gave no answer at one look after it; a night in
+    /// which the API never answered says that.
+    #[test]
+    fn a_look_the_api_did_not_answer_hides_no_till_left_open() {
+        let till = || GateFacts { pos_open: Some(1), ..facts() };
+        let newer = |below| Some(Ok(DesktopNeed { release: "2".into(), need: "0.2.0".into(), below }));
+        let silent = [
+            GateFacts { pos_open: None, ..facts() },
+            GateFacts { fiscal_in_flight: None, ..facts() },
+            GateFacts { till_turn: None, ..facts() },
+            GateFacts { desktop: newer(None), ..facts() },
+        ];
+        let night = date(2026, 12, 7);
+        let kept = |looks: &[&GateFacts]| {
+            let mut d = Deferrals::default();
+            d.record("2", night);
+            for f in looks {
+                d.note("2", night, &gate(f).cause().unwrap());
+            }
+            d.in_the_way.map(|w| (w.by, w.why)).unwrap()
+        };
+        for f in &silent {
+            let (by, why) = kept(&[f]);
+            assert!(by == "other" && why.contains("the API cannot say"), "{by} {why}");
+            for looks in [vec![&till(), f], vec![f, &till(), f]] {
+                assert_eq!(kept(&looks), ("tills".to_string(), "1 POS session(s) open".to_string()), "{why}");
+            }
+            assert!(kept(&[&GateFacts { network_changed_secs_ago: Some(60), ..facts() }, f]).1.contains("cannot say"));
+        }
+        // What is known after it is taken: the till was closed since.
+        assert_eq!(kept(&[&till(), &GateFacts { fiscal_in_flight: Some(1), ..facts() }]).1, "a fiscal command is in flight");
+        assert_eq!(kept(&[&till(), &GateFacts { desktop: newer(Some(vec!["Till 2".into()])), ..facts() }]).0, "desktop");
+    }
+
+    /// FR-20.146: a restart of the server is the last step of an update, and installs none that waits: said so.
+    #[test]
+    fn what_to_do_about_an_update_that_waits_is_no_restart_that_installs_it() {
+        let words = |last_step: bool| alarm_words(&serde_json::json!({ "alarm": true, "blockedWindows": 7, "lastStep": last_step, "inTheWay": { "by": "other", "why": "x" } }));
+        assert_eq!(words(true), "  ALARM: for 7 windows; in the last: x. Restart the server at a quiet moment");
+        assert_eq!(words(false), "  ALARM: for 7 windows; in the last: x. Restart the server at a quiet moment: the update then installs by itself at night, once nothing is in its way");
     }
 
     /// FR-20.146 (row 72): the supervisor's own way back wakes a run to be marked, and none once it is marked and watched alone.
@@ -2232,7 +2289,7 @@ mod tests {
                 by: By::Desktop,
             }
         );
-        assert!(matches!(gate(&need(None)), Gate::Closed { busy: true, reason, by: By::Other } if reason.contains("cannot say which desktop app each till runs")));
+        assert!(matches!(gate(&need(None)), Gate::Closed { busy: true, reason, by: By::Silent } if reason.contains("cannot say which desktop app each till runs")));
         assert_eq!(gate(&need(Some(vec![]))), Gate::Open);
         assert_eq!(gate(&GateFacts { desktop: None, ..facts() }), Gate::Open);
         // Each such closure counts toward the alarm, the till named in the status's reason.

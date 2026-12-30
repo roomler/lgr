@@ -621,13 +621,28 @@ fn watch_until(t: &Tuning, expected: &str, at_least: u64, left: &dyn Fn() -> boo
         if STOP.load(Ordering::SeqCst) || left() {
             return Verdict::Wait;
         }
-        let observed = pointer::observe().unwrap_or_default();
-        let h = if observed.running { health(&rt, &crate::ipc::default_endpoint()) } else { None };
+        let (observed, h) = seen(pointer::observe(), &|| status_at(&rt, &crate::ipc::default_endpoint()));
         match w.step(started.elapsed().as_secs(), observed, h, t) {
             Verdict::Wait => std::thread::sleep(Duration::from_secs(1)),
             v => return v,
         }
     }
+}
+
+/// One look of the watch: what the service manager says of the service, and what its supervisor says of itself.
+///
+/// ⚠ A service manager that cannot be asked says neither "stopped" nor "crashed": the supervisor's word goes, with its own
+/// process, by which its API's exits are counted once. With no word either nothing is known, and the watch's deadline runs.
+fn seen(observed: Result<pointer::Observed>, says: &dyn Fn() -> Option<serde_json::Value>) -> (pointer::Observed, Option<Health>) {
+    let (says, observed) = match observed {
+        Ok(o) => (if o.running { says() } else { None }, o),
+        Err(_) => {
+            let says = says();
+            let pid = says.as_ref().and_then(|s| s["pid"].as_u64()).and_then(|p| u32::try_from(p).ok());
+            (says, pointer::Observed { running: true, pid, crashed: Some(false), ..Default::default() })
+        }
+    };
+    (observed, says.as_ref().and_then(health_from))
 }
 
 fn data_dir() -> Result<PathBuf> {
@@ -772,8 +787,22 @@ fn own_way_back_wait(ask: &mut dyn FnMut() -> InFlight, clock: &mut dyn Clock, s
 trait World {
     /// The version the service is pointed at.
     fn service_version(&self, root: &Root) -> Option<String>;
+    /// What the service manager says of the service; an error: it cannot be asked (systemd's bus away).
+    fn observed(&self) -> Result<pointer::Observed>;
+    /// One look at the service. A service manager that cannot be asked says nothing of the server: the server's own answer does.
+    fn look(&self) -> Look {
+        match self.observed() {
+            Ok(o) if o.running => Look::Runs,
+            Ok(o) if o.stopping => Look::Stops,
+            Ok(_) => Look::Down,
+            Err(_) if self.answering().is_some() => Look::Runs,
+            Err(_) => Look::Unknown,
+        }
+    }
     /// Whether the server's service runs now.
-    fn running(&self) -> bool;
+    fn running(&self) -> bool {
+        self.look() == Look::Runs
+    }
     /// B47 mend 3 (F-A): the version the supervisor that answers says it runs (`homeVersion`), or
     /// None when none answers within 3 seconds.
     fn answering(&self) -> Option<String>;
@@ -782,7 +811,24 @@ trait World {
     fn supervisor(&self) -> Option<install::SupervisorRun>;
     /// B47 mend 5 (F2, F5): the service does not run, and neither comes up nor is being stopped within
     /// [`STAYS_DOWN`] (a start under way, systemd's `RestartSec` before its own restart, another's stop).
-    fn stays_down(&self) -> bool;
+    /// [`Look::Down`] by answered looks alone, one after the other; [`Look::Unknown`] after as many with no answer.
+    fn stays_down(&self) -> Look {
+        let (mut down, mut unknown) = (0, 0);
+        loop {
+            match self.look() {
+                Look::Runs | Look::Stops => return Look::Runs,
+                Look::Down => down += 1,
+                Look::Unknown => (down, unknown) = (0, unknown + 1),
+            }
+            if down > STAYS_DOWN {
+                return Look::Down;
+            }
+            if unknown > STAYS_DOWN {
+                return Look::Unknown;
+            }
+            self.pause(Duration::from_secs(1));
+        }
+    }
     fn stop_for_switch(&self) -> Result<()>;
     fn point_service(&self, root: &Root, version: &str, data: &Path, first: bool) -> Result<()>;
     /// FR-20.130: Windows' active hours for the maintenance window, by a package's install: a `first` one, or one
@@ -790,6 +836,8 @@ trait World {
     fn active_hours(&self, first: bool);
     fn point_helper(&self, root: &Root, version: &str) -> Result<()>;
     fn restart(&self) -> Result<()>;
+    /// The helper's own restart after an abnormal end, on or off ([`keep_restart`]).
+    fn keep_helper_restart(&self, on: bool) -> Result<bool>;
     /// #1414 (F2): the helper started for what a person's command marked, and seen to take it up
     /// ([`handed_over`]: a run holds its mark of a run, or `taken` says the mark was taken up), started
     /// once more if not. `Err`: its first start was refused.
@@ -829,19 +877,28 @@ trait World {
 /// This machine: its service manager, and the supervisor that runs on it.
 struct Live;
 
-/// Whether the service runs, by what the service manager says of it. One that cannot be asked (systemd's bus away) says nothing
-/// of the server: the server's own answer does, so one that serves is never taken for stopped.
-fn runs(observed: Result<bool>, answers: &dyn Fn() -> bool) -> bool {
-    observed.unwrap_or_else(|_| answers())
+/// What a look at the service says ([`World::look`], [`World::stays_down`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Runs,
+    Stops,
+    Down,
+    /// The service manager cannot be asked, and the server gives no answer: neither "runs" nor "stopped" is known.
+    Unknown,
 }
 
-/// Every stop of the service by the helper, and every start: that the start is owed is written first ([`install::StartOwed`]).
+/// Every stop of the service by the helper, and every start: that the start is owed is written first ([`install::StartOwed`]),
+/// and the helper's own restart is on before it, so that one killed in between is started again and makes the start.
 fn stop_for_switch(root: &Root, world: &dyn World) -> Result<()> {
-    install::StartOwed::note(root);
+    owes_a_start_from_here(root, world);
     world.stop_for_switch()
 }
-fn restart(root: &Root, world: &dyn World) -> Result<()> {
+fn owes_a_start_from_here(root: &Root, world: &dyn World) {
     install::StartOwed::note(root);
+    keep_restart(root, &mut |on| world.keep_helper_restart(on));
+}
+fn restart(root: &Root, world: &dyn World) -> Result<()> {
+    owes_a_start_from_here(root, world);
     world.restart()?;
     install::StartOwed::made(root);
     Ok(())
@@ -851,8 +908,8 @@ impl World for Live {
     fn service_version(&self, root: &Root) -> Option<String> {
         pointer::service_version(root)
     }
-    fn running(&self) -> bool {
-        runs(pointer::observe().map(|o| o.running), &|| self.answering().is_some())
+    fn observed(&self) -> Result<pointer::Observed> {
+        pointer::observe()
     }
     fn answering(&self) -> Option<String> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
@@ -860,16 +917,6 @@ impl World for Live {
     }
     fn supervisor(&self) -> Option<install::SupervisorRun> {
         supervisor_run(&crate::ipc::default_endpoint(), install::now_secs())
-    }
-    fn stays_down(&self) -> bool {
-        let started = Instant::now();
-        loop {
-            match pointer::observe() {
-                Ok(o) if o.running || o.stopping => return false,
-                _ if started.elapsed() >= STAYS_DOWN => return true,
-                _ => std::thread::sleep(Duration::from_secs(1)),
-            }
-        }
     }
     fn stop_for_switch(&self) -> Result<()> {
         pointer::stop_for_switch()
@@ -888,6 +935,9 @@ impl World for Live {
     }
     fn restart(&self) -> Result<()> {
         pointer::restart()
+    }
+    fn keep_helper_restart(&self, on: bool) -> Result<bool> {
+        pointer::keep_helper_restart(on)
     }
     fn hand_over(&self, root: &Root, taken: &dyn Fn() -> bool) -> Result<HandedOver> {
         handed_over(&mut pointer::start_helper, &mut || Lock::helper_runs(root).unwrap_or(false), taken, &mut Wall(Instant::now()))
@@ -956,9 +1006,9 @@ impl World for Live {
     }
 }
 
-/// B47 mend 5 (F2, F5): how long the service is looked at before a watch takes it as down and starts
+/// B47 mend 5 (F2, F5): for how many seconds the service is looked at before a watch takes it as down and starts
 /// it ([`World::stays_down`]): past systemd's `RestartSec=5` and a start under way.
-const STAYS_DOWN: Duration = Duration::from_secs(15);
+const STAYS_DOWN: u32 = 15;
 
 /// B47 mend 5 (F1): the run of the supervisor at `endpoint`: its process and its start by its own
 /// account (`pid`, `now` less `uptimeSecs`), asked within 3 s; with no answer, the process the service
@@ -1084,14 +1134,20 @@ enum Ensured {
 ///    restart is a stop, then a start) is case 2. B47 mend 7 (F2): a restart found lost
 ///    ([`After::lost`]) is owed, counted, and made again only once its wait has passed.
 /// 4. A refused start judges no version: the watches never run on it.
+/// 5. Nobody can say what runs ([`Look::Unknown`]): nothing is started, and it is looked at again as after a refused start.
 fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() -> i64) -> Result<Ensured> {
-    let looks_down = || if after.stopped { !world.running() } else { world.stays_down() };
+    // After the caller's own stop, what cannot be known is a stopped service: its start is owed.
+    let looks = || match after.stopped {
+        false => world.stays_down(),
+        true if world.running() => Look::Runs,
+        true => Look::Down,
+    };
     let state = match UpdateState::load(root) {
         Ok(state) => state,
         // B47 mend 7 (N3): a state that cannot be read never keeps the service stopped: no supervisor
         // runs to wake a later run. Started on what the service names, said loudly; the run then ends.
         Err(e) => {
-            if looks_down() {
+            if looks() == Look::Down {
                 let started = restart(root, world).map_err(|e| format!("{e:#}"));
                 tracing::error!(error = %format!("{e:#}"), ?started, "THE UPDATE STATE CANNOT BE READ after a stop of the update helper's own: the service is started on the version it names all the same");
             }
@@ -1141,8 +1197,16 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
         }
     };
     let return_due = || UpdateState::load(root).ok().and_then(|s| s.return_pending().filter(|r| Some(r.at) == ret).map(install::Returned::next_restart_at));
-    let down = looks_down();
-    let ensured = if down {
+    let look = looks();
+    let ensured = if look == Look::Unknown {
+        // ⚠ Never started on a guess: refused while the service manager cannot be asked, and made with no gate once it can.
+        let why = "the service manager cannot be asked, and the server gives no answer";
+        fault.refused = Some(install::Tries::again(fault.refused.as_ref(), why, now()));
+        fault.runs = String::new();
+        let due = return_due().unwrap_or_else(|| fault.refused.as_ref().map_or(now(), install::Tries::next_at));
+        tracing::warn!(wanted = %want, due, "{why}: nothing is started, and it is looked at again");
+        Ensured::Waits { due, refused: why.into() }
+    } else if look == Look::Down {
         let starts = pointer.clone().unwrap_or_else(|| want.clone());
         let seen = "no version runs".to_string();
         said_unrecorded("THE RETURN'S RESTART", restarted_for_return(&seen));
@@ -2121,7 +2185,8 @@ fn needs_a_run(s: &UpdateState) -> bool {
 
 /// #1414 (F1): the helper's own restart after an abnormal end (`keep`, [`pointer::keep_helper_restart`]:
 /// systemd's `Restart=on-failure` in a drop-in, the SCM's failure actions) turned on while the state
-/// [`needs_a_run`], and off otherwise, at each turn and at the run's end. A state that cannot be read
+/// [`needs_a_run`] or a start is owed ([`install::StartOwed`]), and off otherwise, before each stop, at each turn and at
+/// the run's end. A state that cannot be read
 /// changes nothing. Why this and not a timer: both service managers have it, it restarts the same
 /// program the helper's pointer names (the version left's, kept known good during a way back), it
 /// needs no unit or task of its own to keep in step, and it never acts on a person's stop.
@@ -2132,7 +2197,7 @@ fn needs_a_run(s: &UpdateState) -> bool {
 ///   never written below it, where the unit would not load); a start asked meanwhile starts it at once.
 fn keep_restart(root: &Root, keep: &mut dyn FnMut(bool) -> Result<bool>) {
     let Ok(state) = UpdateState::load(root) else { return };
-    let on = needs_a_run(&state);
+    let on = needs_a_run(&state) || install::StartOwed::is_owed(root);
     match keep(on) {
         Ok(true) if on => tracing::info!("the update state marks what a run must take up: a run of the update helper that ends abnormally is started again by its service manager a minute later"),
         Ok(true) => tracing::info!("nothing is marked: the update helper's own restart is off again"),
@@ -2251,7 +2316,13 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
     // their own watch. Another version that runs is restarted here only when nothing is watched: an
     // attempt's lost restart is `restart_lost`'s, at an open gate.
     // FR-20.146: and one owed by a run that was killed between its stop and its start.
-    if made.ensured.is_none() && !watches_itself && (install::StartOwed::is_there(root) || UpdateState::load(root)?.serving.as_ref().is_some_and(|f| f.refused.is_some())) {
+    // ⚠ Not one of a day ago: whoever started the server since may have stopped it on purpose.
+    let start_owed = install::StartOwed::is_owed(root);
+    if !start_owed && install::StartOwed::is_there(root) {
+        tracing::warn!("a start of the service that was owed for longer than a day is not made any more");
+        install::StartOwed::made(root);
+    }
+    if made.ensured.is_none() && !watches_itself && (start_owed || UpdateState::load(root)?.serving.as_ref().is_some_and(|f| f.refused.is_some())) {
         let after = After { restart_other: matches!(resumed, Resumed::Nothing | Resumed::WayBack(_)), ..After::default() };
         made.ensured = Some(ensure_serving(root, world, &after, &install::now_secs)?);
     }
@@ -5825,6 +5896,11 @@ mod tests {
         /// B47 mend 6 (F6): the service does not run yet and is coming up (a start under way,
         /// systemd's `RestartSec`): `running()` says no, `stays_down()` says no too.
         coming_up: bool,
+        /// The service manager cannot be asked, as while systemd's bus is away: always, or in these seconds of its pauses.
+        bus_away: bool,
+        away_at: std::ops::Range<u64>,
+        /// The helper's own restart, each time it was set.
+        kept: std::cell::RefCell<Vec<bool>>,
         /// B47 mend 7 (F1): the helper's start is refused.
         fail_helper: bool,
         /// #1414 (F2): the helper is started, and no run of it takes the mark up.
@@ -5873,6 +5949,9 @@ mod tests {
                 fail_rule: Default::default(),
                 restart_stops: false,
                 coming_up: false,
+                bus_away: false,
+                away_at: 0..0,
+                kept: Default::default(),
                 stands: Ok(()),
                 handed: Some(Ok(())),
                 serves: vec![by_handover::Api::NoAnswer],
@@ -5969,17 +6048,18 @@ mod tests {
         fn service_version(&self, _root: &Root) -> Option<String> {
             self.pointed.borrow().clone().or_else(|| self.since_the_backup().map(|(_, names)| names.clone())).or_else(|| self.service.clone())
         }
-        fn running(&self) -> bool {
-            self.ran.get().unwrap_or(self.running)
+        fn observed(&self) -> Result<Observed> {
+            if self.bus_away || self.away_at.contains(&self.paused.get().as_secs()) {
+                anyhow::bail!("Failed to connect to bus");
+            }
+            let running = self.ran.get().unwrap_or(self.running);
+            Ok(Observed { running, stopping: !running && self.coming_up, ..Default::default() })
         }
         fn answering(&self) -> Option<String> {
             self.pipe.as_ref().map_or_else(|| self.answers.clone(), |at| asks(at)?["apiVersion"].as_str().map(str::to_string))
         }
         fn supervisor(&self) -> Option<install::SupervisorRun> {
             self.supervisor.clone()
-        }
-        fn stays_down(&self) -> bool {
-            !self.running() && !self.coming_up
         }
         fn stop_for_switch(&self) -> Result<()> {
             self.note("stop");
@@ -6009,6 +6089,10 @@ mod tests {
         fn point_helper(&self, _root: &Root, version: &str) -> Result<()> {
             self.note(format!("point-helper {version}"));
             Ok(())
+        }
+        fn keep_helper_restart(&self, on: bool) -> Result<bool> {
+            self.kept.borrow_mut().push(on);
+            Ok(true)
         }
         fn restart(&self) -> Result<()> {
             self.note("restart");

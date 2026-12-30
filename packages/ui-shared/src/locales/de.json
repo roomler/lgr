@@ -6599,7 +6599,8 @@
       "desktop": "in der letzten dieser Nächte hatte eine Kasse eine ältere Desktop-App ({why}). Aktualisieren Sie sie dort, oder widerrufen Sie eine Kasse, die es nicht mehr gibt",
       "backup": "in der letzten dieser Nächte konnte keine Sicherung erstellt werden ({why}). Beheben Sie das, der Rest folgt von selbst",
       "off": "automatische Updates sind ausgeschaltet. Schalten Sie sie ein, oder starten Sie den Server in einem ruhigen Moment neu",
-      "other": "im Weg in der letzten dieser Nächte: {why}. Starten Sie den Server in einem ruhigen Moment neu"
+      "other": "im Weg in der letzten dieser Nächte: {why}. Starten Sie den Server in einem ruhigen Moment neu",
+      "otherUpdate": "im Weg in der letzten dieser Nächte: {why}. Starten Sie den Server in einem ruhigen Moment neu: Das Update installiert sich danach nachts von selbst, sobald ihm nichts mehr im Weg steht"
     },
     "updateFailing": "{version} lässt sich nicht installieren: {error}",
     "updateNextTry": "nächster Versuch {when}",

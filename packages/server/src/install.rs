@@ -42,6 +42,10 @@ pub const LAST_ATTEMPT_FILE: &str = "last-attempt.json";
 /// never in it: a run compares that state whole with the one it decided on.
 pub struct StartOwed;
 
+/// How long a start stays owed. The run that makes it comes a minute after the one that was killed, or with the computer's next
+/// start; a server that is down a day later was stopped by a person.
+const START_OWED_FOR: i64 = 24 * 3600;
+
 impl StartOwed {
     fn file(root: &Root) -> PathBuf {
         root.update().join("start-owed")
@@ -54,6 +58,12 @@ impl StartOwed {
     }
     pub fn is_there(root: &Root) -> bool {
         Self::file(root).exists()
+    }
+    /// It is there, and no older than [`START_OWED_FOR`]; one with no time in it (the power went) is as old as its file.
+    pub fn is_owed(root: &Root) -> bool {
+        let written = std::fs::read_to_string(Self::file(root)).ok().and_then(|t| t.trim().parse::<i64>().ok());
+        let file = || std::fs::metadata(Self::file(root)).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+        written.or_else(file).is_some_and(|at| now_secs().saturating_sub(at).saturating_abs() < START_OWED_FOR)
     }
     pub fn made(root: &Root) {
         if let Err(e) = std::fs::remove_file(Self::file(root)) {
