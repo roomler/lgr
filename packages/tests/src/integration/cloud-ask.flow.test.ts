@@ -293,6 +293,9 @@ describe('what came of an ask of lgrai.app', () => {
     await wayBackWord()
     expect(await made()).toEqual([])
     expect(await cloudAsk(frame)).toEqual({ ask: frame.ask, state: 'taken', code: 'settled_now' })
+    // Kept with it, whatever the record of the updates loses later.
+    serverSays({ refused: 'settled', to: null })
+    expect(await cloudAsk(frame)).toEqual({ ask: frame.ask, state: 'taken', code: 'settled_now' })
   })
 
   it('that was begun and not heard of again is never told as nothing changed', async () => {
