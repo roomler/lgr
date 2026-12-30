@@ -288,7 +288,7 @@ if (config.front.controlSocket && config.front.secret) {
         end: () => ({ paused: false, begun: resumeSchedulers() }),
       },
       // FR-20.152: the helper marks no way back that a person took back, or whose hour is over.
-      takeUpWayBack: async ask => (await import('services/biz/node/way-back-ask.service')).takeUpWayBack(ask),
+      takeUpWayBack: async (ask: string) => (await import('services/biz/node/way-back-ask.service')).takeUpWayBack(ask),
       // FR-20.127: no handover while a move is in work, by the move's own record.
       moves: async () => ({ inWork: await (await import('services/biz/move/moves-in-work')).movesInWork() }),
     } : {}),
