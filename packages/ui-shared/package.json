@@ -212,6 +212,7 @@
     "./composables/useGridColumns": "./src/composables/useGridColumns.ts",
     "./composables/useStorageIdentity": "./src/composables/useStorageIdentity.ts",
     "./composables/row-key": "./src/composables/row-key.ts",
+    "./composables/asked-together": "./src/composables/asked-together.ts",
     "./composables/rows-in-view": "./src/composables/rows-in-view.ts",
     "./composables/useUserDefaults": "./src/composables/useUserDefaults.ts",
     "./composables/useGridNavigation": "./src/composables/useGridNavigation.ts",

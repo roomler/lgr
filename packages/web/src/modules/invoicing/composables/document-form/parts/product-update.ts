@@ -3,9 +3,9 @@
  * product, and the purchase price that cascades to the tiers. The switch and the columns are `state.ts`'s.
  */
 import { watch } from 'vue'
-import { getProduct, listProducts, type Product } from '../../../api/products'
+import { listProducts } from '../../../api/products'
 import { listProductCategories } from '../../../api/product-categories'
-import { cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice } from 'ui-shared/composables/gr-product-update'
+import { cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice } from 'ui-shared/composables/gr-product-update'
 import type { FormState, Line } from './state'
 
 export function useFormProductUpdate(s: FormState) {
@@ -22,27 +22,10 @@ export function useFormProductUpdate(s: FormState) {
     setTierPrice(line, tierName, val)
   }
 
-  async function fetchProductForSeed(id: string): Promise<Product | null> {
-    try {
-      return (await getProduct(id)).product
-    } catch {
-      return null
-    }
-  }
+  const productsByIds = async (ids: string[]) => (await listProducts({ ids: ids.join(','), size: ids.length })).products
 
-  /** Load the line's product and stage its current fields and tiers on the line, with their base. */
-  async function seedLineProductUpdate(idx: number, priceAtPick?: number) {
-    const line = form.lines[idx]
-    if (!line?.productId) return
-    const productId = String(line.productId)
-    const priceBefore = priceAtPick ?? line.unitPrice
-    const product = await fetchProductForSeed(productId)
-    // The line may have been given another product while this one loaded.
-    if (!product || String(line.productId) !== productId) return
-    Object.assign(line, seedFromProduct(product, productId))
-    // A price typed while the product loaded is its new purchase price, as if typed after.
-    if (line.unitPrice !== priceBefore) cascadePurchasePrice(line, line.unitPrice)
-  }
+  /** Lines just given an article: its current fields and tiers staged on each, with their base. */
+  const seedPickedLines = (lines: Line[], pricesAtPick: number[]) => seedPicked(productsByIds, lines, 'unitPrice', pricesAtPick)
 
   /**
    * Seed every line that names a product and stages nothing yet: a loaded bill, an import, lines
@@ -52,10 +35,7 @@ export function useFormProductUpdate(s: FormState) {
     if (!grColumnsVisible.value) return
     const pending = form.lines.filter(needsSeed)
     if (!pending.length) return
-    const products = await productsForSeed(
-      async (ids) => (await listProducts({ ids: ids.join(','), size: ids.length })).products,
-      [...new Set(pending.map((l) => String(l.productId)))],
-    )
+    const products = await productsForSeed(productsByIds, [...new Set(pending.map((l) => String(l.productId)))])
     for (const line of pending) {
       const p = products.get(String(line.productId))
       // Staged meanwhile (a product picked again while these loaded): that line keeps its own.
@@ -87,7 +67,7 @@ export function useFormProductUpdate(s: FormState) {
     await seedUnseededLines()
   })
 
-  return { setGRField, setGRTierPrice, seedLineProductUpdate, seedUnseededLines, fetchGRCategories, applyGRPriceCascade }
+  return { setGRField, setGRTierPrice, seedPickedLines, seedUnseededLines, fetchGRCategories, applyGRPriceCascade }
 }
 
 export type FormProductUpdate = ReturnType<typeof useFormProductUpdate>

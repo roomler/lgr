@@ -1,9 +1,23 @@
 import { Elysia, t } from 'elysia'
+import { PRICED_LINES_PER_REQUEST } from 'config/stock-lines'
 import { AppAuthService } from '../auth/app-auth.service.js'
-import { resolvePrice, listPriceOptions } from 'services/biz/pricing.service'
+import { resolvePrice, listPriceOptions, listPriceOptionsForLines, resolvePriceForLines, type PricedLine } from 'services/biz/pricing.service'
 import { lastPricesForContact } from 'services/biz/last-price.service'
 import { grantOf } from 'services/biz/access/evaluate'
 import { redactPriceOptions, redactResolution } from 'config/access'
+
+/** #1833: `lines`, `<article>:<quantity>` by commas (the quantity left out: none), in the order the answers come. */
+const ID = '[0-9a-fA-F]{24}'
+const LINE = `${ID}(:[0-9]{1,15}([.][0-9]{1,9})?)?`
+const forLines = t.Object({
+  lines: t.String({ pattern: `^${LINE}(,${LINE}){0,${PRICED_LINES_PER_REQUEST - 1}}$` }),
+  contactId: t.Optional(t.String({ pattern: `^${ID}$` })),
+  all: t.Optional(t.String()),
+})
+const linesOf = (text: string): PricedLine[] => text.split(',').map((line) => {
+  const [productId, quantity] = line.split(':')
+  return { productId: productId.toLowerCase(), quantity: quantity ? Number(quantity) : undefined }
+})
 
 export const pricingController = new Elysia({ prefix: '/org/:orgId/pricing' })
   .use(AppAuthService)
@@ -50,6 +64,18 @@ export const pricingController = new Elysia({ prefix: '/org/:orgId/pricing' })
     },
     { isSignIn: true },
   )
+  // #1833: the two above for a document's lines at once. An article ticked in the picker cost two requests, 100 of them 200.
+  // A read, so a GET: the access rule of `pricing` is one. Each answer goes through the same redaction as alone.
+  .get('/resolve/for-lines', async ({ params: { orgId }, query: { lines, contactId }, user }) => {
+    const grant = grantOf(user)
+    const found = await resolvePriceForLines(orgId, linesOf(lines), contactId)
+    return { lines: found.map(r => r && redactResolution(grant, r)) }
+  }, { isSignIn: true, query: forLines })
+  .get('/options/for-lines', async ({ params: { orgId }, query: { lines, contactId, all }, user }) => {
+    const grant = grantOf(user)
+    const found = await listPriceOptionsForLines(orgId, linesOf(lines), contactId, { all: all === 'true' })
+    return { lines: found.map(r => r && redactPriceOptions(grant, r)) }
+  }, { isSignIn: true, query: forLines })
   /**
    * #145 — the price each product was last sold at to this customer (`last-price.service.ts`).
    * `{ prices: { [productId]: { price, invoiceNumber, issueDate, … } } }`; a product never sold

@@ -294,3 +294,24 @@ export async function productsForSeed(
   }
   return out
 }
+
+/**
+ * Lines just given an article (a pick of one or of a hundred): the articles are read at once, and each line stages its
+ * own. A price typed while they were read is the article's new purchase price, as if typed after.
+ */
+export async function seedPicked(
+  read: (ids: string[]) => Promise<any[]>,
+  lines: readonly any[],
+  priceField: 'unitPrice' | 'unitCost',
+  pricesAtPick: readonly number[],
+): Promise<void> {
+  const ids = lines.map(l => String(l.productId || ''))
+  const products = await productsForSeed(read, [...new Set(ids.filter(Boolean))])
+  for (const [i, line] of lines.entries()) {
+    const product = products.get(ids[i])
+    // The line may have been given another article meanwhile.
+    if (!product || String(line.productId) !== ids[i]) continue
+    Object.assign(line, seedFromProduct(product, ids[i]))
+    if (line[priceField] !== pricesAtPick[i]) cascadePurchasePrice(line, line[priceField])
+  }
+}
