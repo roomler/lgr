@@ -354,6 +354,12 @@ pub(crate) fn write_private(file: &Path, text: &str) -> Result<()> {
 /// `mode` is the file's permission bits on Unix (0o600 for anything secret). Writers of one file
 /// must not race: the temporary file is `<name>.tmp`, so a crash's leftover is replaced next time.
 pub(crate) fn write_durable(file: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    write_durable_with(file, bytes, mode, |_| Ok(()))
+}
+
+/// [`write_durable`], with what `ready` does to the open temporary file once its bytes are written and before
+/// it takes the name `file` (its owner, `front.rs`). An error of `ready` leaves `file` as it was.
+pub(crate) fn write_durable_with(file: &Path, bytes: &[u8], mode: u32, ready: impl FnOnce(&std::fs::File) -> Result<()>) -> Result<()> {
     let name = file.file_name().with_context(|| format!("{} names no file", file.display()))?;
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty());
     if let Some(dir) = dir {
@@ -376,6 +382,7 @@ pub(crate) fn write_durable(file: &Path, bytes: &[u8], mode: u32) -> Result<()> 
         #[cfg(unix)]
         f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode)).with_context(|| format!("setting the mode of {}", tmp.display()))?;
         std::io::Write::write_all(&mut f, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+        ready(&f)?;
         f.sync_all().with_context(|| format!("flushing {}", tmp.display()))?;
     }
     rename_over(&tmp, file, RENAME_PATIENCE).with_context(|| format!("writing {}", file.display()))?;
@@ -712,6 +719,27 @@ mod tests {
         write_private(&key, "key").unwrap();
         write_private(&key.with_extension("pem"), "pem").unwrap();
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "key");
+    }
+
+    #[test]
+    fn what_is_done_to_a_file_before_it_has_its_name_is_done_to_the_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, tmp) = (dir.path().join("setup-token"), dir.path().join("setup-token.tmp"));
+        let mut asked = false;
+        write_durable_with(&file, b"token", 0o600, |open| {
+            asked = true;
+            assert!(!file.exists() && tmp.exists(), "the file has its name already");
+            assert_eq!(open.metadata()?.len(), 5, "its bytes are not in it yet");
+            Ok(())
+        })
+        .unwrap();
+        assert!(asked);
+        // What could not be done leaves the file as it was, and the next write goes through.
+        let e = write_durable_with(&file, b"another", 0o600, |_| Err(anyhow::anyhow!("not yours to give"))).unwrap_err();
+        assert!(format!("{e:#}").contains("not yours to give"), "{e:#}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "token");
+        write_private(&file, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "third");
     }
 
     #[cfg(unix)]

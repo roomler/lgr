@@ -51,6 +51,11 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | [`nodes/switch-by-handover.md`](nodes/switch-by-handover.md) | how the update helper chooses between a handover and a restart, the two gates of an update, which one wakes the helper, `oldestSupervisor` and `oldestApi` (FR-20.137, B53) | `packages/server/src/{updates,helper,install,night_restart}.rs`, `packages/server/release.json`, `packages/tests/src/unit/supervisor-api-talk.test.ts` |
 | [`nodes/closing-shell.md`](nodes/closing-shell.md) | a person closes a window of LGR Desktop or quits it: its page is asked first, a page that does not answer, what closes without a person; a word of the turn the server does not know | `packages/desktop/src-tauri/src/{closing,web,back_desk}.rs` |
 
+## A file the server's commands make for the service
+
+- ⚠ **It gets its owner on the open file, before it takes its name** (`config.rs#write_durable_with`, as
+  `front.rs#give_to_keys_owner` does for the setup token). Never by its path afterwards.
+
 ## A unique index a migration builds (B46, FR-20.123)
 
 - ⚠ **A migration that builds a unique index** (`createIndex` or `createIndexes` naming `unique`, in

@@ -262,26 +262,27 @@ pub fn setup_token(data: &Path) -> Result<String> {
     let keys = file.parent().expect("keys/ has a parent");
     std::fs::create_dir_all(keys)?;
     let token = random_token();
-    crate::config::write_private(&file, &format!("{token}\n"))?;
-    give_to_keys_owner(keys, &file)?;
+    crate::config::write_durable_with(&file, format!("{token}\n").as_bytes(), 0o600, |open| give_to_keys_owner(keys, open))?;
     Ok(token)
 }
 
 /// ⚠ `lgr-server setup-token` (and `setup reset`) run as root, and the service as `lgr`: a token
 /// file root makes is `0600 root`, which the service then cannot read, so its console never opens and
-/// the start gives up (exit 7, which systemd does not retry). The file goes to whoever owns `keys/`.
+/// the start gives up (exit 7, which systemd does not retry). The file goes to whoever owns `keys/`: set
+/// on the open file, which has its name only once it is the service's. Of a file that is that user's
+/// already the group stays as it is: at 0600 it opens nothing.
 #[cfg(unix)]
-fn give_to_keys_owner(keys: &Path, file: &Path) -> Result<()> {
+fn give_to_keys_owner(keys: &Path, open: &std::fs::File) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let (dir, made) = (std::fs::metadata(keys)?, std::fs::metadata(file)?);
-    if (dir.uid(), dir.gid()) != (made.uid(), made.gid()) {
-        std::os::unix::fs::chown(file, Some(dir.uid()), Some(dir.gid())).with_context(|| format!("giving {} to the owner of {}", file.display(), keys.display()))?;
+    let (dir, made) = (std::fs::metadata(keys)?, open.metadata()?);
+    if dir.uid() != made.uid() {
+        std::os::unix::fs::fchown(open, Some(dir.uid()), Some(dir.gid())).with_context(|| format!("giving the setup token to the owner of {}", keys.display()))?;
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn give_to_keys_owner(_keys: &Path, _file: &Path) -> Result<()> {
+fn give_to_keys_owner(_keys: &Path, _open: &std::fs::File) -> Result<()> {
     Ok(())
 }
 
@@ -341,6 +342,25 @@ mod tests {
         std::fs::write(dir.path().join("state").join("setup-complete"), "").unwrap();
         assert!(setup_complete(dir.path()));
         assert!(setup_url(4480, &first).ends_with(&format!("/__lgr/setup#{first}")));
+    }
+
+    /// As root (`lgr-server setup-token`): the service user's, and nobody else's to read, from the moment it has its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_token_that_root_makes_is_the_service_users() {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: it only asks. Another user cannot give a file away: the order below is held for everybody.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::os::unix::fs::chown(&keys, Some(12_345), Some(12_346)).unwrap();
+        let token = setup_token(dir.path()).unwrap();
+        let made = std::fs::symlink_metadata(keys.join("setup-token")).unwrap();
+        assert_eq!((made.uid(), made.gid(), made.mode() & 0o7777), (12_345, 12_346, 0o600));
+        assert_eq!(setup_token(dir.path()).unwrap(), token);
     }
 
     #[test]
