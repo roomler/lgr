@@ -18,19 +18,27 @@ update for good. `update apply` never takes a look that was not answered for "no
   hours, each night, and the page said that the update fails and not why.
 - **A visit to the folder is given up after five minutes with no step done** (`backup-folder.ts`), never by its whole time: a night's files are
   gigabytes. The night's backup is then complete with a copy it has not, as with an unplugged drive. A call that hangs in the kernel cannot be ended
-  and keeps one thread of the API. While it is there no other visit begins, so one is lost, not one a night; once it comes back
-  its half copy goes and the folder is used again.
+  and keeps one thread of the API. Every call there is made in the folder's one turn, the minute's mark of the legal numbers too, so one thread is
+  lost, not one a night; once it comes back its half copy goes and the folder is used again.
+- **Bytes that flow are steps** (review of #1886). A share takes a file into the server's memory at once and the close waits for all of it: 4.2 GB at
+  10 MB/s were given up at 408 s while they landed. A copy is now flushed every 16 MB. On a local NVMe disk a flush costs about 0.5 s a GB,
+  and reading back in larger pieces saves more: 1 GB took 3.7 to 4.2 s before and 2.2 to 3.2 s after.
+- **Mounted anew under the same path, the folder is used at once** (Linux, by `/proc/self/mountinfo`), though the call at the mount before never
+  comes back; but never on the API's last thread. The API has at least 8 threads for files (`UV_THREADPOOL_SIZE`, `config.rs#file_threads`):
+  with two processors it had two, and two hanging calls ended all file work and signing in.
 - **The backup before an update answers within 110 minutes, whatever hangs**, and one given up that still runs is not joined by another. A
   folder that does not answer fails it, though the bundle lies on the server's own disk.
 - **The night is over for that version** (`updates.rs#over_the_folder`): each try is a download. Its window counts, `inTheWay` says
   `backupFolder`, and the page shows what to do from the first night. The restart that follows a handover goes by the same.
 - **A server that is off at night** ends a hanging backup each evening, so none grew old enough to be left out: 27 windows of 27, with the advice to
   move the backup. Now two nights that a backup held, with no open gate between them, are enough (`Deferrals::by_backup`): the second says that
-  it hangs, and from the third on a backup is waited for half an hour at most, in the drain too.
+  it hangs, and from the third on a backup is waited for half an hour at most, in the drain too. The nights are forgotten once a backup ended by itself
+  (one of 40 minutes in each window is long, and is said to run, not to hang), once the version was made, and at an open gate with none at work.
 - **A look at the backups with no answer** ended the wait of `update apply` in silence. It is asked again for half a minute, then said.
 - **Known limits**: a task or a request that a person starts anew each day and that hangs (a backup made on the page) still shuts the restart's gate as a
   task, and holds a drain as a request on its way. The version that makes the first update to this one is the old one, without any of it.
-- **Not yet seen**: a real share that hangs. A pipe that nobody reads stands for it on Linux (`backup-folder-hangs.flow.test.ts`).
+- A folder named by a link (`/backup` to a mount) is not seen to be mounted anew: a restart of the server ends it, and the reason says so.
+- **Seen by hand** on a real NFS share (`hard`) under WSL: slow, stopped, and mounted anew. Not seen: SMB, a USB disk, a Windows client.
 
 ## An update waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
 

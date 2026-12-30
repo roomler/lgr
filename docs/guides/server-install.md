@@ -445,7 +445,8 @@ The packages install a version beside the others and point the service at it (FR
 - **Before every switch a backup is taken** of every org on the server, where its backups go. No
   backup, no switch. `lgr-server backup now` takes the same one by hand. Where the backup folder
   does not answer (a share that is down), the update is not made that night: the status page names
-  the folder, and the next night tries again. Turn on the device it is on, or connect it again. To
+  the folder, and the next night tries again. Turn on the device it is on, or connect it again (on
+  Linux a share mounted anew under the same path is used at once). To
   update without that backup: `lgr-server update apply … --no-backup`.
 - **The database inside a version.** MongoDB keeps, in the data, the release that data is
   compatible with. A newer MongoDB opens the data of the release before it, and the server raises

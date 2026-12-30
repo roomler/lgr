@@ -37,7 +37,8 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), 
 - **`update apply` waits for a backup**, half an hour at most (`helper.rs#wait_for_the_backups`), or not at all with `--no-wait`. ⚠ A look
   with no answer is None, never "no backup": it is asked again, then said.
 - ⚠ **A backup that hangs anew each day is never a window old** (#1883): after two nights that one held (`Deferrals::by_backup`), one is
-  waited for half an hour at most, in the gates and in the drain (`past_a_backup`, one rule for both).
+  waited for half an hour at most, in the gates and in the drain (`past_a_backup`, one rule for both). ⚠ The nights are over once a backup ended by
+  itself, once the version was made, and at an open gate with none at work (`forget_the_nights`), or a healthy long one is cut.
 - ⚠ **No update without the backup before it, and that one always answers** (`backupBeforeUpdate`, 110 minutes, under the helper's two hours).
   A failure by the words `FOLDER_SILENT` ends the night for that version (`updates.rs#over_the_folder`): each try is a download.
 - ⚠ **A try called off counts its window** (`updates.rs#called_off`): the gate was open at every look, so nothing else would tell anyone.

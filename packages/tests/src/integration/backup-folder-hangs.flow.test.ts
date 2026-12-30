@@ -202,6 +202,8 @@ describe('a backup folder that does not answer (#1883)', () => {
     folderLimits.answerMs = 400
     const slow = await atTheBackupFolder(share, async there => { for (let i = 0; i < 12; i++) await there(() => Bun.sleep(60)); return 'whole' })
     expect(slow).toBe('whole')
+    // What it does on the server's own disk between two calls is not the folder's.
+    expect(await atTheBackupFolder(share, async there => { await there(async () => {}); await Bun.sleep(600); return there(async () => 'whole') })).toBe('whole')
     let back!: () => void
     const made: string[] = []
     let over = false
