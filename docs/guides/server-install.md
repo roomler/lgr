@@ -510,7 +510,8 @@ The packages install a version beside the others and point the service at it (FR
   lgr-server update apply lgr-server-<v>-x86_64-unknown-linux-gnu.tar.gz --sig <...>.tar.gz.sig --asc <...>.tar.gz.asc
   ```
   It refuses a bundle whose signatures do not check out, an older version, and a version that
-  failed here before.
+  failed here before. While a backup or a restore is at work it says so and waits for it, half an hour
+  at most; with `--no-wait` it does not wait, and the restart cuts that backup.
 - ⚠ **Linux, 0.1.5 installed by 0.1.4** (`update apply` by hand, or 0.1.4's automatic update): its
   [address check](#another-machine-with-this-servers-address) stays off, because 0.1.4 does
   not know to give a new version its file capability. `lgr-server status` reads
