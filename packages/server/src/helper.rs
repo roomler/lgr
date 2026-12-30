@@ -170,6 +170,15 @@ fn span(secs: u64) -> String {
     }
 }
 
+/// How long something has run by now, as a person reads it.
+fn roughly(secs: u64) -> String {
+    match secs {
+        0..120 => format!("{secs} seconds"),
+        120..7200 => format!("{} minutes", secs / 60),
+        _ => format!("{} hours", secs / 3600),
+    }
+}
+
 /// One switch, watched: fed what the OS says about the service and what its supervisor says about
 /// itself, once a second.
 #[derive(Debug)]
@@ -872,6 +881,8 @@ trait World {
     /// B47: the tills registered to the server and not revoked, with the desktop app each runs, by the
     /// API's own status (`updates::tills_from`); None when it gives no answer within 5 seconds.
     fn tills(&self) -> Option<Vec<crate::updates::Till>>;
+    /// FR-20.150: for how many seconds each backup at work has run, a restore and an upload too; none with no answer.
+    fn backups_at_work(&self) -> Vec<u64>;
 }
 
 /// This machine: its service manager, and the supervisor that runs on it.
@@ -1003,6 +1014,9 @@ impl World for Live {
     }
     fn tills(&self) -> Option<Vec<crate::updates::Till>> {
         crate::updates::tills_from(&api_status()?)
+    }
+    fn backups_at_work(&self) -> Vec<u64> {
+        crate::updates::secs_of(&api_status().unwrap_or_default()["backupsInWorkSecs"])
     }
 }
 
@@ -1538,7 +1552,7 @@ fn prune(root: &Root, state: &UpdateState) {
 /// it, because every version the state does not keep is removed (`drop_not_switched`, `prune`).
 fn backup_now(rt: &tokio::runtime::Runtime) -> Result<()> {
     let answer = rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(2 * 3600 + 60), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::BackupNow)).await })
+        .block_on(async { tokio::time::timeout(Duration::from_secs(2 * 3600 + 60), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::BackupNow { by_hand: false })).await })
         .map_err(|_| anyhow::anyhow!("the backup did not finish within two hours"))?
         .context("the supervisor could not be asked for a backup")?;
     if !answer.ok {
@@ -4181,11 +4195,52 @@ fn package_steps(plan: &Plan, start: bool, running: bool, unwatched: bool) -> Ve
     steps
 }
 
+/// What a person says beside `update apply`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ByHand {
+    /// No backup is taken first.
+    pub no_backup: bool,
+    /// FR-20.150: a backup that is at work is not waited for.
+    pub no_wait: bool,
+}
+
+/// FR-20.150: how long `update apply` waits for a backup that is at work, and how often it looks.
+const A_BACKUP_MAY_TAKE: Duration = Duration::from_secs(30 * 60);
+const LOOKS_EVERY: Duration = Duration::from_secs(5);
+
+/// FR-20.150: a restart cuts a backup, a restore and an upload, so a person who asks for one is told what is at work, and it is waited
+/// for, or not where the person said so (`no_wait`). One that hangs is not waited for, by the gate's measure by day. ⚠ Only before a
+/// switch to a new version: nothing that puts a version back asks it.
+fn wait_for_the_backups(world: &dyn World, no_wait: bool, say: &mut dyn FnMut(String)) -> Result<()> {
+    let (mut waited, mut said) = (Duration::ZERO, false);
+    loop {
+        let (hang, run): (Vec<u64>, Vec<u64>) = world.backups_at_work().into_iter().partition(|secs| crate::night_restart::held_a_window(*secs, 0));
+        if let (Some(secs), false) = (hang.iter().max(), said) {
+            say(format!("A backup has been running for {}: it hangs, and is not waited for. The restart ends it.", roughly(*secs)));
+        }
+        let Some(secs) = run.iter().max() else { return Ok(()) };
+        let running = roughly(*secs);
+        if no_wait {
+            say(format!("A backup or a restore has been running for {running}. It is not waited for (--no-wait): the restart cuts it."));
+            return Ok(());
+        }
+        if waited >= A_BACKUP_MAY_TAKE {
+            anyhow::bail!("not switched: a backup or a restore is still running after {} of waiting. Nothing was changed: ask again once it has ended, or with --no-wait, which cuts it", roughly(A_BACKUP_MAY_TAKE.as_secs()));
+        }
+        if !said {
+            say(format!("A backup or a restore has been running for {running}. The update waits until it has ended, {} at most. Not to wait: stop this command (Ctrl-C; nothing was changed) and give it --no-wait, which cuts the backup.", roughly(A_BACKUP_MAY_TAKE.as_secs())));
+        }
+        said = true;
+        world.pause(LOOKS_EVERY);
+        waited += LOOKS_EVERY;
+    }
+}
+
 /// `update apply`: an update brought by hand (an air-gapped master, FR-20.20), with both of its
 /// signatures: copied into `update/staging/` first, so what is checked is what is unpacked, checked
 /// against the keys this binary carries (and a TEST build's named ones), installed, and switched to
 /// now, watched like any other.
-pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: bool) -> Result<i32> {
+pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, asked: ByHand) -> Result<i32> {
     a_switch_can_be_watched()?;
     let root = Root::here().context("this lgr-server is not part of an installed server")?;
     let data = data_dir()?;
@@ -4199,7 +4254,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     let staging = root.staging();
     install::remove_tree(&staging)?;
     // #1799: before anything is copied, as the automatic update asks before it downloads.
-    if !no_backup {
+    if !asked.no_backup {
         let size = std::fs::metadata(&bundle).with_context(|| format!("reading {}", bundle.display()))?.len();
         room_here(&tokio::runtime::Builder::new_current_thread().enable_all().build()?, &root, size)?;
     }
@@ -4214,7 +4269,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
         version = Some(installed.version().to_string());
         // Installed: the copy is needed no more, and is removed while the lock is held.
         let _ = install::remove_tree(&staging);
-        switch_by_hand(&root, installed.version(), &data, no_backup, &Live, &mut lock)
+        switch_by_hand(&root, installed.version(), &data, asked, &Live, &mut lock)
     })();
     // Only under the lock: let go, the staging folder is the helper's (an automatic update's download).
     if lock.is_some() {
@@ -4266,7 +4321,7 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
 /// the helper's run takes the lock at its first turn, so held through the hand-over the run could
 /// change nothing, and "taken up" rested on its mark of a run alone. Let go, the run takes the
 /// attempt up at once, and the hand-over sees the state it changed or the service it pointed.
-fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, world: &dyn World, lock: &mut Option<Lock>) -> Result<i32> {
+fn switch_by_hand(root: &Root, version: &str, data: &Path, asked: ByHand, world: &dyn World, lock: &mut Option<Lock>) -> Result<i32> {
     let state = UpdateState::load(root)?;
     let plan = judged(root, &state, version, install::plan(&state, version, current_is_whole(root, &state)), &|| world.data_compatibility());
     let Plan::Attempt { from } = &plan else {
@@ -4290,12 +4345,19 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
     if let Some(word) = no_way_back_word(version, &lines, from) {
         println!("{word}");
     }
+    // FR-20.150: under the lock, as the backup below.
+    let wait = |no_wait: bool| wait_for_the_backups(world, no_wait, &mut |line| println!("{line}")).inspect_err(|_| prune(root, &state));
+    wait(asked.no_wait)?;
     // A backup first (FR-20.20), unless the operator says there is no server running to take it.
-    if no_backup {
+    if asked.no_backup {
         println!("No backup is taken first (--no-backup).");
     } else {
         // #1799: with no backup the version is not kept on the disk either.
         world.backup().inspect_err(|_| prune(root, &state)).context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
+        // And one that began meanwhile: the night's.
+        if !asked.no_wait {
+            wait(false)?;
+        }
     }
     let mut next = install::apply(&state, version, &plan, "operator");
     // B47 mend 7 (F3): what was recorded of the pointing at the version before is over with this switch.
@@ -5890,6 +5952,8 @@ mod tests {
         /// FR-20.137: the handover's gate, its answers in turn likewise; and the supervisor's status.
         handover_gate: Vec<HandoverGate>,
         handover_gates_asked: std::cell::Cell<usize>,
+        /// FR-20.150: the backups at work at each look, the last for good.
+        backups_at_work: std::cell::RefCell<Vec<Vec<u64>>>,
         says: serde_json::Value,
         /// FR-20.138: the standby's answer, the handover's, and who serves, in turn, the last one standing.
         stands: std::result::Result<(), by_handover::Off>,
@@ -5974,6 +6038,7 @@ mod tests {
                 gates_asked: Default::default(),
                 handover_gate: vec![HandoverGate::Open],
                 handover_gates_asked: Default::default(),
+                backups_at_work: Default::default(),
                 says: serde_json::Value::Null,
                 backup: Ok(()),
                 during_backup: Box::new(|| {}),
@@ -6246,6 +6311,10 @@ mod tests {
         fn tills(&self) -> Option<Vec<crate::updates::Till>> {
             self.note("tills");
             self.tills.clone()
+        }
+        fn backups_at_work(&self) -> Vec<u64> {
+            let mut looks = self.backups_at_work.borrow_mut();
+            if looks.len() > 1 { looks.remove(0) } else { looks.first().cloned().unwrap_or_default() }
         }
     }
 
@@ -6880,6 +6949,41 @@ mod tests {
         assert_eq!(install::LastAttempt::load(&root).unwrap().error.as_deref(), Some("global answered 503"));
     }
 
+    /// FR-20.150: `update apply` while a backup is at work: it is waited for, before the update's own and after it, for half an hour at most;
+    /// not where the person said so, nor one that hangs. And a version that failed is gone back from without asking.
+    #[test]
+    fn update_apply_waits_for_a_backup_and_a_way_back_does_not() {
+        let at_work = |looks: &[&[u64]]| Recorded { backups_at_work: std::cell::RefCell::new(looks.iter().map(|l| l.to_vec()).collect()), ..Recorded::on(&installed(&HOMES, &runs("1.0.0")).1) };
+        let apply = |looks: &[&[u64]], asked: ByHand| {
+            let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+            let world = Recorded { backups_at_work: at_work(looks).backups_at_work, ..Recorded::on(&root).saying(Data::said("7.0")) };
+            let made = switch_by_hand(&root, "1.1.0", Path::new("data"), asked, &world, &mut None).map_err(|e| format!("{e:#}"));
+            let backed_up = world.asked().iter().any(|a| a == "backup");
+            let left = world.backups_at_work.borrow().len();
+            (made, backed_up, left, UpdateState::load(&root).unwrap().current)
+        };
+        let made = |left| (Ok(0), true, left, "1.1.0".to_string());
+        assert_eq!(apply(&[&[60], &[65], &[]], ByHand::default()), made(1), "until it ended");
+        assert_eq!(apply(&[&[], &[2], &[]], ByHand::default()), made(1), "one that began during the update's own");
+        assert_eq!(apply(&[&[90_000]], ByHand::default()), made(1), "one that hangs");
+        assert_eq!(apply(&[&[60]], ByHand { no_wait: true, ..ByHand::default() }), made(1), "the person goes on");
+        let (refused, backed_up, _, current) = apply(&[&[60]], ByHand::default());
+        assert!(refused.as_ref().unwrap_err().starts_with("not switched: a backup or a restore is still running after 30 minutes"), "{refused:?}");
+        assert_eq!((backed_up, current.as_str()), (false, "1.0.0"));
+        // What is said: once, with the way not to wait.
+        let mut said = vec![];
+        wait_for_the_backups(&at_work(&[&[90_000, 600], &[90_005, 605], &[90_010]]), false, &mut |line| said.push(line)).unwrap();
+        assert!(said.len() == 2 && said[0].contains("for 25 hours: it hangs") && said[1].contains("for 10 minutes") && said[1].contains("--no-wait"), "{said:?}");
+
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let state = install::apply(&runs("1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        let attempt = state.attempting.clone().unwrap();
+        let world = Recorded { backups_at_work: std::cell::RefCell::new(vec![vec![60], vec![60]]), service: Some("1.1.0".into()), ..Recorded::on(&root).gate_says(&[Err("a backup is running")]) };
+        go_back(&root, &state, &attempt, "it failed", &world).unwrap();
+        assert_eq!(world.backups_at_work.borrow().len(), 2, "nobody asked for them");
+        assert!(world.asked().iter().any(|a| a == "stop") && !world.asked().iter().any(|a| a == "gate"), "{:?}", world.asked());
+    }
+
     /// FR-20 P1-2: `update apply` once its bundle is installed. ⚠ A refused version is an error, and
     /// nothing is asked of the machine: no backup, no state, no pointer, no stop and no start.
     #[test]
@@ -6889,7 +6993,7 @@ mod tests {
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
         let world = Recorded::on(&root).saying(Data::said("7.0"));
-        let why = format!("{:#}", switch_by_hand(&root, "1.2.0", data, false, &world, &mut None).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.2.0", data, ByHand::default(), &world, &mut None).unwrap_err());
         assert!(why.starts_with("1.2.0 is on disk until the update helper next runs, and not switched to: its database is mongod 9.0.1"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
@@ -6898,25 +7002,25 @@ mod tests {
         assert!(last.version == "1.2.0" && last.refused && why.ends_with(last.error.as_deref().unwrap()), "{last:?}");
         // A downgrade is refused the same way, and the data's version is not asked for it.
         let world = Recorded::on(&root);
-        let why = format!("{:#}", switch_by_hand(&root, "0.9.0", data, false, &world, &mut None).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "0.9.0", data, ByHand::default(), &world, &mut None).unwrap_err());
         assert!(why.contains("an update is never a downgrade"), "{why}");
         assert_eq!(world.asked(), Vec::<String>::new());
 
         // A version that opens the data: the backup, the attempt marked, the switch, and the helper
         // started to watch it.
         let world = Recorded::on(&root).saying(Data::said("7.0"));
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, ByHand::default(), &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         assert_eq!(UpdateState::load(&root).unwrap().attempting.map(|a| a.by), Some("operator".to_string()));
 
         // --no-backup: none is asked for. A backup that fails: an error, and nothing changed.
         let (_dir, root) = start();
         let world = Recorded::on(&root).saying(Data::said("7.0"));
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &world, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, NO_BACKUP, &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         let (_dir, root) = start();
         let world = Recorded { backup: Err("no backup: no server answers".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, ByHand::default(), &world, &mut None).unwrap_err());
         assert!(why.starts_with("not switched: no backup was taken first"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "backup"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
@@ -6925,7 +7029,7 @@ mod tests {
 
         // The version that runs already: nothing to do, and nothing asked.
         let world = Recorded::on(&root);
-        assert_eq!(switch_by_hand(&root, "1.0.0", data, false, &world, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.0.0", data, ByHand::default(), &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), Vec::<String>::new());
     }
 
@@ -6941,7 +7045,7 @@ mod tests {
 
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let world = Recorded::on(&root).saying(Data::NotSupervised);
-        assert_eq!(switch_by_hand(&root, "1.2.0", Path::new("data"), false, &world, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.2.0", Path::new("data"), ByHand::default(), &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.2.0 watched, back to 1.0.0", "start-helper"]);
         assert_eq!(install::LastAttempt::load(&root), None);
     }
@@ -7101,6 +7205,7 @@ mod tests {
 
     /// B46-W3: who settles in the tests.
     const BY: &str = "person:goran (uid 1000)";
+    const NO_BACKUP: ByHand = ByHand { no_backup: true, no_wait: false };
 
     /// B46-W3: `update settle` as [`settle`] runs it, with what it reads of the machine given: the
     /// version that serves and its seconds (the supervisor's and its API's), and the version the
@@ -8402,21 +8507,21 @@ mod tests {
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
         let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.1")), till("Каса 2", Some("0.1.9"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, ByHand::default(), &world, &mut None).unwrap_err());
         assert!(why.contains("it needs desktop app 0.2.0 or newer, and the till Каса 2 (desktop app 0.1.9) run(s) older"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "tills"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
         // A till whose desktop app is not known counts.
         let world = Recorded { tills: Some(vec![till("Каса 3", None)]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert!(format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap_err()).contains("Каса 3 (desktop app not known)"));
+        assert!(format!("{:#}", switch_by_hand(&root, "1.1.0", data, ByHand::default(), &world, &mut None).unwrap_err()).contains("Каса 3 (desktop app not known)"));
         // No API to ask: switched.
         let world = Recorded { tills: None, ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, ByHand::default(), &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "tills", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         // Every till at or above it: switched.
         let (_dir, root) = start();
         let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.0"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, ByHand::default(), &world, &mut None).unwrap(), 0);
         // The judgement alone, and the update's line from the fourth.
         let lines = install::ReleaseLines { oldest_desktop: Some("0.2.0".into()), reads_back: Some("1.0.1".into()), ..Default::default() };
         assert!(matches!(desktop_judged("1.1.0", &lines, &|| None), Desktops::Unasked(w) if w.contains("could not be asked") && w.contains("switched to all the same")));
@@ -8454,7 +8559,7 @@ mod tests {
         damage(&root, "1.1.0");
         let before = std::fs::read(root.state_file()).unwrap();
         let world = Recorded { tills: Some(vec![]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", Path::new("data"), false, &world, &mut None).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", Path::new("data"), ByHand::default(), &world, &mut None).unwrap_err());
         assert!(why.contains("not switched to") && why.contains("HOME.json"), "{why}");
         assert!(!world.asked().iter().any(|a| a == "backup" || a == "stop"), "nothing is done");
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
@@ -8517,7 +8622,7 @@ mod tests {
         let data = Path::new("data");
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let cli = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &cli, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, ByHand::default(), &cli, &mut None).unwrap(), 0);
         assert_eq!(cli.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         let a = UpdateState::load(&root).unwrap().attempting.unwrap();
         let helper = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
@@ -8535,12 +8640,12 @@ mod tests {
         // Nothing runs: pointed and started here, then the helper.
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let cli = Recorded { service: Some("1.0.0".into()), running: false, ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, NO_BACKUP, &cli, &mut None).unwrap(), 0);
         assert_eq!(cli.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
         // Its start refused: recorded, never an error; the helper's run starts it.
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let cli = Recorded { service: Some("1.0.0".into()), running: false, fail_restart: true, ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, NO_BACKUP, &cli, &mut None).unwrap(), 0);
         assert!(owes_a_start(&root));
     }
 
@@ -8623,7 +8728,7 @@ mod tests {
         // `update apply`'s mark clears it.
         let (_dir, root) = installed(&HOMES, &UpdateState { serving: Some(stale()), ..runs("1.0.0") });
         let cli = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", Path::new("data"), true, &cli, &mut None).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", Path::new("data"), NO_BACKUP, &cli, &mut None).unwrap(), 0);
         assert_eq!(UpdateState::load(&root).unwrap().serving, None);
         // A package's switch clears it too.
         let (dir, root) = installed(&HOMES, &UpdateState { serving: Some(stale()), ..runs("1.0.0") });
@@ -8907,7 +9012,7 @@ mod tests {
         for (not_taken, fail_helper) in [(true, false), (false, true)] {
             let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
             let cli = Recorded { service: Some("1.0.0".into()), not_taken, fail_helper, ..Recorded::on(&root).saying(Data::said("7.0")) };
-            assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli, &mut None).unwrap(), NOT_TAKEN_UP);
+            assert_eq!(switch_by_hand(&root, "1.1.0", data, NO_BACKUP, &cli, &mut None).unwrap(), NOT_TAKEN_UP);
             assert!(!cli.asked().iter().any(|a| a == "stop" || a == "restart" || a.starts_with("point-")), "{:?}", cli.asked());
             let s = UpdateState::load(&root).unwrap();
             assert_eq!(s.attempting.as_ref().map(|a| a.by.as_str()), Some("operator"));
@@ -8993,7 +9098,7 @@ mod tests {
             let mut cli = Recorded { service: Some("1.0.0".into()), running, ..Recorded::on(&root).saying(Data::said("7.0")) };
             cli.helper_run = Some(run);
             let mut lock = Some(Lock::take(&root, LET_GO).unwrap());
-            let code = switch_by_hand(&root, "1.1.0", Path::new("data"), true, &cli, &mut lock).unwrap();
+            let code = switch_by_hand(&root, "1.1.0", Path::new("data"), NO_BACKUP, &cli, &mut lock).unwrap();
             assert!(lock.is_none(), "let go");
             assert_eq!(cli.asked_without_the_lock(), ["start-helper"], "the helper started once the lock is let go: {:?}", cli.asked());
             (code, cli.taken())

@@ -24,6 +24,17 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), 
   switched at the handover's gate would restart the server under an open till.
 - ⚠ **Memory is the last question of the handover's gate.** Refused for it, the version is written as a restart: a refusal said before
   the other answers would turn a version into a restart because a till was printing.
+- ⚠ **A backup at work shuts both gates** (`backupsInWorkSecs`, FR-20.150), and never the one taken before an update: the helper
+  waits for that one, so counted it would shut the gate on itself each time. `lgr-server backup now` says that a person asked (`byHand`).
+  A new path that takes a backup or restores one goes through `runBackupForOrg` or `asABackup`, and gets its `/work` name into
+  `install.rs#BACKUPS`: in one of the two alone, it is tried again at each look, or waits an hour after it ended.
+- ⚠ **Nothing holds an update for good**: what began before the window before did is left out, by one measure
+  (`night_restart.rs#held_a_window`), in both gates and in the drain (`handover.rs#Past`). A gate that waits for a new kind of work takes
+  that work's age from the API, never a count alone, and the drain leaves out what the gate does, or each try is called off.
+- ⚠ **What puts a version back waits for no backup** (`go_back`, `back_with`). `update apply` waits for one, half an hour at most
+  (`helper.rs#wait_for_the_backups`), or not at all with `--no-wait`.
+- ⚠ **A try called off counts its window** (`updates.rs#called_off`): the gate was open at every look, so nothing else would tell anyone.
+  It knows such an attempt by `install::NOT_HANDED_OVER`: say it with that word.
 - ⚠ **A restart, once written, stays the version's kind.** The supervisor wakes for that gate alone, so a kind that changed at each
   look would wake for one gate and ask the other.
 - ⚠ **`UpdateState.preparing` holds no list of words** (`handover: bool`): a word an older helper does not know makes the whole state

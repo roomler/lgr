@@ -28,6 +28,12 @@ pub struct Beside {
 }
 
 impl Beside {
+    /// FR-20.150: how old what held the whole window before is by now, at least; None outside the window.
+    pub fn a_window_ago(&self) -> Option<Duration> {
+        let (date, minutes) = crate::updates::local_now()?;
+        crate::night_restart::night_of(date, minutes, self.window).map(|(_, open)| Duration::from_secs(open + 24 * 3600))
+    }
+
     pub fn window_now(&self) -> Option<String> {
         let (date, minutes) = crate::updates::local_now()?;
         crate::updates::window_day(date, minutes, self.window).map(|day| day.to_string())

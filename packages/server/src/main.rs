@@ -191,6 +191,9 @@ enum UpdateAction {
         /// Switch without the backup FR-20.20 takes first: only for a server that is not running.
         #[arg(long)]
         no_backup: bool,
+        /// Do not wait for a backup or a restore that is at work: the restart cuts it.
+        #[arg(long)]
+        no_wait: bool,
     },
     /// Windows Installer rolls an install back: put the state and the pointers back. Not for people.
     #[command(hide = true)]
@@ -1116,7 +1119,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Command::RunScript { name, args } => run_script(&name, &args),
         Command::Backup { action: BackupAction::Now } => {
-            let answer = ask(ipc::Request::BackupNow)?;
+            let answer = ask(ipc::Request::BackupNow { by_hand: true })?;
             if !answer.ok {
                 anyhow::bail!(answer.error.unwrap_or_default());
             }
@@ -1187,9 +1190,9 @@ fn real_main(cli: Cli) -> Result<i32> {
             init_logging(None);
             helper::install_bundle(root, bundle, start, undoable)
         }
-        Command::Update { action: UpdateAction::Apply { bundle, sig, asc, no_backup } } => {
+        Command::Update { action: UpdateAction::Apply { bundle, sig, asc, no_backup, no_wait } } => {
             init_logging(None);
-            helper::apply(bundle, sig, asc, no_backup)
+            helper::apply(bundle, sig, asc, helper::ByHand { no_backup, no_wait })
         }
         Command::Update { action: UpdateAction::Undo } => helper::undo(),
         Command::Update { action: UpdateAction::Commit } => helper::commit(),

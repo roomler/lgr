@@ -31,9 +31,9 @@ describe('the control socket: an answer slower than Bun\'s idle limit', () => {
     ctl = startControlSocket(socket, SECRET, {
       status: () => ({ ok: true }),
       stop: () => {},
-      backup: async () => {
-        await Bun.sleep(HELD_MS)
-        return { ok: true, runs: [] }
+      backup: async byHand => {
+        if (!byHand) await Bun.sleep(HELD_MS)
+        return { ok: true, runs: [], byHand }
       },
       updateRoom: async version => ({ ok: version.peakBytes < 10, asked: version }),
       replication: {
@@ -67,6 +67,10 @@ describe('the control socket: an answer slower than Bun\'s idle limit', () => {
       s.on('close', () => resolve(raw))
       s.on('error', () => resolve(raw))
     })
+
+  it('a backup that a person asked for is said to be one (FR-20.150)', async () => {
+    expect(await post('/backup?byHand=1')).toContain('"byHand":true')
+  })
 
   it('a backup, a mirror page and a file chunk are each answered, however long they took', async () => {
     const [backup, page, blob] = await Promise.all([post('/backup'), post('/replication/page', '{}'), post('/replication/blob', '{}')])

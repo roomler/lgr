@@ -1401,7 +1401,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         let sup = shop.sup.clone();
         let serving = tokio::spawn(async move { sup.serve(orders, std::future::pending(), &mut tokio::spawn(std::future::pending())).await });
         let (reply, answer) = oneshot::channel();
-        assert!(calls.send((crate::ipc::Request::BackupNow, reply)).await.is_ok());
+        assert!(calls.send((crate::ipc::Request::BackupNow { by_hand: false }, reply)).await.is_ok());
         assert_eq!(answer.await.unwrap().status.unwrap()["pid"], second);
         // And `lgr-server restart api`: the same version again, never as a standby.
         assert!(shop.sup.restart(API_CHILD).await.ok);

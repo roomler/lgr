@@ -63,7 +63,12 @@ pub enum Request {
     HandOver,
     /// FR-20.20 (plan step P1-8d): back up every org homed here now, through the API's control
     /// socket, and answer once it is done. The update helper asks before it switches versions.
-    BackupNow,
+    /// `byHand` (FR-20.150): a person asked (`lgr-server backup now`), so an update waits for it. ⚠ The helper says nothing: counted, the
+    /// backup it waits for would shut its own gate.
+    BackupNow {
+        #[serde(default, rename = "byHand", skip_serializing_if = "std::ops::Not::not")]
+        by_hand: bool,
+    },
     /// #1799: whether the data's disk has room for a new version and the backup before it, asked by the
     /// update helper before it downloads: what the version takes there at most while it is unpacked
     /// (`peak`) and once it is (`stays`), both 0 when it goes to another disk. ⚠ A supervisor or an API from
@@ -271,7 +276,11 @@ mod tests {
     #[test]
     fn the_update_helpers_question_is_one_word() {
         assert_eq!(serde_json::to_string(&Request::UpdateContext).unwrap(), r#"{"cmd":"update-context"}"#);
-        assert_eq!(serde_json::to_string(&Request::BackupNow).unwrap(), r#"{"cmd":"backup-now"}"#);
+        // A helper of any version says no more, and is answered.
+        for (by_hand, line) in [(false, r#"{"cmd":"backup-now"}"#), (true, r#"{"cmd":"backup-now","byHand":true}"#)] {
+            assert_eq!(serde_json::to_string(&Request::BackupNow { by_hand }).unwrap(), line);
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), Request::BackupNow { by_hand });
+        }
         assert_eq!(serde_json::to_string(&Request::UpdateRoom { peak: 4, stays: 3 }).unwrap(), r#"{"cmd":"update-room","peak":4,"stays":3}"#);
         assert_eq!(serde_json::from_str::<Request>(r#"{"cmd":"update-context"}"#).unwrap(), Request::UpdateContext);
         // #1069: the gate alone. A supervisor from before it refuses the line as "not a request".

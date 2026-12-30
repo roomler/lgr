@@ -25,7 +25,7 @@ const RECORDED = {
   ],
   /** What the supervisor asks there, with the words of the question. */
   asked: [
-    '/backup', '/backup/room?peak={peak}&stays={stays}', '/drain', '/drain/end', '/fiscal', '/migrations/release', '/moves', '/replication/blob', '/replication/page', '/replication/resend',
+    '/backup', '/backup/room?peak={peak}&stays={stays}', '/backup?byHand=1', '/drain', '/drain/end', '/fiscal', '/migrations/release', '/moves', '/replication/blob', '/replication/page', '/replication/resend',
     '/serve?gone={}', '/setup', '/status', '/stop', '/stop?onlyIfIdle=1', '/work',
   ],
   /** What the supervisor puts into the environment of the API. */

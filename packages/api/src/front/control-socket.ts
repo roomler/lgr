@@ -58,7 +58,7 @@ export interface ControlHandlers {
    * FR-20.20 (plan step P1-8d): back up every org homed here, now, and answer once it is done. The
    * update helper asks for it, through the supervisor, before it switches to a new version.
    */
-  backup?: () => Promise<{ ok: boolean } & Record<string, unknown>>
+  backup?: (byHand: boolean) => Promise<{ ok: boolean } & Record<string, unknown>>
   /** #1799: whether the disk has room for a new version (its bytes at most while it is unpacked, and after) and that backup. */
   updateRoom?: (version: { peakBytes: number; staysBytes: number }) => Promise<{ ok: boolean } & Record<string, unknown>>
   /**
@@ -137,7 +137,7 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
     if (request.method === 'POST' && pathname === '/migrations/release' && handlers.migrations) return json(200, await handlers.migrations.release())
     if (request.method === 'POST' && pathname === '/backup' && handlers.backup) {
       // Awaited: the helper switches only on an answer that says the backup is done.
-      const result = await handlers.backup()
+      const result = await handlers.backup(asked.has('byHand'))
       return json(result.ok ? 200 : 500, result)
     }
     if (request.method === 'POST' && pathname === '/backup/room' && handlers.updateRoom) {

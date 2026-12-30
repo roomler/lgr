@@ -226,7 +226,13 @@ pub fn window_open_secs(date: time::Date, minutes: u32, night: time::Date, (star
 /// before last night's window counts as one that held that window, even if it began after the
 /// window had closed; nothing remembers which windows a task saw.
 pub fn tasks_counted(task_secs: &[u64], window_open_secs: u64) -> usize {
-    task_secs.iter().filter(|&&secs| secs < window_open_secs + 24 * 3600).count()
+    task_secs.iter().filter(|&&secs| !held_a_window(secs, window_open_secs)).count()
+}
+
+/// Whether what has run for `secs` began before the window before did: it held the whole of that one, and holds no other. One
+/// measure for a task, for a backup (FR-20.150) and for what a handover's drain leaves out.
+pub fn held_a_window(secs: u64, window_open_secs: u64) -> bool {
+    secs >= window_open_secs + 24 * 3600
 }
 
 /// B44: tonight's window by the local `date` and `minutes`: the night it began on, and how long it

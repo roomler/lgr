@@ -7,6 +7,33 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## An update waits for a backup before it begins (2026-12-30, FR-20.150, B54, #1875)
+
+**The requirement (FR-20.150):** a switch to a new version, by a handover or by a restart, and the restart that follows a handover, do not
+begin while a backup or a restore is at work, and begin once it has ended, inside the window. One that hangs holds no update for good: once
+it has held a whole window it is left out, and the page and the alarm say that it hangs. A window in which every try was called off counts
+for the alarm, and the server's page says why. A backup never waits for an update. A person's `update apply` says what is at work and
+waits for it, half an hour at most, or goes on with `--no-wait`. What puts a version that failed back waits for no backup.
+
+- **Before**, a nightly backup longer than the drain's 5 s called the handover off, and the next try came an hour after that wake. A
+  short window at the backup's hour could pass so every night, and nobody was told: the gate was open at each look, so no window counted.
+- The API says in its status for how long each backup at work has run (`backupsInWorkSecs`, `backups-in-work.ts`): the night's from its
+  first organisation to its last as one, one that a person asked for (`lgr-server backup now` too), an upload, a restore and its
+  inspection. Not the one the helper takes before an update: it would shut the gate on itself.
+- Both gates are shut while one runs (`By::BackupRuns`), the handover's before memory is asked. The first look after it wakes the helper, at
+  most five minutes later (`updates.rs#spent_on_a_backup`), once for each backup met. Whatever else called a try off keeps its hour.
+- **The review found** (the first build counted backups without their age): one that hung held the update for good, 28 nights of 28, where
+  a task of that age is left out; a restore was not counted but its name read as a backup, so a try was made at every look; a restart cut
+  the night's backup; and a night whose try failed otherwise was not counted after one that a backup had held.
+- One that hangs, begun in the first night's window, holds that window and the next one whole; the third night's update goes past it, in the
+  drain too. From a day on it is said to hang (`By::BackupHangs`), with the one thing that ends it: a restart of the server.
+- A try called off counts its window by what the state and the last attempt say (`updates.rs#called_off`), and the page says the nights
+  beside "fails to install" too.
+- **Known limits**: a backup that begins after the last gate, in the seconds before a restart's stop or while the helper waits for a receipt
+  after `update apply` marked its version, is cut. A package's install that switches at once (the MSI) asks for no backup at work, and neither does the
+  night's restart for replaced libraries where no update owes one.
+- **Not yet seen**: a real night on a guest, a share that hangs. The loop's look, the gate and the count are held by tests.
+
 ## A Mac that updates itself brings its definition along (2026-12-30, FR-20.149, B28, the lows of its review, #1067)
 
 - **A changed LaunchDaemon reached no Mac that updates itself.** Only `service install` wrote it, which a package runs and an update does not.

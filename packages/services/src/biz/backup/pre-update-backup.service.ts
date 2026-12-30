@@ -3,6 +3,7 @@ import { BackupRun, Org } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { roomBeforeUpdate, roomOfNights } from './backup-room.js'
 import { runBackupForOrg } from './backup-runner.service.js'
+import { asABackup } from './backups-in-work.js'
 import { roomSaid } from './upload-disk.js'
 import { orgLocalParts } from '../digest/digest-time.js'
 import { zoneOrBulgarian } from '../local-day.js'
@@ -75,6 +76,9 @@ export async function roomForUpdate(version: { peakBytes: number; staysBytes: nu
   }
   return { ok: false, reason }
 }
+
+/** The same backup, asked for by a person (`lgr-server backup now`): an update waits for it, as for any other (FR-20.150). */
+export const backupByHand = (): Promise<PreUpdateBackup> => asABackup(() => backupBeforeUpdate())
 
 export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBackup> {
   const orgs = await orgsHere()

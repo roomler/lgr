@@ -59,6 +59,7 @@ import { inTurn, personOf, timeFor } from './restore-queue.js'
 import { asKept } from './restore-report.js'
 import { roomForRows, withinSafetyRoom } from './backup-room.js'
 import { filesBundlesOf, pruneRestoreHalves, pruneSafety } from './backup-uploads.js'
+import { asABackup } from './backups-in-work.js'
 import { countDangling } from './restore-dangling.js'
 import { filesBack } from './restore-files-back.js'
 import { insertDocs, putBack } from './restore-insert.js'
@@ -203,7 +204,11 @@ export interface RestoreOptions {
  * this compares per-collection counts AND the maximum `updatedAt` before and after, because a
  * count is unchanged by an update.
  */
-export async function inspectBundle(
+/** FR-20.150: a restore is work that an update waits for, its inspection too: minutes over a large org. */
+export const inspectBundle: typeof inspectIt = (...asked) => asABackup(() => inspectIt(...asked))
+export const applyRestore: typeof applyIt = (...asked) => asABackup(() => applyIt(...asked))
+
+async function inspectIt(
   orgId: string,
   src: RestoreSourceRef,
   actor?: RestoreActor,
@@ -643,7 +648,7 @@ async function rollbackFromSafety(
  * the safety copy → write → report. Nothing after the safety copy is allowed to leave the org
  * in a state the safety copy cannot undo.
  */
-export async function applyRestore(
+async function applyIt(
   orgId: string,
   src: RestoreSourceRef,
   opts: RestoreOptions,

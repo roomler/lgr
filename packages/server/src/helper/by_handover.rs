@@ -191,7 +191,7 @@ fn called_off(state: &UpdateState, version: &str, off: &Off, day: Option<&str>, 
 
 fn not_made(root: &Root, state: &UpdateState, version: &str, off: &Off, served: bool, world: &dyn World) -> Result<Switch> {
     called_off(state, version, off, world.says()["updateWindow"].as_str(), served).save(root)?;
-    anyhow::bail!("not switched to: {version} was not handed over to: {}", off.why)
+    anyhow::bail!("not switched to: {version} {}{}", install::NOT_HANDED_OVER, off.why)
 }
 
 /// The switch by a handover of the state decided on, whose lock is given and let go for the standby (row 22).
@@ -379,5 +379,5 @@ fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, 
     } else {
         point_twice(root, world, &attempt.from, &data)?;
     }
-    anyhow::bail!("not switched to: {} was not handed over to: {}", attempt.version, off.why)
+    anyhow::bail!("not switched to: {} {}{}", attempt.version, install::NOT_HANDED_OVER, off.why)
 }

@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { logger } from '../../logger/logger.js'
 import { RestoreRun } from 'db/models'
 import { bundleDir } from './backup-bundle.service.js'
+import { backupBegins } from './backups-in-work.js'
 import { STOPPED_AFTER_MS } from './restore-alive.js'
 import { roomSaid, uploadsDisk } from './upload-disk.js'
 import { RESTORE_PART } from './whole-file.js'
@@ -142,6 +143,7 @@ const refusal = (code: string, message: string) => Object.assign(new Error(messa
 export async function admitUpload(orgId: string, bytes: number): Promise<() => void> {
   if (arriving.has(orgId)) throw refusal('backup_upload_running', 'Another bundle of this organisation is being uploaded right now. Wait until it has arrived')
   arriving.set(orgId, bytes)
+  const over = backupBegins() // FR-20.150: an update waits for it
   try {
     await pruneUploads(orgId, UPLOADS_KEPT - 1)
     // Never less than the database's own (`leftForDatabase`): a person can send the file again, or free some room first.
@@ -151,7 +153,11 @@ export async function admitUpload(orgId: string, bytes: number): Promise<() => v
     }
   } catch (e) {
     arriving.delete(orgId)
+    over()
     throw e
   }
-  return () => { arriving.delete(orgId) }
+  return () => {
+    arriving.delete(orgId)
+    over()
+  }
 }

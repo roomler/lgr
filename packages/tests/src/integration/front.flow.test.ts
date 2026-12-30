@@ -97,7 +97,15 @@ beforeAll(async () => {
   clockFile = join(scratch, 'clock-ms')
   writeFileSync(clockFile, '0')
   const clockShift = join(scratch, 'clock-shift.ts')
-  writeFileSync(clockShift, `import { readFileSync } from 'fs'
+  // FR-20.150: a backup is at work in this API while the file `backup-at-work` is there.
+  const backups = Bun.resolveSync('services/biz/backup/backups-in-work', import.meta.dir)
+  writeFileSync(clockShift, `import { existsSync, readFileSync } from 'fs'
+import { backupBegins } from ${JSON.stringify(backups)}
+let over
+setInterval(() => {
+  if (!existsSync(${JSON.stringify(join(scratch, 'backup-at-work'))})) over = void over?.()
+  else over ??= backupBegins()
+}, 20).unref()
 const real = Date.now
 Date.now = () => real() + (Number(readFileSync(${JSON.stringify(clockFile)}, 'utf8')) || 0)
 `)
@@ -367,6 +375,22 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
     }
     expect(after).toMatchObject({ backgroundTasks: 0, backgroundTaskSecs: [] })
   }, 60_000)
+
+  test('status: the backups at work are said, which an update waits for before it begins (FR-20.150)', async () => {
+    const said = async (n: number) => {
+      let now: any
+      for (let i = 0; i < 100 && now !== n; i++) {
+        await Bun.sleep(50)
+        now = (await (await control('/status')).json()).backupsInWorkSecs.length
+      }
+      return now
+    }
+    expect(await said(0)).toBe(0)
+    writeFileSync(join(scratch, 'backup-at-work'), '')
+    expect(await said(1)).toBe(1)
+    rmSync(join(scratch, 'backup-at-work'))
+    expect(await said(0)).toBe(0)
+  }, 30_000)
 
   test('stop: answered at once, then the API stops cleanly, exits 0 and removes its socket', async () => {
     const r = await control('/stop', { method: 'POST' })

@@ -229,6 +229,17 @@ async fn two_processes_what_held_the_window_before_is_not_waited_for_in_this_one
     s.shop.sup.shutdown().await;
 }
 
+/// FR-20.150: a backup that hangs shut the gate until it had held a whole window, so no try was called off that could have named it:
+/// the first one goes past it, by its age.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_a_backup_that_hangs_is_not_waited_for_in_the_first_try() {
+    let s = served().await;
+    let hangs = [("run", "backup"), ("control", "/backup")].map(|(what, name)| serde_json::json!({ "what": what, "name": name, "ms": 3 * 24 * 3600 * 1000 }));
+    s.tells(BEFORE, serde_json::json!({ "work": hangs, "begun": hangs }));
+    s.updates().await;
+    s.shop.sup.shutdown().await;
+}
+
 /// What is at work in the version left holds a try, and the next one is made.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_processes_a_way_back_held_by_a_run_is_tried_again() {
