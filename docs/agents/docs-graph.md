@@ -2,7 +2,7 @@
 
 <!-- Written by docs/tools/code-graph.cjs --write. Do not edit by hand: run it again. -->
 
-A picture taken at commit 7a1606e18 of 2026-12-29, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
+A picture taken at commit 89bdca203 of 2026-12-30, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
 
 To find the section that answers a question, do not walk this graph: `bun docs/tools/docs-find.cjs <words of the question>` prints the sections that match it best, and `--outline <doc>` prints a page's headings.
 
@@ -80,7 +80,9 @@ flowchart LR
 | Page | Size | Links to | Linked from |
 |---|---:|---:|---:|
 | `.claude/rules/nodes.md` | 26.1 KB | 16 | 17 |
-| `docs/history/nodes.md` | 448.2 KB | 3 | 16 |
+| `docs/history/nodes.md` | 448.7 KB | 3 | 16 |
+| `docs/history/nodes.md` | 448.7 KB | 3 | 16 |
+| `docs/history/nodes.md` | 448.7 KB | 3 | 16 |
 | `.claude/rules/invoicing.md` | 23.4 KB | 8 | 10 |
 | `docs/history/fiscal.md` | 197.6 KB | 2 | 10 |
 | `docs/history/invoicing.md` | 158.7 KB | 1 | 10 |
@@ -101,7 +103,7 @@ flowchart LR
 | `.claude/rules/fiscal/session-auto-close.md` | 29.3 KB | 4 | 4 |
 | `.claude/rules/nodes/standby.md` | 21.7 KB | 2 | 4 |
 | `.claude/rules/reporting.md` | 38.0 KB | 1 | 4 |
-| `docs/architecture/nodes.md` | 155.9 KB | 3 | 4 |
+| `docs/architecture/nodes.md` | 156.3 KB | 3 | 4 |
 | `docs/data-model.md` | 20.0 KB | 2 | 4 |
 | `docs/fr/FR-25a-books-schema-reconciliation.md` | 40.0 KB | 1 | 4 |
 | `docs/fr/FR-29-atomic-bookings-records-runtime.md` | 54.4 KB | 4 | 4 |
@@ -144,7 +146,7 @@ flowchart LR
 | `.claude/rules/nodes/closing-shell.md` | 6.0 KB | 2 | 2 |
 | `.claude/rules/nodes/homes-moves.md` | 23.4 KB | 2 | 2 |
 | `.claude/rules/nodes/lan-ca.md` | 2.6 KB | 3 | 2 |
-| `.claude/rules/nodes/macos.md` | 1.9 KB | 3 | 2 |
+| `.claude/rules/nodes/macos.md` | 3.2 KB | 3 | 2 |
 | `.claude/rules/nodes/master-services.md` | 36.6 KB | 2 | 2 |
 | `.claude/rules/nodes/mirror.md` | 17.3 KB | 2 | 2 |
 | `.claude/rules/nodes/packages.md` | 12.4 KB | 3 | 2 |
@@ -156,6 +158,8 @@ flowchart LR
 | `.claude/rules/warehouse/orders.md` | 15.8 KB | 2 | 2 |
 | `.claude/rules/warehouse/products.md` | 22.8 KB | 2 | 2 |
 | `.claude/rules/warehouse/suppliers.md` | 14.1 KB | 2 | 2 |
+| `docs/agents/code-graph.md` | 15.5 KB | 53 | 2 |
+| `docs/agents/code-graph.md` | 15.5 KB | 53 | 2 |
 | `docs/agents/code-graph.md` | 15.5 KB | 53 | 2 |
 | `docs/deployment.md` | 8.3 KB | 2 | 2 |
 | `docs/fr/FR-13-backup-archive.md` | 86.6 KB | 0 | 2 |
@@ -175,7 +179,9 @@ flowchart LR
 | `.claude/skills/pull-plusminus-api/SKILL.md` | 15.7 KB | 1 | 1 |
 | `docs/agents/architecture.md` | 6.6 KB | 2 | 1 |
 | `docs/agents/commands.md` | 1.9 KB | 0 | 1 |
-| `docs/agents/docs-graph.md` | 20.1 KB | 0 | 1 |
+| `docs/agents/docs-graph.md` | 21.1 KB | 0 | 1 |
+| `docs/agents/docs-graph.md` | 21.1 KB | 0 | 1 |
+| `docs/agents/docs-graph.md` | 21.1 KB | 0 | 1 |
 | `docs/agents/issue-workflow.md` | 0.8 KB | 0 | 1 |
 | `docs/architecture/dal.md` | 3.1 KB | 0 | 1 |
 | `docs/export.md` | 5.8 KB | 2 | 1 |

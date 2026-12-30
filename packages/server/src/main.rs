@@ -843,6 +843,8 @@ fn hand_to_current(cli: &Cli) -> Option<i32> {
 }
 
 fn main() {
+    // First, before a switch can move the link this was started by (macOS).
+    let _ = install::this_exe();
     let cli = Cli::parse();
     if let Some(code) = hand_to_current(&cli) {
         std::process::exit(code);

@@ -22,6 +22,10 @@ pointed at a version, and a started path was taken for the version's own folder,
   of the crate's tests there showed. The connection's own state is asked there now.
 - The node key is sealed with the System keychain (`keychain.rs`, FR-20.2). A plain key from before is sealed once, and one that does
   not open is a refusal, as on Windows. The lane asks for the secret as `nobody`, as the runner, as root, and as the service's user.
+- After its review: the package sets the owner of what it made, not of all below it. A version installed and not started has a helper that
+  waits for its start (launchd has no `Wants=`). A process names the version it was started as, also after the link moved. What a killed
+  supervisor left ends the API first, then the database. The keychain's secret is made before a definition is written, and one bound to
+  another user id is said at the install, with the way out.
 - `.github/workflows/server-macos.yml`: the crate's lint and tests on a Mac, then `scripts/macos-service-lane.sh`: installed, a switch
   confirmed, a crashing version gone back from, a killed supervisor, removed with the data kept. A Mac starts once for each content of the crate.
 

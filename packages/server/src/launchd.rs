@@ -115,6 +115,8 @@ pub struct Jobs {
     asked: Option<(u32, Instant)>,
     last_runs: Option<u32>,
     was_stopping: bool,
+    /// At the last look: a job launchd has. One it has not, nobody has started.
+    pub loaded: bool,
     crashes: u32,
 }
 
@@ -123,7 +125,9 @@ impl Jobs {
     /// launchd made by itself after the process ended badly, and never one that was asked for.
     pub fn observe(&mut self, ctl: Launchctl) -> Observed {
         // Not loaded (a person's `bootout`, a first install): not running.
-        let p = ctl(&["print", &format!("system/{LABEL}")]).map(|t| printed(&t)).unwrap_or_default();
+        let said = ctl(&["print", &format!("system/{LABEL}")]).map(|t| printed(&t));
+        self.loaded = said.is_ok();
+        let p = said.unwrap_or_default();
         let asked = self.asked.is_some_and(|(pid, _)| p.pid == Some(pid));
         let stopping = p.pid.is_some() && (asked || p.state.starts_with("SIG"));
         if let (Some(before), Some(runs)) = (self.last_runs, p.runs) {
@@ -207,16 +211,18 @@ pub fn load(ctl: Launchctl, label: &str, plist: &Path, clock: &mut dyn crate::he
 }
 
 /// The first id from 499 down to 450 (macOS's range for role accounts) that neither list of
-/// `dscl . -list /Users UniqueID` and `/Groups PrimaryGroupID` holds.
-pub fn free_id(users: &str, groups: &str) -> Option<u32> {
+/// `dscl . -list /Users UniqueID` and `/Groups PrimaryGroupID` holds: `before` first, if it is one.
+pub fn free_id(users: &str, groups: &str, before: Option<u32>) -> Option<u32> {
     let taken = |id: u32| users.lines().chain(groups.lines()).any(|l| l.split_whitespace().last() == Some(id.to_string().as_str()));
-    (450..=499).rev().find(|&id| !taken(id))
+    before.into_iter().filter(|id| (450..=499).contains(id)).chain((450..=499).rev()).find(|&id| !taken(id))
 }
 
 /// What a killed supervisor left running: the processes of `uid` that launchd now holds (parent 1),
-/// whose program lies under `versions`. From `ps -axo pid=,ppid=,uid=,comm=`.
-pub fn leftovers(ps: &str, me: u32, uid: u32, versions: &Path) -> Vec<u32> {
-    ps.lines()
+/// whose program lies under `versions`, in the order they are ended: the API, then the database.
+/// From `ps -axo pid=,ppid=,uid=,comm=`.
+pub fn leftovers(ps: &str, me: u32, uid: u32, versions: &Path) -> [Vec<u32>; 2] {
+    let (databases, others) = ps
+        .lines()
         .filter_map(|l| {
             let mut rest = l;
             let mut number = || {
@@ -226,9 +232,36 @@ pub fn leftovers(ps: &str, me: u32, uid: u32, versions: &Path) -> Vec<u32> {
                 n.parse::<u32>().ok()
             };
             let (pid, parent, owner) = (number()?, number()?, number()?);
-            (pid != me && parent == 1 && owner == uid && Path::new(rest.trim()).starts_with(versions)).then_some(pid)
+            let program = Path::new(rest.trim());
+            (pid != me && parent == 1 && owner == uid && program.starts_with(versions)).then(|| (pid, program.ends_with("mongod")))
         })
-        .collect()
+        .partition::<Vec<_>, _>(|&(_, database)| database);
+    [others, databases].map(|kind| kind.into_iter().map(|(pid, _)| pid).collect())
+}
+
+/// End them, as the supervisor's own stop does: the API first, by its own grace, so a receipt that ends
+/// meanwhile is still written down, and the database after it is gone. SIGTERM, then SIGKILL.
+pub fn end_in_turn(look: &mut dyn FnMut() -> [Vec<u32>; 2], signal: &mut dyn FnMut(&[u32], bool), clock: &mut dyn crate::helper::Clock) {
+    for (kind, grace) in [crate::config::api_grace(crate::config::API_STOP_WAIT), crate::mongod::GRACE].into_iter().enumerate() {
+        let left = std::mem::take(&mut look()[kind]);
+        if left.is_empty() {
+            continue;
+        }
+        signal(&left, false);
+        let until = clock.elapsed() + grace;
+        loop {
+            clock.sleep(Duration::from_millis(250));
+            let left = std::mem::take(&mut look()[kind]);
+            if left.is_empty() {
+                break;
+            }
+            if clock.elapsed() >= until {
+                signal(&left, true);
+                clock.sleep(Duration::from_millis(500));
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -259,6 +292,18 @@ pub mod live {
     pub fn observe() -> Result<Observed> {
         Ok(jobs(|j| j.observe(&mut launchctl)))
     }
+    /// The service is loaded: with `KeepAlive`, it runs or was tried.
+    pub fn loaded() -> bool {
+        jobs(|j| {
+            j.observe(&mut launchctl);
+            j.loaded
+        })
+    }
+    /// An installed server's service starts with no helper beside it (systemd has `Wants=`). Not yet
+    /// installed: `service install` loads both.
+    pub fn starts_unwatched() -> bool {
+        plist_of(HELPER_LABEL).exists()
+    }
     pub fn restart() -> Result<()> {
         jobs(|j| j.restart(&mut launchctl, &plist_of(LABEL)))
     }
@@ -285,31 +330,20 @@ pub mod live {
     }
 
     /// End what a killed supervisor left (the database holds its files, the API its port), before the
-    /// service starts them again: SIGTERM, then SIGKILL after the database's own grace.
+    /// service starts them again.
     pub fn clear_leftovers() {
         let Some(root) = Root::here() else { return };
         // SAFETY: geteuid(2) cannot fail; killpg(2) takes a group's number.
         let uid = unsafe { libc::geteuid() };
-        let look = || {
+        let mut look = || {
             let out = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid=,uid=,comm="]).output();
             out.map(|o| leftovers(&String::from_utf8_lossy(&o.stdout), std::process::id(), uid, &root.versions())).unwrap_or_default()
         };
-        let signal = |pids: &[u32], sig| pids.iter().for_each(|&p| unsafe { libc::killpg(p as i32, sig); });
-        let left = look();
-        if left.is_empty() {
-            return;
-        }
-        tracing::warn!(pids = ?left, "the last supervisor was ended without its children: ending them before this one starts its own");
-        signal(&left, libc::SIGTERM);
-        let began = Instant::now();
-        while began.elapsed() < crate::mongod::GRACE {
-            std::thread::sleep(Duration::from_millis(250));
-            if look().is_empty() {
-                return;
-            }
-        }
-        signal(&look(), libc::SIGKILL);
-        std::thread::sleep(Duration::from_millis(500));
+        let mut signal = |pids: &[u32], kill: bool| {
+            tracing::warn!(?pids, kill, "the last supervisor was ended without its children: ending them before this one starts its own");
+            pids.iter().for_each(|&p| unsafe { libc::killpg(p as i32, if kill { libc::SIGKILL } else { libc::SIGTERM }); });
+        };
+        end_in_turn(&mut look, &mut signal, &mut crate::helper::Wall(Instant::now()));
     }
 }
 
@@ -321,6 +355,17 @@ mod tests {
         let pid = if pid == 0 { String::new() } else { format!("\tpid = {pid}\n") };
         format!("system/{LABEL} = {{\n\tactive count = 1\n\tstate = {state}\n\n\texit timeout = 60\n\truns = {runs}\n{pid}\t{last}\n\n\tjetsam coalition = {{\n\t\tID = 928\n\t\tstate = active\n\t}}\n}}\n")
     }
+    #[derive(Clone, Default)]
+    struct Fake(std::rc::Rc<std::cell::Cell<Duration>>);
+    impl crate::helper::Clock for Fake {
+        fn elapsed(&self) -> Duration {
+            self.0.get()
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0.set(self.0.get() + d);
+        }
+    }
+
     const NEVER: &str = "last exit code = (never exited)";
     const WELL: &str = "last exit code = 0";
 
@@ -396,24 +441,15 @@ mod tests {
 
     #[test]
     fn a_job_is_waited_out_before_it_is_loaded_again() {
-        struct Fake(Duration);
-        impl crate::helper::Clock for Fake {
-            fn elapsed(&self) -> Duration {
-                self.0
-            }
-            fn sleep(&mut self, d: Duration) {
-                self.0 += d;
-            }
-        }
         let (mut calls, mut looks) = (vec![], 0);
         load(&mut |a: &[&str]| {
             calls.push(a[0].to_string());
             looks += (a[0] == "print") as u32;
             if a[0] == "print" && looks > 3 { anyhow::bail!("113") } else { Ok(String::new()) }
-        }, LABEL, Path::new("/p"), &mut Fake(Duration::ZERO)).unwrap();
+        }, LABEL, Path::new("/p"), &mut Fake::default()).unwrap();
         assert_eq!(calls, ["print", "bootout", "print", "print", "print", "bootstrap"]);
         // One that never goes is said, and nothing is loaded over it.
-        assert!(load(&mut |a: &[&str]| { assert_ne!(a[0], "bootstrap"); Ok(String::new()) }, LABEL, Path::new("/p"), &mut Fake(Duration::ZERO)).is_err());
+        assert!(load(&mut |a: &[&str]| { assert_ne!(a[0], "bootstrap"); Ok(String::new()) }, LABEL, Path::new("/p"), &mut Fake::default()).is_err());
     }
 
     #[test]
@@ -433,13 +469,38 @@ mod tests {
     #[test]
     fn only_what_a_dead_supervisor_left_is_ended() {
         let ps = "  1     0     0 /sbin/launchd\n 70     1   487 /opt/lgr-server/versions/1.0.0/lgr-server\n 71     1   487 /opt/lgr-server/versions/1.0.0/bin/mongod\n 72    70   487 /opt/lgr-server/versions/1.0.0/bin/bun\n 73     1   501 /opt/lgr-server/versions/1.0.0/bin/mongod\n 74     1   487 /usr/sbin/cfprefsd\n";
-        assert_eq!(leftovers(ps, 70, 487, Path::new("/opt/lgr-server/versions")), [71]);
+        assert_eq!(leftovers(ps, 70, 487, Path::new("/opt/lgr-server/versions")), [vec![], vec![71]]);
+        assert_eq!(leftovers(&ps.replace(" 72    70", " 72     1"), 70, 487, Path::new("/opt/lgr-server/versions")), [vec![72], vec![71]]);
+    }
+
+    /// The database stays until the API is gone, or was ended after its own grace.
+    #[test]
+    fn a_dead_supervisors_api_is_ended_before_its_database() {
+        for (api_takes, killed) in [(25, false), (999, true)] {
+            let clock = Fake::default();
+            let (now, said) = (clock.clone(), std::cell::RefCell::new(vec![]));
+            let gone = |pid: u32, after: u64| said.borrow().iter().any(|&(p, kill, at)| p == pid && (kill || now.0.get() >= at + Duration::from_secs(after)));
+            end_in_turn(
+                &mut || [if gone(72, api_takes) { vec![] } else { vec![72] }, if gone(71, 1) { vec![] } else { vec![71] }],
+                &mut |pids, kill| said.borrow_mut().extend(pids.iter().map(|&p| (p, kill, now.0.get()))),
+                &mut clock.clone(),
+            );
+            let said = said.into_inner();
+            let of = |pid: u32| said.iter().filter(|s| s.0 == pid).copied().collect::<Vec<_>>();
+            assert_eq!((of(72).len(), of(72).last().unwrap().1, of(71).len()), (1 + killed as usize, killed, 1), "{said:?}");
+            assert!(of(71)[0].2 >= Duration::from_secs(api_takes.min(40)), "{said:?}");
+        }
     }
 
     #[test]
     fn the_account_takes_an_id_nobody_has() {
-        assert_eq!(free_id("_a  499\nroot 0\n", "_b 498\n"), Some(497));
-        assert_eq!(free_id(&(450..500).map(|i| format!("u {i}\n")).collect::<String>(), ""), None);
+        assert_eq!(free_id("_a  499\nroot 0\n", "_b 498\n", None), Some(497));
+        assert_eq!(free_id(&(450..500).map(|i| format!("u {i}\n")).collect::<String>(), "", Some(470)), None);
+        // The account made again takes the id its data has; never a person's, root's, or another account's.
+        assert_eq!(free_id("root 0\n", "", Some(470)), Some(470));
+        for other in [0, 501, 499] {
+            assert_eq!(free_id("root 0\n_a 499\n", "", Some(other)), Some(498));
+        }
         assert_eq!(xml("/a & b"), "/a &amp; b");
     }
 }
