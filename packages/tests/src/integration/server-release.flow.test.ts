@@ -255,7 +255,7 @@ describe('a Mac (FR-20.149, B28)', () => {
     const over = { fetch: mirror, repo: 'somebody/mirror' }
     expect(Object.keys((await serverReleaseOffer(V, { ...over, asker: 'mac' }))!.targets)).toEqual(['macos-arm64'])
     expect(Object.keys((await serverReleaseOffer(V, over))!.targets)).toEqual(['windows-x64', 'linux-x64'])
-    expect(asked.filter(u => u.includes('github.com')).every(u => u.includes('somebody/mirror'))).toBe(true)
+    expect(asked.filter(u => new URL(u).hostname !== 'storage.example').every(u => /^\/(repos\/)?somebody\/mirror\//.test(new URL(u).pathname))).toBe(true)
   })
 })
 
