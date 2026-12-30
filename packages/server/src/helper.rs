@@ -8918,6 +8918,8 @@ mod tests {
         assert!(run.contains("let ran = turns(root);\n") && run.contains("keep_restart(root, &mut pointer::keep_helper_restart);\n    ran"), "{run}");
         let turns = &source[source.find("\nfn turns(root: &Root) -> Result<()> {\n").unwrap()..];
         assert!(turns.contains("    loop {\n        // FR-20.152: an ask from the server's page, marked as `update back` marks its own; the turn below makes it.\n        let ask_waits = page_ask::take(root, &Live);\n        // #1414 (F1): the helper's own restart, on while the state marks what a run takes up.\n        keep_restart(root, &mut pointer::keep_helper_restart);\n"), "at the top of each turn");
+        // FR-20.152: while an ask stands, the run that could not take it looks for no newer version.
+        assert!(turns.contains("Turn::Nothing if ask_waits => return Ok(()),\n                Turn::Nothing => {"));
         // ⚠ No end said while it is in force: systemd starts the run again after its limit.
         assert!(turns.contains("let until = || limit.filter(|_| !pointer::helper_restart_in_force());"));
     }

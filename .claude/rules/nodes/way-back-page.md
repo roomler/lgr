@@ -1,0 +1,39 @@
+---
+paths:
+  - "packages/server/src/way_back_page.rs"
+  - "packages/server/src/helper/page_ask.rs"
+  - "packages/services/src/biz/node/way-back-ask.service.ts"
+  - "packages/services/src/biz/node/supervisor-status.ts"
+  - "packages/web/src/modules/portal/views/settings/WayBackCard.vue"
+  - "packages/web/src/modules/portal/views/settings/way-back-card.ts"
+---
+
+# Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The server's way back asked on its page
+
+Part of [`nodes.md`](../nodes.md), the rule of its area; read its section "The way back at the server" first, whose rules all hold here.
+Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
+
+## The way back asked on the server's status page (B48 step 1, #1279, FR-20.152)
+
+The path: the page's yes is one record (`node_state` `wayBackAsk`) → the API says it in its status (`wayBackAsk`) → the supervisor wakes the
+helper (`way_back_page.rs#wake_due`) → the helper marks it (`page_ask.rs#take`) by `back_with`, the function of `lgr-server update back`
+→ the turn that follows makes it → the status file says the name among `goBack.asksTaken`, and the API ends its word.
+
+- ⚠ **An ask ends only by its name in `goBack.asksTaken`** (`way-back-ask.service.ts#standing`): never by its age, a restart of the API or the
+  version that runs. Whatever the helper decides of it, marked or refused, it is taken (`take_ask`); a copy of one taken writes nothing (row 91).
+- ⚠ **What is of the moment leaves the ask standing** (`take_with` answers true: an API that fell silent, a till in its turn, a switch that is
+  watched, a lock that is held), and that run looks for no update. What will not pass by itself is refused with a code
+  (`install.rs#NotGoneBack`). An error with no code is of the moment: a new refusal in `back_with` or `back_over_with` needs `not_gone_back(code, …)`,
+  or its ask is tried each minute for ever.
+- ⚠ **Never a judgement of the page's own in the helper**: `back_with` judges, waits and marks for both doors. `BackAsked.ask` changes three things
+  only: the ask's name in the mark, the run's lock (the run that asks holds it), and that no run is started.
+- ⚠ **The second question has nobody to answer it** (an API that gives no answer): the page's yes is to the way back alone.
+- ⚠ **`page_ask::take` stands before `keep_restart` in `turns`**: the mark it writes is what the helper's own restart is kept on for.
+- ⚠ **The API's status is written by the service's own account**: `PageAsk::of` takes a name and a version only in their shape, and a person's words
+  as one short line. Nothing in it chooses the version gone back to.
+- ⚠ **`goBack` is read from the update state at each write of the status file**, never from the update's look (`Updates::run`), which needs the HTTPS
+  client and stops with `UPDATE_AUTO=off`. It carries no person's name or words: one server holds several organizations, and `wayBackView` shows
+  who asked, and why, to that person's organization alone.
+- ⚠ **The audit entry is in the ask's transaction** (`insertAuditEntries`): no ask without it, and one entry for two presses.
+- A new code, at the supervisor, the helper or the API, needs its words in four languages and its place in `way-back-card.ts#WHY`:
+  `unit/way-back-card.test.ts` reads the codes out of the sources.
