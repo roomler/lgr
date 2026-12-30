@@ -49,6 +49,7 @@ fn the_restart_that_follows_comes_at_the_gate_after_a_backup_and_confirms_nothin
     assert_eq!(asks_once(&root, &w), (true, true));
     assert_eq!(w.asked(), ["gate", "backup", "gate", "restart"]);
     assert_eq!(w.asked_without_the_lock(), ["backup"]);
+    assert!(!install::StartOwed::is_there(&root), "made: a person's stop after it is not undone");
     assert_eq!((state(&root), state(&root).last_known_good.as_str()), (before, BEFORE));
     // The double's supervisor never changes: a restart asked for and lost, said after a minute, and tried once a run.
     assert_eq!(w.paused.get().as_secs(), 60);
