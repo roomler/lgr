@@ -14,7 +14,7 @@ paths:
   - "packages/ui-shared/src/composables/product-list/**"
   - "packages/ui-shared/src/components/product-form/**"
   - "packages/ui-shared/src/composables/product-form/**"
-  - "packages/ui-shared/src/composables/{useContactSearch,line-scan,line-state,scan-burst,usePriceOptions,price-lookups,price-precision,product-price-columns}.ts"
+  - "packages/ui-shared/src/composables/{useContactSearch,line-scan,line-state,scan-burst,pending-scans,useAfterScans,usePriceOptions,price-lookups,price-precision,product-price-columns}.ts"
   - "packages/tests/src/**/*{pric,product,fastener,tier}*"
   - "packages/e2e/tests/*{pric,product,tier}*"
   - "scripts/{assign-din-tags,assign-price-group-tags,seed-din-catalog,set-purchase-price-from-tier2,compare-products}.ts"
@@ -128,6 +128,8 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   document the keys queue behind a redraw.
 - ⚠ A plain text field on a line keeps what is scanned into it: a bill's and a receipt's code columns are filled that way.
 - A form with article lines of its own calls `useLineScan` (`ui-shared/composables/line-scan.ts`) and shows `ScanMissed`.
+- ⚠ What stores or books such a form is an action of `EntityFormShell`, or runs through `useAfterScans`: saved while a code
+  waits for its answer, the document goes without the article.
 
 ## Update Prices and price tags (2026-12-14, #1224)
 

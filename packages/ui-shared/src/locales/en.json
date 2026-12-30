@@ -7,7 +7,10 @@
   },
   "lineScan": {
     "unknown": "Scanned code {code} is not on the lines: it names no article, or more than one. Search for the article by its name.",
-    "failed": "Scanned code {code} is not on the lines: the server did not answer. Scan it again."
+    "failed": "Scanned code {code} is not on the lines: the server did not answer. Scan it again.",
+    "early": "“{code}” was typed before the scanned article had its line, and was not entered. Type it again when the line is there.",
+    "waiting": "Scanned code {code}: looking for its article. Wait for its line.",
+    "notRun": "Nothing was done: a scanned code gave no line, or a figure was not entered. See the message over the lines, then press again."
   },
   "keyboard": {
     "ctrl": "Ctrl"

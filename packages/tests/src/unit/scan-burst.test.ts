@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import { typedChanges } from '../../../ui-shared/src/composables/line-state'
 import { lineForScan } from '../../../ui-shared/src/composables/line-scan'
-import { isScannedCode } from '../../../ui-shared/src/composables/scan-burst'
+import { listensToScans, scansSettled } from '../../../ui-shared/src/composables/pending-scans'
+import { isScannedCode, paceOf } from '../../../ui-shared/src/composables/scan-burst'
 
 /**
  * FR-33.21 (#1833): a scanner on a form's lines: what is a scan and what a person typed, what a code's keys changed on a
@@ -9,13 +10,33 @@ import { isScannedCode } from '../../../ui-shared/src/composables/scan-burst'
  * `e2e/tests/scan-into-lines.spec.ts`.
  */
 describe('a scan, or a person', () => {
-  it('in a number field a figure is a person\'s at any pace, and eight digits are not', () => {
-    for (const typed of ['1', '12', '1200', '1234567', '12.5', '1234,5678', '0.00012345', '-12', '-12345678', '1e10']) {
-      expect({ typed, scan: isScannedCode(typed, 'number', 'enter') }).toEqual({ typed, scan: false })
+  const ENDS = ['enter', 'tab', 'idle'] as const
+  it('in a number field eight characters with no space or decimal sign are a scan, and a figure is a person\'s at any pace', () => {
+    const persons = [
+      '1', '12', '1200', '1234567', '12.5', '1234,5678', '0.00012345', '-12', '-12345678', '1e10', '12345678e2', 'AB123',
+      // The review of #1874: signs no figure has.
+      '1 234,50', '1.234,50', '3,,50', '12.50лв', '12,50 лв.', '1234567лв', '€1234567', '1234567eur', "1'234'567", '12.345.678',
+    ]
+    for (const typed of persons) for (const end of ENDS) expect({ typed, scan: isScannedCode(typed, 'number', end) }).toEqual({ typed, scan: false })
+    for (const typed of ['12345678', '3800123456789', '38001234567890', 'E2E-GUN-1', '12345678AB', '12-34-5678']) {
+      for (const end of ENDS) expect({ typed, scan: isScannedCode(typed, 'number', end, 8) }).toEqual({ typed, scan: true })
     }
-    for (const typed of ['12345678', '3800123456789', '38001234567890', 'AB123', 'E2E-GUN-1', '12.345.678']) {
-      for (const end of ['enter', 'tab', 'idle'] as const) expect({ typed, scan: isScannedCode(typed, 'number', end) }).toEqual({ typed, scan: true })
+  })
+
+  it('a code with letters is one only at a scanner\'s own pace, and a word with no digit never', () => {
+    for (const field of ['number', 'text'] as const) {
+      expect(isScannedCode('KOD-0001-A', field, 'enter', 15)).toBe(true)
+      expect(isScannedCode('KOD-0001-A', field, 'enter', 60)).toBe(false)
+      expect(isScannedCode('болтовете', field, 'enter')).toBe(false)
+      expect(isScannedCode('3800123456789', field, 'enter', 45)).toBe(true)
     }
+  })
+
+  it('the pace is of the keys, without the pause between two runs', () => {
+    expect(paceOf({ typed: '3', first: 5, last: 5 })).toBe(0)
+    expect(paceOf({ typed: '382', first: 0, last: 16 })).toBe(8)
+    expect(paceOf({ typed: '382', first: 0, last: 16 }, { typed: '1874', first: 116, last: 140 })).toBe(8)
+    expect(paceOf({ typed: '12', first: 0, last: 60 }, { typed: '3', first: 200, last: 200 })).toBe(60)
   })
 
   it('in a text field letters need Enter behind them, and a word is never a scan', () => {
@@ -86,5 +107,19 @@ describe('where a scanned article goes', () => {
     expect(at(['a', 'b'], 0)).toEqual({ idx: 2, lines: ['a', 'b', ''] })
     expect(at(['a', ''], null)).toEqual({ idx: 1, lines: ['a', ''] })
     expect(at([], null)).toEqual({ idx: 0, lines: [''] })
+  })
+})
+
+describe('what is pressed while a code waits', () => {
+  it('runs in the click with nothing waiting, and is told whether every code gave its line', async () => {
+    expect(scansSettled()).toBeNull()
+    const quiet = listensToScans({ settled: () => null })
+    expect(scansSettled()).toBeNull()
+    const good = listensToScans({ settled: () => Promise.resolve(true) })
+    expect(await scansSettled()).toBe(true)
+    const bad = listensToScans({ settled: () => Promise.resolve(false) })
+    expect(await scansSettled()).toBe(false)
+    for (const stop of [quiet, good, bad]) stop()
+    expect(scansSettled()).toBeNull()
   })
 })

@@ -117,7 +117,7 @@
       @reset-defaults="resetColDefaults"
     />
 
-    <ScanMissed :missed="missed" @clear="clearMissed" />
+    <ScanMissed :missed="missed" :waiting="waiting" @clear="clearMissed" />
     <div ref="gridRef" style="overflow-x: auto;" @keydown.capture="onGridKeydown">
       <!-- The description takes whatever the fixed-width columns leave. It used to demand half the
            viewport (min-width: 50vw), which pushed Price and Total off-screen on a laptop with the
@@ -422,7 +422,7 @@ const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.line
 // FR-33.21: a code scanned on the lines, wherever the cursor stands, gives its line.
 const gridRef = ref<HTMLElement>()
 const gridRows = () => [...(gridRef.value?.querySelectorAll(':scope .line-table tbody > tr') ?? [])]
-const { missed, clearMissed } = useLineScan({
+const { missed, waiting, clearMissed } = useLineScan({
   orgUrl,
   enabled: () => true,
   lineOf: (el) => form.lines[gridRows().indexOf(el.closest('tr')!)] ?? null,
