@@ -952,6 +952,7 @@ yet" (exit 2) until P1-9 / P1-8.
   exists, then it closes itself. It answers its own address in `Host` only.
   - `lgr-server setup-token` prints `http://127.0.0.1:4480/__lgr/setup#<token>`
     (`keys/setup-token`). It is made on first use, so it works before the first start.
+    Its owner, whoever owns `keys/`, is set on the open file before it takes its name (2026-12-30).
   - The page trades the fragment's token for an `HttpOnly; SameSite=Strict` cookie `lgr_setup`,
     which is stripped before the API sees the request.
   - ⚠ Cookies ignore ports: any other server on 127.0.0.1 receives `lgr_setup` too. That is
