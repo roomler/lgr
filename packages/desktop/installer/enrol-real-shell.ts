@@ -1,0 +1,43 @@
+/**
+ * FR-20 B59 (#1290): enrols the real shell of `test-installers.ps1 -Real` at the stub hub, as a person would from its
+ * first page. The binary has no flag for it on purpose, so this asks the page over WebView2's debugging port, which the
+ * test opened by a policy of the machine. Only on a CI runner.
+ *
+ *   bun enrol-real-shell.ts <hub's address>
+ */
+const hub = process.argv[2] ?? ''
+const until = Date.now() + 120_000
+const pause = () => new Promise(r => setTimeout(r, 1000))
+
+async function page(): Promise<string> {
+  for (;;) {
+    try {
+      const targets: any[] = await (await fetch('http://127.0.0.1:9222/json/list', { signal: AbortSignal.timeout(3000) })).json()
+      const own = targets.find(t => t.type === 'page' && /tauri/.test(t.url))
+      if (own) return own.webSocketDebuggerUrl
+    } catch (e) {
+      if (Date.now() > until) throw e
+    }
+    if (Date.now() > until) throw new Error('the shell showed no page of its own')
+    await pause()
+  }
+}
+
+const expression = `(async () => {
+  for (let i = 0; i < 30 && !window.__TAURI_INTERNALS__; i++) await new Promise(r => setTimeout(r, 1000))
+  return window.__TAURI_INTERNALS__.invoke('enroll_desktop', { req: ${JSON.stringify({ serverUrl: hub, code: 'B59A-0001', name: 'TILL-B59' })} })
+    .then(() => 'enrolled', e => 'refused: ' + e)
+})()`
+
+const ws = new WebSocket(await page())
+const said = await new Promise<string>((resolve, reject) => {
+  setTimeout(() => reject(new Error('the page did not answer')), 90_000)
+  ws.onerror = () => reject(new Error('the debugging port closed'))
+  ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }))
+  ws.onmessage = m => {
+    const answer = JSON.parse(String(m.data))
+    if (answer.id === 1) resolve(answer.result?.result?.value ?? JSON.stringify(answer))
+  }
+})
+console.log(said)
+process.exit(said === 'enrolled' ? 0 : 1)

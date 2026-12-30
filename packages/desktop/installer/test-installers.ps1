@@ -5,9 +5,13 @@
 # runner: the rest installs and removes "LGR Desktop" for real, over whatever is there.
 #
 #   pwsh -File test-installers.ps1 -Out <folder> [-BuildOnly]
+#   pwsh -File test-installers.ps1 -Out <folder> -Real <folder with X.exe 0.0.11 and Y.exe 0.0.12>
+#
+# -Real: the same with two builds of the REAL shell, enrolled at the stub hub, in the MSI a release makes. Unsigned, so
+# the start of previous\ by the shell's own start guard, which asks for our signature, is not shown here.
 #
 # It needs `cargo tauri` and the crate built (cargo build --release, static CRT).
-param([Parameter(Mandatory)][string]$Out, [switch]$BuildOnly)
+param([Parameter(Mandatory)][string]$Out, [switch]$BuildOnly, [string]$Real)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -22,10 +26,10 @@ $release = New-Item -ItemType Directory -Force (Join-Path $env:CARGO_TARGET_DIR 
 # The same actions with no InstallExecute after them: what Windows Installer says to the plain order.
 $plain = Join-Path $here 'wix/keep-previous.plain.wxs'
 
-function New-Installer([string]$name, [string]$version, [string]$fragment, [int]$megabytes = 0) {
-  # The program's own bytes tell the versions apart.
+# $fragment: 'as shipped' is what tauri.conf.json says and nothing else.
+function New-Installer([string]$name, [string]$version, [string]$fragment, [int]$megabytes = 0, [string]$shell = '') {
   $program = Join-Path $release 'lgr-desktop.exe'
-  Copy-Item "$here/target/release/stand-in.exe" $program -Force
+  Copy-Item $(if ($shell) { $shell } else { "$here/target/release/stand-in.exe" }) $program -Force
   if ($megabytes) {
     # As large as a real one, and nothing the package could make smaller.
     $bytes = [byte[]]::new($megabytes * 1MB)
@@ -34,12 +38,15 @@ function New-Installer([string]$name, [string]$version, [string]$fragment, [int]
     $file.Write($bytes, 0, $bytes.Length)
     $file.Close()
   }
-  Add-Content -LiteralPath $program -Value "stand-in $name" -NoNewline
-  # No fragment: X as it is released today, with nothing of its own in its installer.
+  # The stand-in's own bytes tell its versions apart.
+  if (-not $shell) { Add-Content -LiteralPath $program -Value "stand-in $name" -NoNewline }
+  # No fragment: X as it was released before this block (0.1.18), with nothing of its own in its installer.
   $wix = if ($fragment) {
     @{ fragmentPaths = @("../installer/wix/$fragment", '../installer/wix/test-failure.wxs'); featureRefs = @('KeepPreviousVersion', 'TestFailure') }
-  } else { @{} }
-  $config = @{ version = $version; bundle = @{ windows = @{ wix = $wix } } } | ConvertTo-Json -Depth 8 -Compress
+  } else { @{ fragmentPaths = @(); featureRefs = @() } }
+  $config = @{ version = $version }
+  if ($fragment -ne 'as shipped') { $config.bundle = @{ windows = @{ wix = $wix } } }
+  $config = $config | ConvertTo-Json -Depth 8 -Compress
   $file = Join-Path $Out "$name.json"
   Set-Content -LiteralPath $file -Value $config
   Push-Location "$here/.."
@@ -54,16 +61,46 @@ function New-Installer([string]$name, [string]$version, [string]$fragment, [int]
 try {
   (Get-Content -Raw "$here/wix/keep-previous.wxs") -replace '<InstallExecute [^\n]*\n', "`n" -replace 'Before="InstallExecute"', 'Before="RemoveExistingProducts"' | Set-Content $plain
   if ((Get-Content -Raw $plain) -match '<InstallExecute ') { throw 'the plain order still has its InstallExecute' }
-  New-Installer 'X' '0.0.1' ''
-  New-Installer 'Y' '0.0.2' 'keep-previous.wxs'
-  New-Installer 'Yplain' '0.0.2' 'keep-previous.plain.wxs'
-  New-Installer 'Z' '0.0.3' 'keep-previous.wxs'
-  New-Installer 'Zlarge' '0.0.4' 'keep-previous.wxs' 40
+  if ($Real) {
+    New-Installer 'RealX' '0.0.11' 'as shipped' 0 "$Real/X.exe"
+    New-Installer 'RealY' '0.0.12' 'as shipped' 0 "$Real/Y.exe"
+    New-Installer 'RealXtest' '0.0.11' 'keep-previous.wxs' 0 "$Real/X.exe"
+  } else {
+    New-Installer 'X' '0.0.1' ''
+    New-Installer 'Shipped' '0.0.2' 'as shipped'
+    New-Installer 'Y' '0.0.2' 'keep-previous.wxs'
+    New-Installer 'Yplain' '0.0.2' 'keep-previous.plain.wxs'
+    New-Installer 'Z' '0.0.3' 'keep-previous.wxs'
+    New-Installer 'Zlarge' '0.0.4' 'keep-previous.wxs' 40
+  }
 } finally { Remove-Item $plain -ErrorAction SilentlyContinue }
+
+$script:failed = 0
+function Check([string]$what, [bool]$holds) {
+  if ($holds) { "  ok    $what" } else { "  FAIL  $what"; $script:failed++ }
+}
+
+# What a release refuses (`check-msi.ps1`): the DLL is built or it is not, and the bundler says nothing of a fragment
+# that no feature names.
+function Refused([string]$name, [string]$with, [hashtable]$more = @{}) {
+  try { & "$here/check-msi.ps1" -Msi (Join-Path $Out "$name.msi") @more | Out-Host; $why = '' } catch { $why = "$_" }
+  "  | $(if ($why) { $why } else { 'not refused' })" | Out-Host
+  $(if ($with) { $why -match $with } else { -not $why })
+}
+if ($Real) {
+  Check 'the MSI of this build is one a release takes, but for the signature' ((Refused 'RealX' '') -and (Refused 'RealY' ''))
+} else {
+  Check 'an MSI as shipped is taken' (Refused 'Shipped' '' @{ Dll = "$here/target/release/lgr_desktop_msi.dll" })
+  Check 'with a DLL nobody signed it is not' (Refused 'Shipped' 'not validly signed by G ROX LTD' @{ Publisher = 'G ROX LTD' })
+  Check 'with another DLL it is not' (Refused 'Shipped' 'the DLL in it is not' @{ Dll = "$here/target/release/stand-in.exe" })
+  Check 'without the fragment it is not' (Refused 'X' 'has no action')
+  Check "with the test's own actions it is not" (Refused 'Y' "the test's own actions")
+}
+if ($script:failed) { throw "$script:failed check(s) failed" }
 
 # The order the linker made of it.
 $installer = New-Object -ComObject WindowsInstaller.Installer
-foreach ($name in 'Y', 'Yplain') {
+foreach ($name in $(if ($Real) { 'RealY' } else { 'Y', 'Yplain' })) {
   $db = $installer.OpenDatabase((Join-Path $Out "$name.msi"), 0)
   $view = $db.OpenView('SELECT `Sequence`, `Action`, `Condition` FROM `InstallExecuteSequence` WHERE `Sequence` > 1000 AND `Sequence` < 1700 ORDER BY `Sequence`')
   $view.Execute()
@@ -75,11 +112,7 @@ if ($BuildOnly) { return }
 
 # --- the installs, as SYSTEM ----------------------------------------------------------------------------------------
 $folder = Join-Path $env:ProgramFiles 'LGR Desktop'
-$script:failed = 0
 
-function Check([string]$what, [bool]$holds) {
-  if ($holds) { "  ok    $what" } else { "  FAIL  $what"; $script:failed++ }
-}
 function Same([string]$path, [string]$name) {
   (Test-Path $path) -and (Get-FileHash $path).Hash -eq (Get-FileHash (Join-Path $Out "$name.exe")).Hash
 }
@@ -142,6 +175,12 @@ function At($run, [string]$pattern) {
 $exe = Join-Path $folder 'lgr-desktop.exe'
 $previous = Join-Path $folder 'previous\lgr-desktop.exe'
 if (Test-Path $folder) { throw "$folder is there already" }
+if ($Real) {
+  . "$here/test-real-shell.ps1"
+  if ($script:failed) { throw "$script:failed check(s) failed" }
+  'all hold, with the real shell'
+  return
+}
 
 $run = Invoke-AsSystem 'install-x' "/i `"$Out\X.msi`""
 Check 'X is installed' ($run.Code -eq 0 -and (Same $exe 'X') -and (Registered) -eq '0.0.1')
