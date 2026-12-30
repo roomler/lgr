@@ -246,12 +246,170 @@ fn a_helper_killed_inside_any_switch_leaves_a_start_that_the_next_run_makes() {
     }
 }
 
-/// A service manager that cannot be asked says nothing of the server: one that answers runs.
+/// systemd's bus is away at the restart: refused, and asked for once. The server that answers is not taken for stopped by the next
+/// turn, which would ask again with no gate; it is watched on, and the restart waits for its gate.
 #[test]
-fn a_service_manager_that_cannot_be_asked_is_no_stopped_server() {
+fn a_restart_refused_while_the_bus_is_away_is_asked_for_once() {
+    let restarts = |w: &Recorded| w.asked().iter().filter(|a| *a == "restart").count();
+    let (_dir, root) = a_pair();
+    let away = Recorded { fail_restart: true, bus_away: true, linux: true, ..waits(&root) };
+    assert_eq!(asks_once(&root, &away), (true, true));
+    for _ in 0..3 {
+        assert!(matches!(turns_to(&root, &away), Turn::Attempt(a) if a.version == NEW));
+    }
+    assert_eq!((restarts(&away), state(&root).serving), (1, None), "{:?}", away.asked());
+    assert!(!install::StartOwed::is_there(&root));
+
+    // The server gives no answer either: nothing is known, so nothing is asked, and the run waits to look again.
+    let (_dir, root) = a_pair();
+    let silent = Recorded { fail_restart: true, bus_away: true, linux: true, answers: None, ..waits(&root) };
+    assert_eq!(asks_once(&root, &silent), (true, true));
+    for _ in 0..3 {
+        assert!(matches!(turns_to(&root, &silent), Turn::Waits(_)));
+    }
+    assert_eq!((restarts(&silent), state(&root).has_failed(NEW)), (1, false), "{:?}", silent.asked());
+    // It answers again: watched, and owed nothing.
+    let answers = Recorded { bus_away: true, ..again(&root) };
+    assert!(matches!(turns_to(&root, &answers), Turn::Attempt(_)));
+    never_stopped(&answers);
+    assert_eq!((state(&root).serving, install::StartOwed::is_there(&root)), (None, false));
+    // Or the bus is back, and says that it is down: the start that is owed is made.
+    install::StartOwed::note(&root);
+    let down = Recorded { running: false, answers: None, ..again(&root) };
+    assert!(matches!(turns_to(&root, &down), Turn::Attempt(_)));
+    assert_eq!(restarts(&down), 1);
+}
+/// The machine of [`waits`] at a later turn, the state as it is.
+fn again(root: &Root) -> Recorded {
+    Recorded { says: clean(), service: Some(NEW.into()), answers: Some(NEW.into()), ..shop(root, &[]) }
+}
+
+/// The bus goes and comes within the looks at one service: only looks that were answered say that it stays down.
+#[test]
+fn a_service_is_down_only_by_looks_that_were_answered() {
+    let (_dir, root) = a_pair();
+    let looks = |away: std::ops::Range<u64>| {
+        let w = Recorded { running: false, away_at: away, ..Recorded::on(&root) };
+        (w.stays_down(), w.paused.get().as_secs())
+    };
+    assert_eq!(looks(0..0), (Look::Down, 15));
+    assert_eq!(looks(0..100), (Look::Unknown, 15));
+    // Back in the last second: systemd's own restart may be under way, so it is looked at for as long again.
+    assert_eq!(looks(0..14), (Look::Down, 29));
+}
+
+/// A watch during which systemd cannot be asked for longer than a service may be down goes by what the supervisor says of itself.
+#[test]
+fn a_watch_while_the_bus_is_away_fails_no_version_that_serves() {
+    let t = Tuning::default();
     let away = || Err(anyhow::anyhow!("Failed to connect to bus"));
-    assert!(super::super::runs(away(), &|| true) && !super::super::runs(away(), &|| false));
-    assert!(super::super::runs(Ok(true), &|| false) && !super::super::runs(Ok(false), &|| true));
+    let status = |under: &str, pid: u32, up: u64, exits: u32| {
+        let api_watch = serde_json::json!({ "exits": exits, "exitSecsAgo": vec![up; exits as usize] });
+        Some(serde_json::json!({ "homeVersion": under, "apiVersion": NEW, "pid": pid, "uptimeSecs": up, "api": { "ok": true, "uptimeSecs": up }, "apiWatch": api_watch }))
+    };
+    let look = |w: &mut Watch, at: u64, observed: Result<Observed>, says: Option<serde_json::Value>| {
+        let (o, h) = seen(observed, &|| says.clone());
+        w.step(at, o, h, &t)
+    };
+    // The whole of it, from its start to its confirmation, and the version handed over to.
+    let mut w = Watch::new(NEW);
+    for at in 0..t.clean_secs {
+        assert_eq!(look(&mut w, at, away(), status(NEW, 7, at, 0)), Verdict::Wait, "{at}");
+    }
+    assert_eq!(look(&mut w, t.clean_secs, away(), status(NEW, 7, t.clean_secs, 0)), Verdict::Confirmed);
+    assert_eq!(look(&mut Watch::new(NEW), 1, away(), Some(clean())), Verdict::LeftToTheSupervisor);
+
+    // Its API exited twice, and the bus goes and comes: each exit counts once, as under one supervisor process.
+    let mut w = Watch::new(NEW);
+    for at in 0..40 {
+        let observed = if at % 2 == 0 { Ok(up_linux(7, 0)) } else { away() };
+        assert_eq!(look(&mut w, at, observed, status(NEW, 7, at, t.crash_limit - 1)), Verdict::Wait, "{at}");
+    }
+    // The supervisor started again meanwhile, which systemd counts once it can be asked.
+    let mut w = Watch::new(NEW);
+    for at in 0..20 {
+        let (pid, observed) = if at < 3 { (7, Ok(up_linux(7, 0))) } else { (8 + at as u32 / 6, away()) };
+        assert_eq!(look(&mut w, at, observed, status(NEW, pid, 1, 0)), Verdict::Wait, "{at}");
+    }
+    assert!(matches!(look(&mut w, 21, Ok(up_linux(12, t.crash_limit)), status(NEW, 12, 1, 0)), Verdict::Failed(why) if why.contains("restarted")));
+
+    // Nothing says anything: no verdict within the time a service may be down, and the watch's deadline holds.
+    let mut w = Watch::new(NEW);
+    for at in 0..t.deadline_secs {
+        assert_eq!(look(&mut w, at, away(), None), Verdict::Wait, "{at}");
+    }
+    assert!(matches!(look(&mut w, t.deadline_secs, away(), None), Verdict::Failed(_)));
+    // Down by its word, as before.
+    let mut w = Watch::new(NEW);
+    look(&mut w, 0, Ok(DOWN), None);
+    assert!(matches!(look(&mut w, t.down_secs, Ok(DOWN), None), Verdict::Failed(why) if why.contains("not been running")));
+}
+
+/// A note of a start owed that nobody took away for a day: the server that is down since was stopped by a person.
+#[test]
+fn a_start_owed_for_longer_than_a_day_is_not_made() {
+    let day = 24 * 3600;
+    for (age, starts) in [(60, true), (day - 60, true), (day + 60, false), (30 * day, false), (-60, true), (-2 * day, false)] {
+        let (_dir, root) = a_pair();
+        std::fs::create_dir_all(root.update()).unwrap();
+        std::fs::write(root.update().join("start-owed"), (install::now_secs() - age).to_string()).unwrap();
+        let down = Recorded { running: false, answers: None, says: serde_json::Value::Null, service: Some(BEFORE.into()), ..shop(&root, &[]) };
+        assert_eq!(turns_to(&root, &down), Turn::Nothing);
+        assert_eq!((down.running(), install::StartOwed::is_there(&root)), (starts, false), "{age}");
+    }
+    // Cut short by the power: as old as its file.
+    let (_dir, root) = a_pair();
+    std::fs::create_dir_all(root.update()).unwrap();
+    std::fs::write(root.update().join("start-owed"), "").unwrap();
+    let down = Recorded { running: false, answers: None, says: serde_json::Value::Null, service: Some(BEFORE.into()), ..shop(&root, &[]) };
+    turns_to(&root, &down);
+    assert!(down.running());
+}
+
+/// The next run of a killed helper comes by itself: its own restart is on before the service is stopped, and stays on until the
+/// start is made. Windows' service manager starts nothing else.
+#[test]
+fn a_helper_killed_after_its_stop_is_started_again_by_its_service_manager() {
+    for back in [false, true] {
+        for killed in ["stop", "restart"] {
+            let (_dir, root) = a_pair();
+            let attempt = if back { Some(watched(&root)) } else { None };
+            let w = Recorded { killed: Some(killed), ..Recorded::on(&root) };
+            let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &attempt {
+                Some(a) => go_back(&root, &state(&root), a, "it restarted 3 times", &w).map(|_| ()),
+                None => switch_to_offered(&root, NEW, &w).map(|_| ()),
+            }));
+            assert!(ends.is_err() && !w.running());
+            assert_eq!(w.kept.borrow().last(), Some(&true), "{killed} {back}: on when it was killed");
+            // The run that comes keeps it on until it made the start.
+            let kept = |root: &Root| {
+                let mut on = None;
+                keep_restart(root, &mut |o| {
+                    on = Some(o);
+                    Ok(true)
+                });
+                on
+            };
+            assert_eq!(kept(&root), Some(true), "{killed} {back}: the next run");
+            let next = Recorded { says: serde_json::Value::Null, running: false, service: w.service_version(&root), ..shop(&root, &[]) };
+            turn(&root, &next, &mut |_| {}).unwrap();
+            assert!(next.running());
+            assert_eq!(kept(&root), Some(!back), "{killed} {back}: an attempt is watched, a way back is made");
+        }
+    }
+}
+
+/// A start that is owed while the version before serves on (killed before a restart that never came): it is another version's,
+/// under tills that are open. Never restarted by the note, which knows no gate; the watch says that its restart was lost.
+#[test]
+fn a_start_owed_restarts_no_other_version_that_serves_while_an_attempt_is_watched() {
+    let (_dir, root) = a_pair();
+    watched(&root);
+    install::StartOwed::note(&root);
+    let w = Recorded { linux: true, service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[]) };
+    assert!(matches!(turns_to(&root, &w), Turn::Attempt(a) if a.version == NEW));
+    never_stopped(&w);
+    assert!(!install::StartOwed::is_there(&root));
 }
 
 /// A state that is lost while the restart is owed: nobody's word settles a version whose supervisor has not run.

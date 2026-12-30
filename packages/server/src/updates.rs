@@ -1846,6 +1846,48 @@ mod tests {
         assert_eq!(alarm_words(&status_of(&look(Some(&c), &day, &Deferrals::default(), None, None))), "");
     }
 
+    /// FR-20.146: a till left open all night stays what kept it, though the API gave no answer at one look after it; a night in
+    /// which the API never answered says that.
+    #[test]
+    fn a_look_the_api_did_not_answer_hides_no_till_left_open() {
+        let till = || GateFacts { pos_open: Some(1), ..facts() };
+        let newer = |below| Some(Ok(DesktopNeed { release: "2".into(), need: "0.2.0".into(), below }));
+        let silent = [
+            GateFacts { pos_open: None, ..facts() },
+            GateFacts { fiscal_in_flight: None, ..facts() },
+            GateFacts { till_turn: None, ..facts() },
+            GateFacts { desktop: newer(None), ..facts() },
+        ];
+        let night = date(2026, 12, 7);
+        let kept = |looks: &[&GateFacts]| {
+            let mut d = Deferrals::default();
+            d.record("2", night);
+            for f in looks {
+                d.note("2", night, &gate(f).cause().unwrap());
+            }
+            d.in_the_way.map(|w| (w.by, w.why)).unwrap()
+        };
+        for f in &silent {
+            let (by, why) = kept(&[f]);
+            assert!(by == "other" && why.contains("the API cannot say"), "{by} {why}");
+            for looks in [vec![&till(), f], vec![f, &till(), f]] {
+                assert_eq!(kept(&looks), ("tills".to_string(), "1 POS session(s) open".to_string()), "{why}");
+            }
+            assert!(kept(&[&GateFacts { network_changed_secs_ago: Some(60), ..facts() }, f]).1.contains("cannot say"));
+        }
+        // What is known after it is taken: the till was closed since.
+        assert_eq!(kept(&[&till(), &GateFacts { fiscal_in_flight: Some(1), ..facts() }]).1, "a fiscal command is in flight");
+        assert_eq!(kept(&[&till(), &GateFacts { desktop: newer(Some(vec!["Till 2".into()])), ..facts() }]).0, "desktop");
+    }
+
+    /// FR-20.146: a restart of the server is the last step of an update, and installs none that waits: said so.
+    #[test]
+    fn what_to_do_about_an_update_that_waits_is_no_restart_that_installs_it() {
+        let words = |last_step: bool| alarm_words(&serde_json::json!({ "alarm": true, "blockedWindows": 7, "lastStep": last_step, "inTheWay": { "by": "other", "why": "x" } }));
+        assert_eq!(words(true), "  ALARM: for 7 windows; in the last: x. Restart the server at a quiet moment");
+        assert_eq!(words(false), "  ALARM: for 7 windows; in the last: x. Restart the server at a quiet moment: the update then installs by itself at night, once nothing is in its way");
+    }
+
     /// FR-20.146 (row 72): the supervisor's own way back wakes a run to be marked, and none once it is marked and watched alone.
     #[test]
     fn the_own_way_back_wakes_a_run_for_its_mark_and_none_after_it() {
