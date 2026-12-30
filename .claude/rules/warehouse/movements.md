@@ -22,7 +22,7 @@ paths:
   - "packages/services/src/biz/invoicing.service.ts"
   - "packages/services/src/biz/doc-import/{persist,map-movement,commit}.ts"
   - "packages/config/src/access/levels.ts"
-  - "packages/web/src/modules/inventory/composables/useBookedEdit.ts"
+  - "packages/web/src/modules/inventory/composables/{useBookedEdit,useLineStock}.ts"
 ---
 
 # Rules and traps: Warehouse, products, pricing and orders: Stock movements and external warehouses
@@ -323,3 +323,11 @@ moment").
   draft, never through `api/movements` itself. A script that confirms receipts by hand sends the word only where it knows.
 - ⚠ **The mark in the note of a movement that a file is kept with is the import's own** (`stokrazp:<number>`): such a movement refuses an
   edit and a revert until the file is let go of in Files. What tells it from an import's is `DocFile.handIds`, not the note.
+
+## A movement asks for the stock of all its lines at once (#1833, FR-30.32, 2026-12-30)
+
+- ⚠ **A line takes only the answer to the last question asked about it** (`inventory/composables/useLineStock.ts`): the form's
+  warehouse and the line's article are compared again when the answer comes. A picked line whose question was overtaken by
+  another warehouse is filled from that one's answer.
+- Never one stock request for each line: `stock-level/for-lines` takes 200 articles (`config/stock-lines`), and
+  `e2e/tests/movement-line-stock.spec.ts` counts them. It reads levels alone, so an article that is gone still answers.

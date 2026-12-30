@@ -40,6 +40,18 @@ export async function listStockLevels(params: StockLevelListParams): Promise<Lis
   return data
 }
 
+/** An article's level in the warehouse asked about, as `GET /for-lines` answers it; no average cost without the cost figures. */
+export type LineStockLevel = Pick<StockLevel, 'productId' | 'quantity' | 'availableQuantity' | 'avgCost'>
+
+/**
+ * `GET /for-lines`: what this warehouse holds of these articles, at most `STOCK_IDS_PER_REQUEST` of them. An article with
+ * no level there is absent.
+ */
+export async function stockForLines(productIds: string[], warehouseId: string): Promise<LineStockLevel[]> {
+  const { data } = await httpClient.get(orgPath(`${BASE}/for-lines`), { params: { warehouseId, productIds: productIds.join(',') } })
+  return data.levels
+}
+
 /** One article's level in one warehouse, as `GET /by-products` answers it. */
 export interface StockByProductRow {
   warehouseId: string
