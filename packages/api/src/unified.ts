@@ -318,6 +318,8 @@ if (config.front.controlSocket && config.front.secret) {
         tillTurn: await tillTurnForGate().catch(() => /* cannot say: shut */ null),
         // B47: after a way back, the steps of the version gone back from that changed what data means.
         misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
+        // FR-20.152: the way back a person asked on this server's page, until the update helper has taken it.
+        wayBackAsk: await (await import('services/biz/node/way-back-ask.service')).wayBackWord().catch(() => /* said at the next look: it stands in the database */ null),
         backgroundTasks: taskSecs.length,
         backgroundTaskSecs: taskSecs,
         // FR-20.150: for how long each backup at work has run, a restore among them: an update waits for it before it begins.

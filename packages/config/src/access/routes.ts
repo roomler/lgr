@@ -263,7 +263,7 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['nodes', self(`${ADMIN_OR_SETTINGS} (FR-20.2; global only, 404 on a master)`)],
   ['moves', self(`${ADMIN_OR_SETTINGS} (FR-20.79; global only, 404 on a master)`)],
   ['address', self(`${ADMIN_OR_SETTINGS} (FR-20.72; global only, 404 on a master)`)],
-  ['server', self(`${ADMIN_OR_SETTINGS} (FR-20.47; on the server only, 404 on lgrai.app)`)],
+  ['server', self(`${ADMIN_OR_SETTINGS} (FR-20.47, FR-20.152; on the server only, 404 on lgrai.app)`)],
   ['numbering', self(`${ADMIN_OR_SETTINGS} (FR-20.51; every node)`)],
   ['integration', self(ADMIN, ['integrations.manage'])],
   ['logo', self(ADMIN)],

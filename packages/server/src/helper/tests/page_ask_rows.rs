@@ -1,0 +1,139 @@
+//! FR-20.152 (B48): an ask from the server's status page, taken by a run of the helper (`page_ask.rs`).
+
+use super::by_handover_rows::{handed_over, serves, shop, state, turns_to, watched, BEFORE, NEW};
+use super::*;
+
+const ASK: &str = "0b8f6c1e-ask-one";
+
+/// The supervisor's status of a server that runs `runs`, whose API says the ask `ask` to go back from `from`.
+fn asks(runs: &str, ask: &str, from: &str) -> serde_json::Value {
+    serde_json::json!({ "homeVersion": runs, "apiVersion": runs, "api": {
+        "fiscalInFlight": 0, "backgroundTasks": 0, "tillTurn": { "held": false, "installSecsAgo": null },
+        "wayBackAsk": { "ask": ask, "from": from, "by": "ivan", "reason": "a wrong total\non every receipt" },
+    } })
+}
+
+fn took(root: &Root, w: &Recorded, quiet: Quiet) -> bool {
+    page_ask::take_with(root, w, &mut || quiet, 65).unwrap()
+}
+
+/// The same mark as the command's, with the ask's name, and made by the same turn: asked before the stop, watched, returned from.
+#[test]
+fn an_ask_of_the_page_is_marked_and_made_as_update_back_is() {
+    let (_dir, root, _) = back_open();
+    let at_the_server = {
+        let (_dir, root, _) = back_open();
+        back_as(&root, &Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) }, &[true], Quiet::Idle).0.unwrap();
+        state(&root)
+    };
+    let w = Recorded { says: asks("1.1.0", ASK, "1.1.0"), service: Some("1.1.0".into()), ..Recorded::on(&root) };
+    // The run holds its own lock, and starts no other.
+    let _run = Lock::helper_run(&root).unwrap();
+    assert!(!took(&root, &w, Quiet::Idle));
+    assert!(!w.asked().contains(&"start-helper".to_string()), "{:?}", w.asked());
+    let s = state(&root);
+    let mark = s.going_back.clone().unwrap();
+    assert_eq!((mark.by.as_str(), mark.reason.as_str(), mark.ask.as_deref()), ("page:ivan", "a wrong total on every receipt", Some(ASK)));
+    assert_eq!((s.asks_taken.clone(), s.last_ask.clone().unwrap().code), (vec![ASK.to_string()], install::ASK_MARKED.to_string()));
+    // Nothing else tells the two doors apart.
+    let of = |s: &UpdateState| {
+        let mut s = s.clone();
+        let m = s.going_back.as_mut().unwrap();
+        (m.by, m.reason, m.ask) = Default::default();
+        (s.asks_taken, s.last_ask) = Default::default();
+        s.failed.iter_mut().for_each(|f| f.reason.clear());
+        serde_json::to_value(&s).unwrap()
+    };
+    assert_eq!(of(&s), of(&at_the_server));
+    assert_eq!(turn(&root, &w, &mut |_| panic!("not a way back of the helper's own")).unwrap(), Turn::Back(mark));
+}
+
+/// Row 91: a copy, while the way back is watched and after the return to the version left, which then runs again.
+#[test]
+fn a_copy_of_an_ask_taken_changes_nothing() {
+    let (_dir, root, _) = back_open();
+    let w = Recorded { says: asks("1.1.0", ASK, "1.1.0"), service: Some("1.1.0".into()), ..Recorded::on(&root) };
+    assert!(!took(&root, &w, Quiet::Idle));
+    let marked = state(&root);
+    assert!(!took(&root, &w, Quiet::Idle));
+    assert_eq!(state(&root), marked);
+    let returned = marked.returned_to_left(marked.going_back.as_ref().unwrap(), "it does not run", 70);
+    returned.save(&root).unwrap();
+    assert_eq!(returned.current, "1.1.0");
+    assert!(!took(&root, &w, Quiet::Idle));
+    assert_eq!(state(&root), returned);
+}
+
+/// What is refused is acknowledged with its code, and nothing is gone back from.
+#[test]
+fn an_ask_that_is_refused_is_acknowledged_with_why() {
+    let gone = |root: &Root| std::fs::remove_file(root.exe_of("1.0.0")).unwrap();
+    let line = |root: &Root| with_lines(root, "1.1.0", serde_json::json!({ "readsBack": "1.0.5" }));
+    let settled = |root: &Root| {
+        let mut s = state(root);
+        s.settle(60, "a person").unwrap();
+        s.save(root).unwrap();
+    };
+    let nothing = |_: &Root| {};
+    type Before<'a> = &'a dyn Fn(&Root);
+    let cases: [(&str, &str, Quiet, Before); 5] = [
+        ("other_version", "1.0.0", Quiet::Idle, &nothing),
+        ("in_flight", "1.1.0", Quiet::GaveUp { fiscal: 1, tasks: 0 }, &nothing),
+        ("not_whole", "1.1.0", Quiet::Idle, &gone),
+        ("cannot_read", "1.1.0", Quiet::Idle, &line),
+        ("settled", "1.1.0", Quiet::Idle, &settled),
+    ];
+    for (code, from, quiet, before) in cases {
+        let (_dir, root, _) = back_open();
+        before(&root);
+        let was = state(&root);
+        let w = Recorded { says: asks("1.1.0", ASK, from), service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert!(!took(&root, &w, quiet), "{code}");
+        let s = state(&root);
+        let last = s.last_ask.clone().unwrap();
+        assert_eq!((last.ask.as_str(), last.at, last.code.as_str(), last.said.is_empty()), (ASK, 65, code, false));
+        assert_eq!(s.asks_taken, [ASK]);
+        assert_eq!(UpdateState { asks_taken: vec![], last_ask: None, ..s }, was, "{code}");
+    }
+}
+
+/// What is of the moment leaves the ask standing: an API that fell silent, a till in its turn, a switch that is watched.
+#[test]
+fn an_ask_that_something_of_the_moment_holds_stands() {
+    let (_dir, root, open) = back_open();
+    let world = |says| Recorded { says, service: Some("1.1.0".into()), ..Recorded::on(&root) };
+    assert!(took(&root, &world(asks("1.1.0", ASK, "1.1.0")), Quiet::NoAnswer), "nobody answers the second question");
+    let mut in_turn = asks("1.1.0", ASK, "1.1.0");
+    in_turn["api"]["tillTurn"] = serde_json::json!({ "held": true, "installSecsAgo": 30 });
+    assert!(took(&root, &world(in_turn), Quiet::Idle));
+    assert_eq!(state(&root), open);
+    let watched = install::apply(&open, "1.2.0", &Plan::Attempt { from: "1.1.0".into() }, "helper");
+    watched.save(&root).unwrap();
+    assert!(took(&root, &world(asks("1.1.0", ASK, "1.1.0")), Quiet::Idle), "an update is on");
+    assert_eq!(state(&root), watched);
+}
+
+/// Inside the watch of a handover it is the handover in reverse, as at the server, with nothing stopped.
+#[test]
+fn an_ask_inside_the_watch_of_a_handover_goes_back_by_one() {
+    let (_dir, root) = a_pair();
+    watched(&root);
+    let mut says = handed_over();
+    says["api"] = asks(NEW, ASK, NEW)["api"].clone();
+    let w = Recorded { says, service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+    assert!(!took(&root, &w, Quiet::Idle));
+    assert!(state(&root).going_back.unwrap().by_handover());
+    assert_eq!(turns_to(&root, &w), Turn::Done);
+    assert_eq!((state(&root).current.as_str(), state(&root).going_back), (BEFORE, None));
+}
+
+/// The service's own account writes the API's status: what is no ask is never kept in the update state.
+#[test]
+fn what_is_no_ask_is_not_read_as_one() {
+    let of = |ask: &str, from: &str| page_ask::PageAsk::of(&asks("1.1.0", ask, from)["api"]);
+    assert!(of(ASK, "1.1.0").is_some());
+    for (ask, from) in [("", "1.1.0"), ("short", "1.1.0"), (&*"a".repeat(65), "1.1.0"), ("an ask\nof two lines", "1.1.0"), (ASK, ""), (ASK, "../../x")] {
+        assert_eq!(of(ask, from), None, "{ask:?} {from:?}");
+    }
+    assert_eq!(page_ask::PageAsk::of(&serde_json::Value::Null), None);
+}

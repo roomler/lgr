@@ -1,0 +1,142 @@
+//! FR-20.152 (B48): the server's status page and the way back. What the page is told of it before it asks and after
+//! ([`said`], in the status file), and the wake of the update helper while an ask stands in the API's status ([`wake_due`]).
+//! The helper takes the ask (`helper/page_ask.rs`).
+
+use crate::helper::page_ask::PageAsk;
+use crate::install::{self, NotGoneBack, Root, UpdateState};
+use crate::serving::Serving;
+use crate::updates::{rfc3339, MARK_WAKE_EVERY};
+use std::time::Duration;
+
+/// The ask the API that serves says, if any.
+pub async fn ask_of(serving: &Serving) -> Option<PageAsk> {
+    let (socket, secret) = serving.control()?;
+    match crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await {
+        Ok((200, body)) => PageAsk::of(&serde_json::from_str(&body).ok()?),
+        _ => None,
+    }
+}
+
+/// Whether the helper is woken for an ask: while it stands and the state has not taken it, a minute apart. ⚠ One that names a
+/// version that does not run too: only the helper acknowledges it, and the API says it until then.
+pub fn wake_due(ask: Option<&PageAsk>, state: Option<&UpdateState>, since_last: Option<Duration>) -> bool {
+    let (Some(ask), Some(state)) = (ask, state) else { return false };
+    !state.asks_taken.contains(&ask.ask) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
+}
+
+/// The way back from `running`, the version whose API serves under a supervisor of `home`, as the status file says it
+/// (`goBack`): from which version to which and how, or why there is none; and what came of the asks.
+pub fn said(root: &Root, running: &str, home: &str) -> serde_json::Value {
+    let state = match UpdateState::load(root) {
+        Ok(s) => s,
+        Err(e) => return serde_json::json!({ "from": running, "refused": if UpdateState::is_missing(&e) { "state_missing" } else { "not_known" } }),
+    };
+    let handed = state.watched_after_a_handover().filter(|a| home == a.from && running == a.version).map(|a| a.from.clone());
+    let by = if handed.is_some() { "handover" } else { "restart" };
+    let to = handed.map_or_else(|| state.back_to(), Ok).and_then(|to| readable(root, running, &to).map(|()| to));
+    let last = state.last_ask.as_ref();
+    serde_json::json!({
+        "from": running,
+        "to": to.as_ref().ok(),
+        "by": by,
+        "confirmedAt": state.confirmation.as_ref().filter(|c| c.version == running).and_then(|c| rfc3339(c.at)),
+        "refused": to.as_ref().err().map(|why| why.code),
+        "goingBack": state.going_back.as_ref().map(|m| serde_json::json!({ "left": m.left, "to": m.to, "at": rfc3339(m.at), "ask": m.ask })),
+        // What came of the last ask that was taken: marked, and then perhaps not made by its handover, or why nothing was marked.
+        "last": last.map(|l| {
+            let not = state.back_not_made.as_ref().filter(|n| l.code == install::ASK_MARKED && n.asked_at == l.at);
+            let returned = state.returned.as_ref().filter(|r| r.at >= l.at && l.code == install::ASK_MARKED);
+            let code = if not.is_some() { "not_made" } else if returned.is_some() { "returned" } else { l.code.as_str() };
+            serde_json::json!({ "ask": l.ask, "at": rfc3339(l.at), "code": code })
+        }),
+        // Every name the state keeps: by them the API ends an ask it still says.
+        "asksTaken": state.asks_taken,
+    })
+}
+
+/// The version before is on the disk, and the release that runs says that it reads what was written. ⚠ Not its files one by one,
+/// which are gigabytes: the helper checks them before it marks anything.
+fn readable(root: &Root, running: &str, to: &str) -> Result<(), NotGoneBack> {
+    if !root.exe_of(to).is_file() {
+        return Err(NotGoneBack::new("not_whole", format!("{to} is not on the disk")));
+    }
+    let lines = install::ReleaseLines::read(&root.version_dir(running)).map_err(|e| NotGoneBack::new("not_known", format!("{e:#}")))?;
+    lines.back_refused(running, to).map_or(Ok(()), |why| Err(NotGoneBack::new("cannot_read", why)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::install::{Confirmation, GoingBack};
+
+    fn ask(name: &str) -> PageAsk {
+        PageAsk { ask: name.into(), from: "1.1.0".into(), by: "ivan".into(), reason: "x".into() }
+    }
+
+    fn open() -> UpdateState {
+        UpdateState {
+            current: "1.1.0".into(),
+            last_known_good: "1.1.0".into(),
+            previous: "1.0.0".into(),
+            confirmation: Some(Confirmation { version: "1.1.0".into(), at: 60, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    fn on_disk(state: &UpdateState) -> (tempfile::TempDir, Root) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().into());
+        for v in ["1.0.0", "1.1.0"] {
+            std::fs::create_dir_all(root.exe_of(v).parent().unwrap()).unwrap();
+            std::fs::write(root.exe_of(v), "x").unwrap();
+            std::fs::write(root.version_dir(v).join(install::MANIFEST), format!(r#"{{"version":"{v}"}}"#)).unwrap();
+        }
+        state.save(&root).unwrap();
+        (dir, root)
+    }
+
+    /// Row 91: woken again while the ask stands, until the state has taken it.
+    #[test]
+    fn the_helper_is_woken_a_minute_apart_until_it_has_taken_the_ask() {
+        let (state, first) = (open(), ask("ask-one-1"));
+        assert!(wake_due(Some(&first), Some(&state), None));
+        assert!(!wake_due(Some(&first), Some(&state), Some(Duration::from_secs(59))));
+        assert!(wake_due(Some(&first), Some(&state), Some(Duration::from_secs(60))));
+        assert!(!wake_due(None, Some(&state), None) && !wake_due(Some(&first), None, None));
+        let taken = state.ask_refused("ask-one-1", 70, &NotGoneBack::new("in_flight", "a receipt is printing"));
+        assert!(!wake_due(Some(&first), Some(&taken), None));
+        assert!(wake_due(Some(&ask("ask-two-2")), Some(&taken), None));
+    }
+
+    #[test]
+    fn the_page_is_told_from_which_version_to_which_and_why_not() {
+        let (_dir, root) = on_disk(&open());
+        let v = said(&root, "1.1.0", "1.1.0");
+        assert_eq!((v["from"].as_str(), v["to"].as_str(), v["by"].as_str(), v["refused"].is_null()), (Some("1.1.0"), Some("1.0.0"), Some("restart"), true), "{v}");
+        assert_eq!((v["confirmedAt"].as_str(), v["last"].is_null()), (Some("1970-01-01T00:01:00Z"), true));
+
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: "page:ivan".into(), reason: "a word of a person".into(), ask: Some("ask-one-1".into()), ..Default::default() };
+        let marked = open().going_back_marked(mark.clone());
+        marked.save(&root).unwrap();
+        let v = said(&root, "1.1.0", "1.1.0");
+        assert_eq!((v["refused"].as_str(), v["goingBack"]["to"].as_str(), v["asksTaken"][0].as_str(), v["last"]["code"].as_str()), (Some("under_way"), Some("1.0.0"), Some("ask-one-1"), Some("marked")), "{v}");
+        // One server may hold several organizations: who asked, and why, is said by the API to that person's own.
+        assert!(!v.to_string().contains("ivan") && !v.to_string().contains("a word"), "{v}");
+
+        marked.returned_to_left(&mark, "it does not run", 70).save(&root).unwrap();
+        assert_eq!(said(&root, "1.1.0", "1.1.0")["last"]["code"], "returned");
+
+        open().save(&root).unwrap();
+        std::fs::remove_file(root.exe_of("1.0.0")).unwrap();
+        assert_eq!(said(&root, "1.1.0", "1.1.0")["refused"], "not_whole");
+        std::fs::remove_file(root.state_file()).unwrap();
+        assert_eq!(said(&root, "1.1.0", "1.1.0")["refused"], "state_missing");
+    }
+
+    #[tokio::test]
+    async fn the_ask_is_read_from_the_api_that_serves() {
+        let serving = Serving::default();
+        serving.started(crate::serving::Api::double("1.1.0", "nowhere.sock".into(), "secret".into()));
+        assert_eq!(ask_of(&serving).await, None, "an API that does not answer asks nothing");
+    }
+}
