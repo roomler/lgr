@@ -39,6 +39,17 @@ describe('the key moves when the view goes from one stored record onto another (
     expect(keysOf('/products/A/edit', '/products/B/pricing?restore=e1', '/products/B/pricing')).toEqual([0, 1, 1])
   })
 
+  // #1793: a form reads `?restore=` once, on mount. On the form that was already open, the panel's entry did nothing.
+  it('a restore onto the record that is open, or onto a new one of its kind, moves it once', () => {
+    expect(keysOf('/products/A/edit', '/products/A/edit?restore=e1', '/products/A/edit', '/products/A/edit?line=3')).toEqual([0, 1, 1, 1])
+    expect(keysOf('/products/new/edit', '/products/new/edit?restore=e1', '/products/new/edit', '/products/new/edit?restore=e2')).toEqual([0, 1, 1, 2])
+    expect(keysOf('/products/A/edit', '/products/new/edit?restore=e1', '/products/new/edit')).toEqual([0, 1, 1])
+  })
+
+  it('a change of the address that keeps the restore does not', () => {
+    expect(keysOf('/products/new/edit?restore=e1', '/products/new/edit?type=x&restore=e1')).toEqual([0, 0])
+  })
+
   it('an alias is its original record', () => {
     expect(keysOf('/items/w1', '/things/w2')).toEqual([0, 1])
   })
@@ -62,8 +73,8 @@ describe('it stays on every other move', () => {
     expect(keysOf('/products/A/edit', '/products/A/pricing', '/products/A/settings')).toEqual([0, 0, 0])
   })
 
-  it('a change of query: a restore, a deep link to a line', () => {
-    expect(keysOf('/products/A/edit', '/products/A/edit?restore=e1', '/products/A/edit', '/products/A/edit?line=3')).toEqual([0, 0, 0, 0])
+  it('a change of query: a deep link to a line', () => {
+    expect(keysOf('/products/A/edit', '/products/A/edit?line=3', '/products/A/edit')).toEqual([0, 0, 0])
   })
 
   it('a move onto another route record, another article\'s too: Vue mounts that view itself', () => {
@@ -121,9 +132,13 @@ describe('a <router-view> keyed as the shells key it', () => {
     const h = await mountRoutes(pageRoutes, '/products/new/edit', Shell)
     await h.router.push('/products/A/edit') // the create's own edit route: the same form
     await h.router.push('/products/A/pricing') // a tab
-    await h.router.push('/products/A/pricing?restore=e1') // a query
+    await h.router.push('/products/A/pricing?line=3') // a query
     await settle()
     expect(mounts).toEqual([''])
+    await h.router.push('/products/A/pricing?restore=e1') // a kept entry of the article that is open (#1793)
+    await h.router.replace('/products/A/pricing') // which the form then drops from the address
+    await settle()
+    expect(mounts.splice(1)).toEqual(['A'])
     await h.router.push('/products/B/edit') // another article, in place
     await settle()
     expect(mounts).toEqual(['', 'B'])

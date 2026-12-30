@@ -2,7 +2,7 @@ import { seesCosts } from 'config/access'
 import { isCostJump } from 'config/cost-jump'
 import { reconcileMarker, reconcileNote } from 'config/movement-notes'
 import type { IStockMovement } from 'dal/entities'
-import { DocFile, StockMovement, Product, Warehouse } from 'db/models'
+import { Contact, DocFile, StockMovement, Product, Warehouse } from 'db/models'
 import type { ClientSession } from 'mongoose'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
@@ -10,7 +10,7 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { costingOfArticles } from '../costing.service.js'
 import { analyzeDocFile, targetForDocType } from './doc-pipeline.service.js'
 import { userIdOf } from '../doc-import/commit.js'
-import { movementsMarked, withoutOtherSuppliers } from '../doc-import/dedupe.js'
+import { movementsMarked, ownMovements } from '../doc-import/dedupe.js'
 import { averageOffWarning, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costStaysWarning, costTakenBackWarning, keptAt, noCostWarning, ofAverage } from '../doc-import/line-cost.js'
 import type { DocumentRefusal, ImportActor } from '../doc-import/target-access.js'
 import { costUnknown } from '../doc-import/withheld-costs.js'
@@ -19,6 +19,7 @@ import { inTransaction, TransactionContendedError } from '../transaction.js'
 import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
 import { averageAfter, cameSince, foundBy, levelsOf, setAverage, type Level } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
+import { auditParts, partDraftWarning, partsByHand, settleParts } from './doc-keep.js'
 import { withDocClaim, type DocClaim } from './doc-claim.js'
 import { changes, compareVersions, together, type Part, type VersionChange, type VersionLine } from './doc-versions.js'
 
@@ -35,6 +36,9 @@ import { changes, compareVersions, together, type Part, type VersionChange, type
  * cost, and goods that leave, are compared by quantity alone: another price of the first books nothing, and that is said.
  * ⚠ Goods that opened a level (0 or below as they came in), or of which nothing is left before or after this, have no value
  * there to take back or to add to: the average is then worked out anew from what the first booking found (`doc-average.ts`).
+ *
+ * ⚠ A delivery is compared with what its own row booked (`committedIds`, #1713). Another movement of its number that nobody
+ * can tell from it is named (`others`), and nothing is booked until a person says of each whether it is this document's.
  *
  * The versions are compared in the store the goods were booked in. One that names another store is not booked: it says so.
  *
@@ -148,6 +152,19 @@ export interface ReconcileResult extends Partial<DocumentRefusal> {
   blocked?: boolean; blockedReason?: string
   /** This version names another store than the goods were booked in, or they are in more than one: nothing is compared. */
   otherStore?: { booked: string; named: string }
+  /** #1713: movements of its number that this row did not book, and nobody can tell whose they are. Counted only where `whose` is 'mine'. */
+  others?: OtherMovement[]
+  /** The row does not say what it booked, and more than one movement has its number: which is its own is among `others`. */
+  unrecorded?: boolean
+}
+export interface OtherMovement {
+  id: string; number: string; date: string
+  supplier: string | null
+  quantity: number; articles: number
+  /** What the person said of it. */
+  whose: 'mine' | 'theirs' | null
+  /** #1770: a person entered it, and the paper may have come in parts. */
+  hand?: true
 }
 
 export interface ReconcileOptions {
@@ -155,6 +172,9 @@ export interface ReconcileOptions {
   force?: boolean
   /** A person takes the costs `statedCosts` counts. Only from a role that sees costs. */
   takeStatedCosts?: boolean
+  /** A person's answers about `others`, by id: this document's, or another's. An id that is not among them is nothing. */
+  mine?: string[]
+  theirs?: string[]
 }
 
 /** What one article's goods do: go back and come in by the versions, or, compared by quantity alone, leave at the average. */
@@ -203,10 +223,18 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const markers = Array.from(new Set([...(doc.markers || []), ...newMovs.map((m: any) => m?.marker)].filter(Boolean))) as string[]
   const patterns = markers.map(esc)
-  const committed: any[] = patterns.length
-    // A movement taken back holds nothing, and its mirror does not carry the marker. Another supplier's delivery may (#1700).
-    ? await withoutOtherSuppliers(orgId, newMovs, await movementsMarked(orgId, patterns, { reversedBy: null }), doc.committedIds ?? [])
-    : []
+  // A movement taken back holds nothing, and its mirror does not carry the marker. Another delivery of the number may (#1700, #1713).
+  const { own: recorded, untold } = await ownMovements(orgId, newMovs, markers, await movementsMarked(orgId, patterns, { reversedBy: null }), doc.committedIds ?? [])
+  // A row that booked something and does not say what: the only booking of its number is its own, as it always was.
+  const silent = !doc.committedIds?.length && !!doc.markers?.length, sole = silent && untold.length === 1
+  const whoseIs = (m: any): OtherMovement['whose'] => (opts.mine?.includes(String(m._id)) ? 'mine' : opts.theirs?.includes(String(m._id)) ? 'theirs' : null)
+  // #1770: kept with one delivery entered by hand, and another has its number: it may be the rest of the paper.
+  const { parts, drafts: partDrafts } = await partsByHand(orgId, doc, newMovs), told = { mine: parts.filter(m => whoseIs(m) === 'mine'), theirs: parts.filter(m => whoseIs(m) === 'theirs') }
+  const asked = [...(sole ? [] : untold), ...parts], counted = [...(sole ? untold : untold.filter(m => whoseIs(m) === 'mine')), ...told.mine]
+  const others = asked.length ? (await othersOf(orgId, asked, whoseIs)).map(o => (parts.some(m => String(m._id) === o.id) ? { ...o, hand: true as const } : o)) : undefined
+  const marker = String(newMovs[0]?.marker ?? '')
+  const question = { ...(others ? { others } : {}), ...(others && silent ? { unrecorded: true } : {}) }
+  const committed: any[] = [...recorded, ...counted]
   // ⚠ A draft of a reconcile that stopped halfway moved nothing: counted as booked, it hid that the goods are there twice.
   const reconciled = await reconcileMovementsOf(orgId, doc), halfway = reconciled.filter(m => m.status === 'draft')
   const bookedReal: any[] = [...committed, ...reconciled.filter(m => m.status !== 'draft')]
@@ -226,7 +254,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
     const otherStore = { booked: stores.map(id => names.get(id) ?? '—').join(', '), named: names.get(named || String(wh?._id)) ?? '—' }
     return {
       docNumber: doc.docNumber, version: doc.version, bookedMovements: bookedReal.map((m: any) => m.movementNumber),
-      deltas: [], creates: 0, updates: 0, deletes: 0, executed: false, unmatchedLines, warnings: [], blocked: true, otherStore,
+      deltas: [], creates: 0, updates: 0, deletes: 0, executed: false, unmatchedLines, warnings: [], blocked: true, otherStore, ...question,
       blockedReason: `Booked in ${otherStore.booked}, and this version names ${otherStore.named}: it is not booked. Remove the document and import it again.`,
     }
   }
@@ -239,7 +267,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   // #1571: what comes in never opens an average at 0 in silence: what the document says it cost, else what it is bought at.
   // Said in the preview too: a person decides before it is booked.
   const arriving: Array<{ cost: number; free: boolean }> = []
-  const marks = new Set<string>()
+  const marks = new Set<string>(partDrafts.map(m => partDraftWarning(m.movementNumber)))
   const said = (analyzed.diagnostics?.warnings ?? []) as string[]
   const delivery = ['goods_receipt', 'store_operations'].includes(String(analyzed.docKind))
   const levels = await levelsOf(orgId, pids, wh?._id)
@@ -319,9 +347,18 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   const preview: ReconcileResult = {
     docNumber: doc.docNumber, version: doc.version, bookedMovements: bookedReal.map((m: any) => m.movementNumber),
     deltas, creates: deltas.filter(d => d.change === 'create').length, updates: deltas.filter(d => d.change === 'update' || d.change === 'cost').length, deletes: deltas.filter(d => d.change === 'delete').length,
-    executed: false, unmatchedLines, warnings: [...marks], ...(statedCosts ? { statedCosts } : {}),
+    executed: false, unmatchedLines, warnings: [...marks], ...(statedCosts ? { statedCosts } : {}), ...question,
   }
   if (!execute) return preview
+
+  // Also one that came in after the plan was read. `force` is about lines, not about this.
+  const open = others?.filter(o => !o.whose) ?? []
+  if (open.length) {
+    return {
+      ...preview, blocked: true,
+      blockedReason: `${open.map(o => o.number).join(', ')} has the same number, and it could not be told whether it belongs to this document. Say whose it is, and run it again.`,
+    }
+  }
 
   // Refuse rather than guess. `force` exists for the case where the operator has read the paper
   // document and knows the unmatched lines really are gone — it is never the default.
@@ -348,8 +385,10 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
     await inTransaction(async (session) => {
       await claim?.hold(session)
       await dropHalfway(orgId, halfway, session)
-      await settle(orgId, doc, [], session)
+      await settleParts(orgId, doc, marker, told, session)
+      await settle(orgId, doc, counted.map(m => String(m._id)), session)
     })
+    auditParts(orgId, userId, doc, marker, told.mine)
     return { ...preview, executed: true, bookedNow: [], verified: true }
   }
 
@@ -357,7 +396,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   //    average, and a return for goods that go back at the cost they came in at. In before out: the level then holds the
   //    value that is taken back. ⚠ All or nothing: stopped between two of them, the goods were there twice.
   if (!wh) throw new Error('Org has no warehouse')
-  const marker = reconcileMarker(doc.docNumber, doc.version)
+  const reconciles = reconcileMarker(doc.docNumber, doc.version)
   // The correction belongs to the DOCUMENT's day, not to the day someone noticed it was short.
   // Stamping `new Date()` filed разписка 0000615710's two missing lines under 2026-09-08 while the
   // разписка itself is dated 2026-09-01, so every date-windowed report (FR-07, the daily digest,
@@ -383,7 +422,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
       if (!lines.length) continue
       const draft = await createNumberedMovement(r, orgId, {
         type, status: 'draft', date: bookDate, [side]: String(wh._id), totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)),
-        notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId,
+        notes: reconcileNote(doc.originalName, doc.version, reconciles), lines, createdBy: userId,
       }, { session })
       booked.push(await confirmMovement(String(draft.id), r, { session, keepsLevel: true, ...(type === 'return' ? { atOwnCost: true } : {}) }))
     }
@@ -400,14 +439,27 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
       const after = (landed.get(d.productId) ?? NONE).quantity, want = round6((before.get(d.productId) ?? NONE).quantity + d.delta)
       if (Math.abs(after - want) > 0.001) missed.push(`${d.sku}: got ${after}, want ${want}`)
     }
-    await settle(orgId, doc, booked.map(m => String(m.id)), session)
+    await settleParts(orgId, doc, marker, told, session)
+    await settle(orgId, doc, [...counted.map(m => String(m._id)), ...booked.map(m => String(m.id))], session)
     return { booked, missed }
   })
   // After the commit (FR-29.7), as a confirm sends it.
   for (const m of booked) announceMovementConfirmed(m)
+  auditParts(orgId, userId, doc, marker, told.mine)
   createAuditEntry({ orgId, userId, action: 'reconcile', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: deltas.map(d => ({ field: `${d.change}:${d.sku}`, oldValue: d.bookedNet, newValue: d.newNet })) })
 
   return { ...preview, executed: true, bookedNow: booked.map(m => m.movementNumber), verified: missed.length === 0 && !off, warnings: [...missed, ...marks] }
+}
+
+/** Such movements, as a person knows them again. */
+async function othersOf(orgId: string, movements: any[], whose: (m: any) => OtherMovement['whose']): Promise<OtherMovement[]> {
+  const names = new Map((await Contact.find({ orgId, _id: { $in: movements.map(m => m.contactId).filter(Boolean) } }).select('companyName firstName lastName').lean<any[]>())
+    .map(c => [String(c._id), c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ')]))
+  return movements.map(m => ({
+    id: String(m._id), number: m.movementNumber, date: new Date(m.date).toISOString(), supplier: names.get(String(m.contactId)) || null,
+    quantity: round6((m.lines ?? []).reduce((s: number, l: any) => s + Number(l.quantity), 0)), articles: new Set((m.lines ?? []).map((l: any) => String(l.productId))).size,
+    whose: whose(m),
+  }))
 }
 
 /** The drafts a reconcile left that stopped halfway: this run books anew what they were to book. */

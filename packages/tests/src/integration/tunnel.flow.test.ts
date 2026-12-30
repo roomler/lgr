@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { Elysia } from 'elysia'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
@@ -6,11 +7,13 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { Org, OrgAddress, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
-import { TUN_KIND, TUN_WINDOW, decodeTunFrame, encodeTunFrame, stripCookieDomain } from 'services/biz/tunnel/tunnel-frame'
+import { TUN_IDLE_MS, TUN_KIND, TUN_WINDOW, decodeTunFrame, encodeTunFrame, stripCookieDomain } from 'services/biz/tunnel/tunnel-frame'
 import { handleUplinkClose, handleUplinkMessage, handleUplinkOpen } from '../../../api/src/websocket/uplink'
 import { addressLabel, forgetAddressRoutes, tunnelRouter } from '../../../api/src/tunnel/router'
 import { ANON_PER_CLIENT, resetEdgeLimits } from '../../../api/src/tunnel/edge'
-import { openStreams, setTunnelIdleMs } from '../../../api/src/tunnel/streams'
+import { Share } from '../../../api/src/lib/request-bodies'
+import { LONG_REQUEST_SECONDS } from '../../../api/src/lib/long-request'
+import { openStreams, setTunnelIdleMs, TUN_LONG_IDLE_MS } from '../../../api/src/tunnel/streams'
 
 /**
  * The tunnel on lgrai.app (FR-20.72–20.74, FR-20.78, plan step P3-4b): a request to an org's address,
@@ -317,5 +320,53 @@ describe('a WebSocket through the tunnel (FR-20.73)', () => {
     let upgraded = false
     const r = await call(req('https://ws-offline.lgrai.app/ws/tasks', { headers: { upgrade: 'websocket' } }), { upgrade: () => { upgraded = true; return true } })
     expect([r!.status, upgraded]).toEqual([503, false])
+  })
+})
+
+describe('a request the org\'s server is slow to answer (#1758)', () => {
+  // Bun cuts a connection with no answer after 30 s, and an upload may wait its turn on the server for 120.
+  it('is not cut by lgrai.app\'s own server: one with a body and one without', async () => {
+    const { node } = await shop('slow-shop')
+    const app = new Elysia().onRequest(tunnelRouter() as any).listen({ hostname: '127.0.0.1', port: 0 } as any)
+    try {
+      const ask = (init: RequestInit) => fetch(`http://127.0.0.1:${(app.server as any).port}/api/x`, { ...init, headers: { host: 'slow-shop.lgrai.app', ...AUTH } }).then(r => r.text(), e => `failed: ${e.code ?? e.name}`)
+      const answers = Promise.all([ask({}), ask({ method: 'POST', body: 'x'.repeat(100_000) })])
+      await until(() => node.opens().length === 2)
+      await Bun.sleep(32_500)
+      for (const { sid } of node.opens()) {
+        await node.say({ t: 'tun-head', sid, status: 200, headers: [] })
+        await node.data(sid, 'ok', true)
+      }
+      expect(await answers).toEqual(['ok', 'ok'])
+    } finally {
+      await app.stop(true)
+    }
+  }, 60_000)
+
+  it('and the tunnel gives it longer than a request may wait its turn there', () => {
+    expect(TUN_IDLE_MS).toBeGreaterThan(new Share(1).waitMs)
+  })
+
+  it('and a route that may work for longer has that long to begin its answer, and no longer to go on with it (#1765)', async () => {
+    const { node } = await shop('long-shop')
+    setTunnelIdleMs(150, 600)
+    const ask = (path: string) => { const t0 = performance.now(); return call(req(`https://long-shop.lgrai.app${path}`, { method: 'POST', body: 'x', headers: AUTH })).then(r => ({ r: r!, ms: performance.now() - t0 })) }
+    const said = await Promise.all([ask('/api/org/1/warehouse/product'), ask('/api/org/1/warehouse/product/import'), ask('/api/org/1/warehouse/bulk-pricing/update')])
+    expect(said.map(s => s.r.status)).toEqual([504, 504, 504])
+    expect(said.map(s => s.ms > 550)).toEqual([false, true, true])
+
+    const begun = ask('/api/org/1/warehouse/product/import')
+    const open = await until(() => node.opens()[3])
+    await Bun.sleep(300)
+    await node.say({ t: 'tun-head', sid: open.sid, status: 200, headers: [] })
+    const { r } = await begun
+    const t0 = performance.now()
+    expect(await r.text().then(() => 'whole', () => 'broken off')).toBe('broken off')
+    expect(performance.now() - t0).toBeLessThan(500)
+  })
+
+  it('and lgrai.app\'s own server still gives that one its words: it is ended a little before Bun would (#1765)', () => {
+    expect(TUN_LONG_IDLE_MS).toBeGreaterThan(TUN_IDLE_MS)
+    expect(TUN_LONG_IDLE_MS).toBeLessThan(LONG_REQUEST_SECONDS * 1000)
   })
 })

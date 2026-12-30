@@ -7,12 +7,12 @@ paths:
   - "packages/services/src/biz/number-clash.service.ts"
   - "packages/services/src/biz/backup/backup-restore.service.ts"
   - "packages/services/src/biz/replication/pages.ts"
-  - "packages/db/src/models/{invoice,org-home,org-move,repl,fenced-export,fenced-import-item,restore-run}.model.ts"
+  - "packages/db/src/models/{invoice,org-home,org-move,repl,fenced-export,fenced-import-item,restore-run,promotion-held}.model.ts"
   - "packages/migrations/**"
   - "packages/server/src/{lan_clone,advert,arp,arp_windows,mdns_wire,night_restart,night_restart_windows}.rs"
   - "packages/api/src/controllers/numbering.controller.ts"
   - "packages/api/src/invoicing/controllers/number-clash.controller.ts"
-  - "packages/web/src/modules/portal/views/settings/LastNumbersCard.vue"
+  - "packages/web/src/modules/portal/views/settings/{LastNumbersCard,FencedExports}.vue"
   - "packages/web/src/modules/invoicing/**/NumberClashBanner.vue"
   - "packages/services/src/biz/route-class.ts"
 ---
@@ -223,7 +223,8 @@ the server: `move-worker.service.ts#reseedHere`.
   the server wrote that lgrai.app never received exists only there and on paper), with what the copy
   lacks (`notInCopy`: documents only there, issued sales and their numbers); then
   `discardMoveImport` + `importMoveBundle` + the files + `forgetFeedCursors`, and `copied` with
-  `replaced`. A failed round is tried again; the org stays frozen.
+  `replaced`. A failed round is tried again; the org stays frozen. ⚠ A file here with other bytes than lgrai.app's is kept as a move
+  keeps it (`backups/moves/move-<id>.kept`, #1804), and an abort gives it back with the rows (`giveFilesBack`).
 
 - **The flip** (`reseedCopied`): the server's digests are compared with the COPY's (`m.digests`),
   never with the mirror's as it is now (global's own fields of a split document may change
@@ -259,7 +260,7 @@ the server: `move-worker.service.ts#reseedHere`.
 - ⚠ It is sent by itself at the Control level too. "No business data leaves the building" (FR-20.54) has this ONE exception, a replaced server's export.
   Whatever makes that promise says the exception with it, or `unit/control-promise.test.ts` fails; the promotion's dialog says it at Control.
 
-- The review lists the LAST 5,000 sales by id, and calls one changed only when its `updatedAt` differs from lgrai.app's.
+- The review lists the LAST 5,000 sales by id and, wherever it stands, each that needs a person (#1694), and calls one changed only when its `updatedAt` differs from lgrai.app's.
 
 - **Built once and kept** under the org's `docs/fenced/fenced-<moveId>.ndjson.zst`, on the master and
   on global alike, so both sides' backups carry it. ⚠ Never discarded, whatever its state: it is the
@@ -277,6 +278,44 @@ the server: `move-worker.service.ts#reseedHere`.
 ## The audited import (second half)
 
 - `deletion` (never applied);
+
+- ⚠ **Deleted here since the promotion** (#1691): the flip keeps the ids lgrai.app held (`promotion_held`; read only the list `OrgMove.held.list` names), and
+  the import lists what of them is gone (`deleted_here`), never inserts it. A kind the import starts to insert goes into `HELD_COLLECTIONS` too.
+  ⚠ `canStillGo` says what lgrai.app may delete. When a new path deletes a sale or a movement in another state, change it there: a
+  document the site finished since must come in.
+
+- ⚠ **A reason needs nobody only when something shows that nothing is missing** (`fenced-judge.ts#sideOf`, #1694, the one answer for the
+  numbers and for the lists: never a second rule beside it). Stock of a sale that was here
+  before the import is a person's (`stock_not_here`): the import makes stock only of the sales it brings in. A new reason needs its words in four
+  languages (`servers.fenced.reason`), and `unit/fenced-exports-page.test.ts` its name.
+
+- ⚠ **Compare a document of an export by `unchanged` (`homeLine`), never field for field**: lgrai.app derives `numberHead` and `numberSeq`, which no export carries.
+
+- ⚠ **Never answer a server's export with an error it can do nothing about** (#1690): it asks again every 10 seconds, for good. `refused` with a row is what
+  every version stops at. A `tooLarge` row held nothing, so only that one is ever replaced.
+
+- ⚠ **An export's files are read once** (`fenced-files.ts#putApart`, #1690): into a folder beside it, named by its sha256, from which every pass takes them.
+  zstd has no way into its middle, so a pass that looked for a file in the export read gigabytes from the start: one document a pass, for days. `fencedLines`
+  with `files` belongs to that reading alone. A file goes to its place by a rename, never by a write: a full disk or a kill leaves no cut file.
+- ⚠ **A rename is not on the disk, and neither are the bytes under it**: sync the file before its name, the folder before its `whole` mark, a file's place before its row
+  (`disk.sync`, `disk.syncDir`). A cut had left 299 empty files that passed for whole. Only `intoPlace` puts one in its place: it checks size and hash first.
+- ⚠ **What lgrai.app has of a file is asked of its disk by hash** (`hereOf`), never by "something is at that path" or by a row's checksum: a row can be ahead of its file.
+- ⚠ **A full disk says nothing of a document or of an export** (`isNoRoom`): the import waits (`import.error: 'no_room'`), a chunk stays uncounted (507 `no_room`, said on both pages), a check is made
+  again. Ask for the room before the first write. ⚠ `fh.write` on a disk that fills takes a part and reports no error: `writeAll`.
+- ⚠ The first export of a replaced server (`….zst.whole`) is evidence: nothing is ever renamed onto it.
+- ⚠ **An import that waits says so by a code** (`import.error`: `no_room`, `elsewhere`; `fenced-exports.ts#importError` has the words) and lets go for 10 minutes. The unpacked
+  files go only once the organisation's home is a server, never while a move is on its way: one that is aborted goes on from them (#1766).
+
+- ⚠ **Every write of the import goes through `write(ctx, …)`** (`fenced-import.service.ts`): a transaction that first writes the import's own row under
+  this process's name, so one that lost the import changes nothing. A check before the write is no substitute: another process takes over in between.
+- ⚠ **A sale, its stock and the entries it owes are that one transaction**, and an entry is owed (`enqueuePosting`), never made inside it. What stays
+  outside must be harmless to lose. A sale in the books whose entry fails is `booked_in_part`, never "not booked", or somebody enters it again.
+- ⚠ **An error that says nothing of the document is no outcome** (`saysNothing`): a movement held by a confirm, a lost commit, a broken connection. The
+  pass ends without a row, and a later one goes on. Recorded, it would stand for good.
+- ⚠ `import.at` counts the documents of a phase: a change to `PHASES`, or to what `fencedLines` yields, moves every import that is running.
+- ⚠ **An import ends between two documents when its server stops** (#1756), and the stop waits for the one in hand: whatever of an import writes runs in
+  `scheduler/registry.ts#pieceOfRun`, and a long read asks `endIfStopping` as it goes. A write outside a piece is cut by the exit, and its open transaction
+  holds MongoDB's rows for up to a minute. ⚠ `ServerStopsError` says nothing of a document (`saysNothing`): never a row, never `import.error`.
 
 - **Resumable**: a document already ours (`importedFrom.exportId`) is booked on, never inserted
   again, and every booking checks what it would create first: a stock movement for the sale, its

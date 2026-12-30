@@ -66,7 +66,8 @@ export interface IRestoreRun extends Document {
   /** The org the bundle was taken FROM. Differs from `orgId` only on a remap (FR-13.32). */
   manifestOrgId?: string
   mode: 'inspect' | 'merge' | 'replace'
-  status: 'running' | 'completed' | 'failed' | 'rolled_back'
+  /** `incomplete` (#1812): the rows are the backup's, and its files stopped half way, were cut or did not read. */
+  status: 'running' | 'completed' | 'incomplete' | 'failed' | 'rolled_back'
   /** Where the bytes came from. `upload` bundles live in a staging directory, not the org's. */
   source: { type: 'run' | 'path' | 'upload'; runId?: string; path?: string; filename?: string }
   /** SHA-256 over the compressed artifact, as verified before any write (FR-13.31). */
@@ -114,6 +115,21 @@ export interface IRestoreRun extends Document {
   /** Set when a part-way failure was undone from the safety bundle (FR-13.34). */
   rolledBack?: boolean
   rollbackDetail?: string
+  /** #1773: of an inspection: the invoices whose lines have a cost here and none in the bundle. A Replace takes it from them. */
+  costsLacking?: number
+  /** #1744: of a restore whose files bundle was cut: how many files stood before the cut and came back. Absent for a whole one. */
+  filesCut?: number
+  /** #1804: of a restore that only adds: files of the backup that did not come, as another file, or a row of other bytes, has their place. */
+  filesLeft?: number
+  /** #1804: files that came under a name of their own, as another file has theirs; their documents name it. */
+  filesOwnName?: number
+  /** #1804: files whose other bytes a Replace wrote over; they are beside its safety copy. */
+  filesReplaced?: number
+  /** #1812: files that are damaged in the backup and did not come, as a file stands where they belong; and the names of the first ones. */
+  filesDamaged?: number
+  filesDamagedNames?: string[]
+  /** #1812: the files stopped before all of them were gone through: after how many, and of how many, where that is known. */
+  filesStopped?: { done: number; of?: number }
   /** Non-fatal observations: an older bundle, a `differing` count Merge left alone, and so on. */
   warnings: string[]
   /**
@@ -128,6 +144,10 @@ export interface IRestoreRun extends Document {
   actorUserId?: Types.ObjectId
   actorEmail?: string
   startedAt: Date
+  /** #1729: when it last said that it works, by the database's clock. Silent for long, a `running` run has stopped (`restore-alive.ts`). */
+  aliveAt?: Date
+  /** #1729: how many inspections and restores of this server are before it, for as long as it waits (`restore-queue.ts`). */
+  ahead?: number
   completedAt?: Date
   durationMs?: number
   createdAt: Date
@@ -164,7 +184,7 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     orgId: { type: Schema.Types.ObjectId, ref: 'Org', required: true },
     manifestOrgId: String,
     mode: { type: String, required: true, enum: ['inspect', 'merge', 'replace'] },
-    status: { type: String, required: true, default: 'running', enum: ['running', 'completed', 'failed', 'rolled_back'] },
+    status: { type: String, required: true, default: 'running', enum: ['running', 'completed', 'incomplete', 'failed', 'rolled_back'] },
     source: {
       type: { type: String, required: true, enum: ['run', 'path', 'upload'] },
       runId: String,
@@ -193,6 +213,14 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     safetySha256: String,
     rolledBack: Boolean,
     rollbackDetail: String,
+    costsLacking: Number,
+    filesCut: Number,
+    filesLeft: Number,
+    filesOwnName: Number,
+    filesReplaced: Number,
+    filesDamaged: Number,
+    filesDamagedNames: { type: [String], default: undefined },
+    filesStopped: { type: new Schema({ done: Number, of: Number }, { _id: false }), default: undefined },
     warnings: [String],
     admits: {
       type: new Schema({
@@ -207,6 +235,8 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     actorEmail: String,
     startedAt: { type: Date, required: true, default: Date.now },
+    aliveAt: Date,
+    ahead: Number,
     completedAt: Date,
     durationMs: Number,
   },

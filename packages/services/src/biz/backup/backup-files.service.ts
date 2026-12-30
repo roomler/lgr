@@ -28,14 +28,17 @@
  */
 
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { copyFile, mkdir, open, readdir, readFile, rename, stat, writeFile, type FileHandle } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { copyFile, mkdir, open, readdir, rename, stat, type FileHandle } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
-import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
 import zlib from 'node:zlib'
 import { config } from 'config'
 import { logger } from '../../logger/logger.js'
+import { leftForDatabase, roomSaid, uploadsDisk } from './upload-disk.js'
+import { MergePlaces, type Place } from './merge-places.js'
+import { fileAt, isOwnName } from '../files/place-file.js'
+import { flushToDisk, hasItsEnd, openPart, shaOf, statOrNull, writeZstdFile, type BeforeWriting, type PartFile } from './whole-file.js'
 
 export const FILES_SIDECAR_FORMAT = 'lgr-backup-files-1'
 
@@ -92,14 +95,6 @@ export function restoreTarget(root: string, path: string, wholeTree: boolean): s
   return target
 }
 
-function zstdStream(level: number) {
-  const z: any = zlib
-  if (typeof z.createZstdCompress !== 'function') {
-    throw new Error('zlib.createZstdCompress is unavailable in this runtime')
-  }
-  return z.createZstdCompress({ params: { [z.constants.ZSTD_c_compressionLevel]: level } })
-}
-
 function unzstdStream() {
   const z: any = zlib
   if (typeof z.createZstdDecompress !== 'function') {
@@ -121,9 +116,31 @@ async function walk(root: string, prefix = '', skipTop: Set<string> = new Set())
     if (!prefix && skipTop.has(e.name)) continue
     const rel = prefix ? join(prefix, e.name) : e.name
     if (e.isDirectory()) out.push(...await walk(root, rel))
-    else if (e.isFile()) out.push(rel)
+    // #1812: a name of our own that a stopped server left is not packed, moved or counted. ⚠ But where it is the file's only name: it
+    // can be all there is of a paper.
+    else if (e.isFile() && (!isOwnName(e.name) || (await fileAt(join(root, rel)))?.names === 1)) out.push(rel)
   }
   return out
+}
+
+/** The files a sidecar packs: the whole upload tree but the backups, or `docs/`. */
+async function filesToPack(orgId: string, wholeTree: boolean): Promise<Array<{ path: string; abs: string }>> {
+  const root = wholeTree ? orgUploadDir(orgId) : orgDocsDir(orgId)
+  return (await walk(root, '', wholeTree ? NOT_UPLOADS : new Set())).map(rel => ({ path: rel, abs: join(root, rel) }))
+}
+
+/** #1790: how much a sidecar would hold, and how much of it came or was changed after `since`. No file is read. */
+export async function sizeToPack(orgId: string, wholeTree: boolean, since?: Date): Promise<{ all: number; changed: number }> {
+  let all = 0
+  let changed = 0
+  for (const { abs } of await filesToPack(orgId, wholeTree)) {
+    const s = await statOrNull(abs)
+    if (!s) continue
+    all += s.size
+    // The change time too: a file that a restore or a move put there keeps the day it was written.
+    if (since && Math.max(s.mtimeMs, s.ctimeMs) >= since.getTime()) changed += s.size
+  }
+  return { all, changed }
 }
 
 export interface BuiltFilesSidecar {
@@ -153,63 +170,55 @@ export async function buildFilesSidecar(
    * `entries` packs exactly those files instead, each at its path under the org's tree, read from
    * wherever it lies (FR-20.71: a mirror's content store, by hash, for a re-seed).
    */
-  opts: { subdir?: string; root?: 'docs' | 'org'; entries?: ReadonlyArray<{ path: string; abs: string }> } = {},
+  opts: { subdir?: string; root?: 'docs' | 'org'; entries?: ReadonlyArray<{ path: string; abs: string }>; beforeWriting?: BeforeWriting; level?: number; mode?: number } = {},
 ): Promise<BuiltFilesSidecar> {
   const wholeTree = opts.root === 'org' || !!opts.entries
-  const docsRoot = wholeTree ? orgUploadDir(orgId) : orgDocsDir(orgId)
-  const files = opts.entries ?? (await walk(docsRoot, '', wholeTree ? NOT_UPLOADS : new Set())).map(rel => ({ path: rel, abs: join(docsRoot, rel) }))
+  const files = opts.entries ?? await filesToPack(orgId, wholeTree)
 
   const dir = join(config.upload.dir, String(orgId), 'backups', opts.subdir || '')
   await mkdir(dir, { recursive: true })
   const filename = `${baseName}.files.ndjson.zst`
   const absolutePath = join(dir, filename)
 
-  const gz = zstdStream(19)
-  const out = createWriteStream(absolutePath)
-  const hash = createHash('sha256')
-  let bytes = 0
-  // Hash the COMPRESSED stream as it goes past, so the artifact never has to be read a second
-  // time to learn its own checksum.
-  gz.on('data', (chunk: Buffer) => { hash.update(chunk); bytes += chunk.length })
-  const done = pipeline(gz, out)
-
-  const write = (line: string) => new Promise<void>((res, rej) => {
-    gz.write(line + '\n', (e: any) => (e ? rej(e) : res()))
-  })
-
-  await write(JSON.stringify({
-    format: wholeTree ? FILES_SIDECAR_FORMAT_ORG : FILES_SIDECAR_FORMAT,
-    orgId: String(orgId),
-    createdAt: new Date().toISOString(),
-  }))
-
   let count = 0
   let contentBytes = 0
-  for (const { path: rel, abs } of files) {
-    let content: Buffer
-    try {
-      content = Buffer.from(await Bun.file(abs).arrayBuffer())
-    } catch (e: any) {
-      // A file that vanished between the walk and the read is a real event on a live PV
-      // (retention, a concurrent delete). Recording it and continuing beats failing the whole
-      // backup over one document.
-      logger.warn({ orgId, file: rel, err: e?.message }, 'Backup: a docs file could not be read; skipping it')
-      continue
+  async function* lines(): AsyncGenerator<Buffer> {
+    yield Buffer.from(JSON.stringify({
+      format: wholeTree ? FILES_SIDECAR_FORMAT_ORG : FILES_SIDECAR_FORMAT,
+      orgId: String(orgId),
+      createdAt: new Date().toISOString(),
+    }) + '\n')
+    for (const { path: rel, abs } of files) {
+      let file: ReadFile
+      try {
+        file = await readForPacking(abs)
+      } catch (e: any) {
+        // A file that vanished between the walk and the read is a real event on a live PV
+        // (retention, a concurrent delete). Recording it and continuing beats failing the whole
+        // backup over one document.
+        logger.warn({ orgId, file: rel, err: e?.message }, 'Backup: a docs file could not be read; skipping it')
+        continue
+      }
+      try {
+        // POSIX separators inside the artifact regardless of the host that wrote it — a bundle
+        // taken on one platform must restore on another.
+        yield Buffer.from(JSON.stringify({ path: rel.split(sep).join('/'), size: file.size, sha256: file.sha256 }).slice(0, -1) + ',"b64":"')
+        const packed = createHash('sha256')
+        for await (const piece of file.pieces()) {
+          packed.update(piece)
+          yield Buffer.from(piece.toString('base64'), 'latin1')
+        }
+        if (packed.digest('hex') !== file.sha256) throw new Error(`a file was changed while it was packed: ${rel}`)
+        yield Buffer.from('"}\n')
+      } finally {
+        await file.close()
+      }
+      count++
+      contentBytes += file.size
     }
-    await write(JSON.stringify({
-      // POSIX separators inside the artifact regardless of the host that wrote it â€” a bundle
-      // taken on one platform must restore on another.
-      path: rel.split(sep).join('/'),
-      size: content.length,
-      sha256: createHash('sha256').update(content).digest('hex'),
-      b64: content.toString('base64'),
-    }))
-    count++
-    contentBytes += content.length
   }
 
-  gz.end()
-  await done
+  const { bytes, sha256 } = await writeZstdFile(absolutePath, lines(), { level: opts.level ?? 19, mode: opts.mode, mayReplace: true, beforeWriting: opts.beforeWriting })
 
   logger.info({ orgId, count, bytes, contentBytes }, 'Backup files sidecar written')
   return {
@@ -217,9 +226,59 @@ export async function buildFilesSidecar(
     path: join(String(orgId), 'backups', opts.subdir || '', filename),
     absolutePath,
     bytes,
-    sha256: hash.digest('hex'),
+    sha256,
     count,
     contentBytes,
+  }
+}
+
+/** A file up to this size is read whole, and a line of a sidecar up to it is. A larger one is never whole in memory (#1744). */
+const WHOLE_BYTES = 8 * 1024 * 1024
+/** Each piece but the last is whole in base64: a multiple of three. */
+const PIECE_BYTES = 768 * 1024
+
+interface ReadFile { size: number; sha256: string; pieces(): AsyncGenerator<Buffer>; close(): Promise<void> }
+
+/** A file, its size and its checksum, which its entry says before its content. A large one is read twice, through one handle. */
+async function readForPacking(abs: string): Promise<ReadFile> {
+  const file = await open(abs, 'r')
+  try {
+    if ((await file.stat()).size <= WHOLE_BYTES) {
+      const content = await file.readFile()
+      await file.close()
+      return {
+        size: content.length,
+        sha256: createHash('sha256').update(content).digest('hex'),
+        async *pieces() { yield content },
+        async close() { /* it is closed already */ },
+      }
+    }
+    const hash = createHash('sha256')
+    let size = 0
+    for await (const piece of filePieces(file, Infinity)) {
+      hash.update(piece)
+      size += piece.length
+    }
+    return { size, sha256: hash.digest('hex'), pieces: () => filePieces(file, size), close: () => file.close() }
+  } catch (e) {
+    await file.close().catch(() => { /* closed already */ })
+    throw e
+  }
+}
+
+/** A file's first `size` bytes, in pieces of {@link PIECE_BYTES}, each full but the last. */
+async function* filePieces(file: FileHandle, size: number): AsyncGenerator<Buffer> {
+  for (let at = 0; at < size;) {
+    const piece = Buffer.allocUnsafe(Math.min(PIECE_BYTES, size - at))
+    let held = 0
+    while (held < piece.length) {
+      const { bytesRead } = await file.read(piece, held, piece.length - held, at + held)
+      if (!bytesRead) break
+      held += bytesRead
+    }
+    if (held) yield piece.subarray(0, held)
+    if (held < piece.length) return
+    at += held
   }
 }
 
@@ -255,13 +314,10 @@ export async function* splitLines(source: AsyncIterable<Buffer>): AsyncGenerator
 }
 
 /**
- * Yield one NDJSON line at a time from a compressed sidecar, without holding the whole thing.
+ * A compressed sidecar's bytes as they unpack, without holding the whole thing.
  * `onCompressed` sees every byte read from the disk, so a checksum can be taken in the same pass.
  */
-async function* iterateSidecarLines(
-  absolutePath: string,
-  onCompressed?: (chunk: Buffer) => void,
-): AsyncGenerator<string> {
+async function* unpackedSidecar(absolutePath: string, onCompressed?: (chunk: Buffer) => void): AsyncGenerator<Buffer> {
   const file = createReadStream(absolutePath)
   if (onCompressed) file.on('data', chunk => onCompressed(chunk as Buffer))
   const source = unzstdStream()
@@ -270,10 +326,157 @@ async function* iterateSidecarLines(
   file.on('error', (e: Error) => source.destroy(e))
   file.pipe(source)
   try {
-    yield* splitLines(source as AsyncIterable<Buffer>)
+    yield* source as AsyncIterable<Buffer>
   } finally {
     file.destroy()
     source.destroy()
+  }
+}
+
+/** An entry as it was read back: what it says of itself, and what its content is. `content` is false where it has none. */
+interface EntryRead { entry: any; content: boolean; size: number; sha256: string; /** Its content, unless it was too long to be held. */ held?: Buffer }
+
+/** Takes the content of an entry too long to be held, as it passes. */
+type Taker = (content: Buffer) => Promise<void>
+
+const CONTENT = Buffer.from(',"b64":"')
+
+/**
+ * The entries of a sidecar, its header first, each read and none kept (#1744). Null for a line that is no entry. `takerOf` is asked for
+ * each that is too long to be held, before its content is read; what it was given counts only once the entry has come, whole.
+ */
+async function* readEntries(source: AsyncIterable<Buffer>, takerOf?: (entry: any) => Promise<Taker | undefined>): AsyncGenerator<EntryRead | null> {
+  let line: Buffer[] = []
+  let held = 0
+  let large: LargeEntry | undefined
+  let taker: Taker | undefined
+  const ended = (): EntryRead | null | undefined => {
+    const read = large ? large.end() : held ? wholeEntry(Buffer.concat(line).toString('utf8')) : undefined
+    line = []
+    held = 0
+    large = undefined
+    taker = undefined
+    return read
+  }
+  for await (const chunk of source) {
+    for (let at = 0; at < chunk.length;) {
+      const newline = chunk.indexOf(0x0a, at)
+      const piece = chunk.subarray(at, newline === -1 ? chunk.length : newline)
+      if (large) {
+        const content = large.take(piece)
+        if (content.length) await taker?.(content)
+      } else {
+        // A copy: a line cut by the chunk's end must not hold the whole chunk.
+        line.push(Buffer.from(piece))
+        held += piece.length
+        if (held > WHOLE_BYTES) {
+          large = new LargeEntry()
+          const content = large.begin(Buffer.concat(line))
+          line = []
+          if (large.entry) taker = await takerOf?.(large.entry)
+          await taker?.(content)
+        }
+      }
+      if (newline === -1) break
+      at = newline + 1
+      const read = ended()
+      if (read !== undefined) yield read
+    }
+  }
+  const last = ended()
+  if (last !== undefined) yield last
+}
+
+function wholeEntry(text: string): EntryRead | null {
+  let entry: any
+  try {
+    entry = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const content = Buffer.from(typeof entry?.b64 === 'string' ? entry.b64 : '', 'base64')
+  return { entry, content: typeof entry?.b64 === 'string', size: content.length, sha256: createHash('sha256').update(content).digest('hex'), held: content }
+}
+
+/** An entry too long to be held: its content, which `buildFilesSidecar` writes last, is decoded as it passes. */
+class LargeEntry {
+  /** What it says of itself before its content; null where that is not an entry's. */
+  entry: any = null
+  private readonly hash = createHash('sha256')
+  private size = 0
+  /** Letters of a group of four that is not whole yet. */
+  private rest = ''
+  private closed = false
+  private after = ''
+
+  /** Its first letters, up to where it was seen to be too long. Answers, as `take` does, with the content they hold. */
+  begin(start: Buffer): Buffer {
+    // A quote inside a text is written \", so these letters stand nowhere else in a line.
+    const at = start.indexOf(CONTENT)
+    if (at === -1) return NOTHING
+    try {
+      this.entry = JSON.parse(start.toString('utf8', 0, at) + '}')
+    } catch {
+      return NOTHING
+    }
+    return this.take(start.subarray(at + CONTENT.length))
+  }
+
+  take(piece: Buffer): Buffer {
+    if (!this.entry) return NOTHING
+    let content = NOTHING
+    if (!this.closed) {
+      const quote = piece.indexOf(0x22)
+      const letters = this.rest + piece.toString('latin1', 0, quote === -1 ? piece.length : quote)
+      const whole = quote === -1 ? letters.length - (letters.length % 4) : letters.length
+      content = Buffer.from(letters.slice(0, whole), 'base64')
+      this.hash.update(content)
+      this.size += content.length
+      this.rest = letters.slice(whole)
+      if (quote === -1) return content
+      this.closed = true
+      piece = piece.subarray(quote + 1)
+    }
+    if (this.after.length < 2) this.after += piece.toString('latin1', 0, 2)
+    return content
+  }
+
+  end(): EntryRead | null {
+    if (!this.entry || !this.closed || this.after !== '}') return null
+    return { entry: this.entry, content: true, size: this.size, sha256: this.hash.digest('hex') }
+  }
+}
+const NOTHING = Buffer.alloc(0)
+
+/** The checksums of the papers that the archive of a year at a path holds whole. None where no archive is. */
+export type PapersIn = (unit: string) => Promise<ReadonlySet<string>>
+
+/**
+ * #1812: what the archives of years hold, each read once, however many documents ask. An archive that is on the disk says nothing yet: it can
+ * be damaged, or packed again without a paper. One that does not read to its end counts as holding none: a merge then brings the papers a
+ * backup has beside it, which costs their room and nothing else.
+ */
+export function papersOnce(): PapersIn {
+  const read = new Map<string, Promise<ReadonlySet<string>>>()
+  return async unit => {
+    const at = await statOrNull(unit)
+    if (!at?.isFile()) return new Set()
+    // By the file as it is: one that comes back in the middle of a restore is another.
+    const key = `${unit}|${at.size}|${at.mtimeMs}|${at.ino}`
+    const papers = read.get(key) ?? papersOf(unit)
+    read.set(key, papers)
+    return papers
+  }
+}
+
+async function papersOf(unit: string): Promise<ReadonlySet<string>> {
+  const papers = new Set<string>()
+  try {
+    for await (const read of readEntries(unpackedSidecar(unit))) if (read?.size && read.sha256 === read.entry?.sha256) papers.add(read.sha256)
+    return papers
+  } catch (e: any) {
+    logger.warn({ unit, err: e?.message }, 'Restore: the archive of a year does not read back; its documents count as without their files')
+    return new Set()
   }
 }
 
@@ -284,6 +487,22 @@ export interface FilesRestoreResult {
   checksumFailures: string[]
   /** Entries refused for naming outside the org's own `docs/` tree. */
   refused: string[]
+  /** #1812: those of `checksumFailures` that were not written, because a file stands where they belong. It stays. */
+  damagedLeft: string[]
+  /** Files that did not come because a folder stands where they belong, or a file where their folder does (#1790). The others came. */
+  blocked: string[]
+  /** `onlyMissing`: how many did not come, because where they lay another file is, or a row says that another should be. */
+  left: number
+  /** `onlyMissing`: how many of `written` got a name of their own, because another file has theirs. Their rows name it. */
+  ownName: number
+  /** #1812: how many of `replaces` were written over. */
+  replaced: number
+  /** How many entries were gone through, whatever became of each. What a failure throws says it too (`filesSoFar`). */
+  done: number
+  /** Lines that are no entry, and so name no file. */
+  unreadable: number
+  /** The bundle has no end (`hasItsEnd`): what stood after the cut did not come, and nothing here can say what that was. */
+  cut: boolean
 }
 
 export interface FilesRestoreOptions {
@@ -291,10 +510,18 @@ export interface FilesRestoreOptions {
    * B31 (K7), passed by every move to a server, the plain one and the take-over: before an entry is written over a file
    * that holds OTHER bytes, that file is kept in this folder at its path under the org's upload tree. A kept file is
    * written once and whole, before the entry (`keepIfDiffering`), and never replaced; equal bytes are not kept. The
-   * move's record says how many the folder holds, its failed record too. Without it a restore overwrites, as a backup
-   * restore and the re-seed do.
+   * move's record says how many the folder holds, its failed record too. The re-seed does the
+   * same (#1804). Without it a restore overwrites: a Replace, whose safety copy has what it writes over.
    */
   keepDiffering?: string
+  /** #1804: only adds: what stands is never written over, and each file goes where the row of its bytes says (`merge-places.ts`). A merge, and the files bundle a role-holder uploaded. */
+  onlyMissing?: boolean
+  /** `assertRoomForFiles` was asked already, before the restore wrote anything at all. */
+  roomAsked?: boolean
+  /** #1812: the files here whose other bytes a Replace writes over (`assertRoomForFiles`), to count those it did. */
+  replaces?: ReadonlySet<string>
+  /** The archives of years that this restore has read already (`papersOnce`). */
+  papers?: PapersIn
 }
 
 /**
@@ -304,43 +531,29 @@ export interface FilesRestoreOptions {
  */
 export const KEEPING_FILE = 'backups'
 
-/** A path's stat, or null when nothing is there. */
-const statOrNull = (path: string) =>
-  stat(path).catch((e: any) => {
-    if (e?.code === 'ENOENT') return null
-    throw e
-  })
-
-/** K7a: what a platform answers when it cannot flush a folder; the file in it is flushed already. */
-const CANNOT_FLUSH_FOLDER = new Set(['EISDIR', 'EINVAL', 'ENOTSUP', 'EPERM'])
-
-/** K7a: a file's bytes, or a folder's entries, on the disk. A folder only where the platform can: never on Windows, and never a failure. */
-async function flushToDisk(path: string, folder = false): Promise<void> {
-  if (folder && WINDOWS) return
-  let fh: FileHandle | undefined
-  try {
-    fh = await open(path, folder ? 'r' : 'r+')
-    await fh.sync()
-  } catch (e: any) {
-    if (!folder || !CANNOT_FLUSH_FOLDER.has(e?.code)) throw e
-  } finally {
-    await fh?.close()
+/** Whether a folder stands where a file is to come, or a file where one of its folders is. */
+async function inTheWay(target: string): Promise<boolean> {
+  if ((await statOrNull(target))?.isDirectory()) return true
+  for (let dir = dirname(target); dir !== dirname(dir); dir = dirname(dir)) {
+    const there = await statOrNull(dir)
+    if (there) return !there.isDirectory()
   }
+  return false
 }
 
 /**
- * K7a: the file at `target` kept at `rel` in `keepRoot` when it holds other bytes than `content`, written once and
+ * K7a: the file at `target` kept at `rel` in `keepRoot` when it holds other bytes than what `comes`, written once and
  * whole before the target is: copied under `KEEPING_FILE`, flushed, renamed to its kept name, and its folders up to
  * `keepRoot` flushed. A kept file that exists is left as it is, never replaced. When the target held other bytes before
  * the first write to its path, its kept file was made then and holds this server's bytes, whatever a stop later left in
- * the target. When it held `content` or nothing, nothing was kept before that write: a stop that cut the write short
- * leaves a target that differs from `content`, and the next restore keeps that cut target here as one more kept file.
+ * the target. Since #1744 a stop leaves the target as it was or as it is to be. One that a stop of an older release cut
+ * short differs from what comes, and is kept here as one more file.
  */
-async function keepIfDiffering(target: string, content: Buffer, keepRoot: string, rel: string): Promise<void> {
+async function keepIfDiffering(target: string, comes: { size: number; sha256: string }, keepRoot: string, rel: string): Promise<void> {
   const keepAt = join(keepRoot, rel)
   if (await statOrNull(keepAt)) return
   const held = await statOrNull(target)
-  if (!held || (held.size === content.length && (await readFile(target)).equals(content))) return
+  if (!held || (held.size === comes.size && (await shaOf(target)) === comes.sha256)) return
   const keeping = join(keepRoot, KEEPING_FILE)
   await mkdir(dirname(keepAt), { recursive: true })
   await copyFile(target, keeping)
@@ -367,61 +580,248 @@ async function keepIfDiffering(target: string, content: Buffer, keepRoot: string
  *
  * FR-13.37: a checksum mismatch is REPORTED, not thrown. The operator needs the list of files
  * that came back wrong, which means the rest of them have to come back first.
+ *
+ * ⚠ #1744: no file is held whole, and each has its name only once all of it has come: until then it is a `.part` in the
+ * organisation's `backups/`, where a backup does not pack it, a person does not see it and `pruneUploads` takes what a dead server
+ * left. So a restore that is cut leaves each file as it was or as it is to be, and the next one ends it.
  */
 export async function restoreFilesSidecar(
   absolutePath: string,
   targetOrgId: string,
   opts: FilesRestoreOptions = {},
 ): Promise<FilesRestoreResult> {
-  // The format names the root (FR-20.21): `-1` holds `docs/`, `-2` the whole upload tree.
-  let root = resolve(orgDocsDir(targetOrgId))
-  let wholeTree = false
-  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [] }
+  // #1812: a move's room is for the files it keeps, too.
+  if (!opts.roomAsked) await assertRoomForFiles(absolutePath, targetOrgId, { onlyMissing: opts.onlyMissing, keepsReplaced: !!opts.keepDiffering, keptIn: opts.keepDiffering })
+  let roots: FilesRoot | undefined
+  const res: FilesRestoreResult = { written: 0, bytes: 0, checksumFailures: [], refused: [], damagedLeft: [], blocked: [], left: 0, ownName: 0, replaced: 0, done: 0, unreadable: 0, cut: !(await hasItsEnd(absolutePath)) }
   const keepRoot = opts.keepDiffering ? resolve(opts.keepDiffering) : undefined
-  let header = true
+  const partsDir = join(orgUploadDir(targetOrgId), 'backups')
+  await mkdir(partsDir, { recursive: true })
 
-  for await (const line of iterateSidecarLines(absolutePath)) {
-    let entry: any
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      res.refused.push('(unparseable line)')
-      continue
-    }
-    if (header) {
-      header = false
-      if (entry?.format === FILES_SIDECAR_FORMAT_ORG) {
-        root = resolve(orgUploadDir(targetOrgId))
-        wholeTree = true
-      } else if (entry?.format !== FILES_SIDECAR_FORMAT) {
-        throw new Error(`not a ${FILES_SIDECAR_FORMAT} or ${FILES_SIDECAR_FORMAT_ORG} sidecar`)
-      }
-      continue
-    }
-    if (typeof entry?.path !== 'string' || typeof entry?.b64 !== 'string') {
-      res.refused.push(String(entry?.path || '(nameless entry)'))
-      continue
-    }
-    const target = restoreTarget(root, entry.path, wholeTree)
+  let places: MergePlaces | undefined
+  const org = resolve(orgUploadDir(targetOrgId))
+  /** Where an entry goes, or null where it does not: refused, here already, or left as it is. */
+  const placeOf = async (entry: any, read?: EntryRead): Promise<{ target: string; place?: Place } | null> => {
+    const target = typeof entry?.path === 'string' ? restoreTarget(roots!.root, entry.path, roots!.wholeTree) : null
     if (!target) {
-      res.refused.push(entry.path)
-      continue
+      res.refused.push(String(entry?.path || '(nameless entry)'))
+      return null
     }
-
-    const content = Buffer.from(entry.b64, 'base64')
-    if (entry.sha256 && createHash('sha256').update(content).digest('hex') !== entry.sha256) {
-      // Written anyway: a corrupted document is still evidence, and withholding it turns a
-      // reported problem into a missing file nobody can chase. The list is the point.
-      res.checksumFailures.push(entry.path)
+    if (await inTheWay(target)) {
+      res.blocked.push(entry.path)
+      return null
     }
-    await mkdir(dirname(target), { recursive: true })
-    if (keepRoot) await keepIfDiffering(target, content, keepRoot, relative(resolve(orgUploadDir(targetOrgId)), target))
-    await writeFile(target, content)
-    res.written++
-    res.bytes += content.length
+    if (!opts.onlyMissing) return { target }
+    // Read once the rows are in, and of an organisation's whole folder, whatever the bundle holds.
+    places ??= await MergePlaces.of(targetOrgId, path => restoreTarget(org, path, true), opts.papers ?? papersOnce())
+    const place = await places.decide(target, comesOf(entry, read))
+    if (place === 'left') res.left++
+    if (typeof place === 'string') return null
+    if (place.first !== target && await inTheWay(place.first)) {
+      res.blocked.push(entry.path)
+      return null
+    }
+    return { target: place.first, place }
   }
 
+  let coming: { target: string; place?: Place; part: PartFile } | undefined
+  const begun = async (to: { target: string; place?: Place }) => (coming = { ...to, part: await openPart(partsDir) }).part
+  const take = async (read: EntryRead | null): Promise<void> => {
+    if (!read) {
+      await coming?.part.drop()
+      coming = undefined
+      res.unreadable++
+      return
+    }
+    const { entry } = read
+    if (!roots) {
+      roots = rootOf(entry, targetOrgId)
+      return
+    }
+    if (read.held) {
+      if (!read.content) {
+        res.refused.push(String(entry?.path || '(nameless entry)'))
+        return
+      }
+      const target = await placeOf(entry, read)
+      if (target) await (await begun(target)).write(read.held)
+    }
+    if (!coming) return
+    const { target, place, part } = coming
+    const damaged = !!entry.sha256 && read.sha256 !== entry.sha256
+    if (damaged) {
+      // Written where nothing is: a corrupted document is still evidence, and withholding it turns a
+      // reported problem into a missing file nobody can chase. The list is the point.
+      res.checksumFailures.push(entry.path)
+      // #1812: never over a file that stands: that one may be the good one. A move and a re-seed keep it first, and begin again.
+      if (place ? !place.free : !keepRoot && (await statOrNull(target))) {
+        await part.drop()
+        coming = undefined
+        res.damagedLeft.push(entry.path)
+        return
+      }
+    }
+    if (place) {
+      // On the disk before it has its name, unless a row says what belongs there: then the next restore sees a half one for what it is.
+      const at = await part.whole(!read.held || !place.free || !place.rows.length)
+      const how = await places!.put(at, place, comesOf(entry, read))
+      await part.drop()
+      coming = undefined
+      if (how === 'left') res.left++
+      if (how === 'own') res.ownName++
+      if (how === 'put' || how === 'own') {
+        res.written++
+        res.bytes += read.size
+      }
+      return
+    }
+    await mkdir(dirname(target), { recursive: true })
+    if (keepRoot) await keepIfDiffering(target, read, keepRoot, relative(org, target))
+    // On the disk before it has its name, where it is large.
+    await part.become(target, !read.held)
+    coming = undefined
+    if (opts.replaces?.has(target)) res.replaced++
+    res.written++
+    res.bytes += read.size
+  }
+  try {
+    const entries = readEntries(unpackedSidecar(absolutePath), async entry => {
+      const target = roots && (await placeOf(entry))
+      return target ? (await begun(target)).write : undefined
+    })
+    for await (const read of entries) {
+      const header = !roots
+      await take(read)
+      if (!header) res.done++
+    }
+  } catch (e) {
+    throw Object.assign(e as Error, { filesSoFar: res })
+  } finally {
+    await coming?.part.drop()
+  }
   return res
+}
+
+/** What an entry says it is; an entry that does not say it is what was read of it. */
+const comesOf = (entry: any, read?: EntryRead) => ({ size: typeof entry.size === 'number' ? entry.size : read?.size, sha256: String(entry.sha256 || read?.sha256 || '') })
+
+interface FilesRoot { root: string; wholeTree: boolean }
+
+/** Where a sidecar's files go. Its format names the root (FR-20.21): `-1` holds `docs/`, `-2` the whole upload tree. */
+function rootOf(header: any, orgId: string): FilesRoot {
+  if (header?.format === FILES_SIDECAR_FORMAT_ORG) return { root: resolve(orgUploadDir(orgId)), wholeTree: true }
+  if (header?.format === FILES_SIDECAR_FORMAT) return { root: resolve(orgDocsDir(orgId)), wholeTree: false }
+  throw new Error(`not a ${FILES_SIDECAR_FORMAT} or ${FILES_SIDECAR_FORMAT_ORG} sidecar`)
+}
+
+/** What an entry says of itself is a path, a size and a checksum. */
+const HEAD_BYTES = 64 * 1024
+
+/** What each line of a sidecar says before its content, and how many bytes that content has: nothing of it is decoded, so this is quick. */
+async function* headsOf(source: AsyncIterable<Buffer>): AsyncGenerator<{ entry: any; bytes: number }> {
+  let head: Buffer[] = []
+  let held = 0
+  let length = 0
+  const ended = () => {
+    const text = Buffer.concat(head)
+    const at = text.indexOf(CONTENT)
+    let entry: any = null
+    try {
+      entry = JSON.parse(at === -1 ? text.toString('utf8') : text.toString('utf8', 0, at) + '}')
+    } catch { /* it names no file */ }
+    const bytes = at === -1 ? 0 : Math.max(0, Math.floor((length - at - CONTENT.length - 2) * 3 / 4))
+    head = []
+    held = length = 0
+    return { entry, bytes }
+  }
+  for await (const chunk of source) {
+    for (let at = 0; at < chunk.length;) {
+      const newline = chunk.indexOf(0x0a, at)
+      const piece = chunk.subarray(at, newline === -1 ? chunk.length : newline)
+      if (held < HEAD_BYTES) {
+        head.push(Buffer.from(piece.subarray(0, HEAD_BYTES - held)))
+        held += Math.min(piece.length, HEAD_BYTES - held)
+      }
+      length += piece.length
+      if (newline === -1) break
+      at = newline + 1
+      if (length) yield ended()
+    }
+  }
+  if (length) yield ended()
+}
+
+/**
+ * Throws, in words, where the disk has no room for the files of a bundle (#1744): asked before anything is written. A file that is
+ * there already takes only what it grows by, and the largest is there twice for a moment; where files are only added, one of another
+ * size can need all of it, under a name of its own. `besides`: what the restore writes on that disk before them.
+ *
+ * `keepsReplaced`: answers with the files here whose other bytes the bundle's replace (#1804), which the restore keeps first. `keptIn`: where
+ * a move keeps them; one that an earlier round put there needs no more room. `files`: how many entries the bundle has, where it was read.
+ */
+export async function assertRoomForFiles(absolutePath: string, targetOrgId: string, opts: { onlyMissing?: boolean; besides?: number; keepsReplaced?: boolean; keptIn?: string } = {}): Promise<{ replaced: Array<{ path: string; abs: string }>; files?: number }> {
+  const replaced: Array<{ path: string; abs: string }> = []
+  const free = await uploadsDisk.free()
+  if (free === Infinity && !opts.keepsReplaced) return { replaced }
+  let files = 0
+  const org = resolve(orgUploadDir(targetOrgId))
+  let roots: FilesRoot | undefined
+  let grows = 0
+  let largest = 0
+  for await (const { entry, bytes } of headsOf(unpackedSidecar(absolutePath))) {
+    if (!roots) {
+      roots = rootOf(entry, targetOrgId)
+      continue
+    }
+    files++
+    const target = typeof entry?.path === 'string' ? restoreTarget(roots.root, entry.path, roots.wholeTree) : null
+    const there = target ? await statOrNull(target) : null
+    if (!target || (there && opts.onlyMissing && there.size === entry.size)) continue
+    if (there?.isFile() && opts.keepsReplaced && (there.size !== entry.size || (await shaOf(target)) !== entry.sha256)) {
+      const path = relative(org, target).split(sep).join('/')
+      replaced.push({ path, abs: target })
+      if (!opts.keptIn || !(await statOrNull(join(opts.keptIn, path)))) grows += there.size
+    }
+    grows += opts.onlyMissing ? bytes : Math.max(0, bytes - (there ? there.size : 0))
+    largest = Math.max(largest, bytes)
+  }
+  const room = { needBytes: grows + largest + (opts.besides ?? 0), freeBytes: free, floorBytes: await leftForDatabase() }
+  if (free !== Infinity && room.needBytes > free - room.floorBytes) {
+    throw Object.assign(new Error(`the files of this backup need ${roomSaid(room)}`), { code: 'restore_files_no_room', room })
+  }
+  return { replaced, files }
+}
+
+/** What a files bundle says of itself in its first line, or null where that line is none of ours. */
+function headerOf(line: string): { orgId?: unknown } | null {
+  try {
+    const said = JSON.parse(line)
+    return typeof said?.format === 'string' ? said : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * #1744: throws, in words, for an uploaded files bundle that a restore does not read: one of another organisation than its backup's, or
+ * one that unpacks to more than half of the free disk, whatever it says of itself. Nothing of it is kept in memory.
+ */
+export async function assertUploadedSidecar(absolutePath: string, orgId: string, mayTake?: number): Promise<void> {
+  const room = mayTake ?? await uploadsDisk.free() / 2
+  let head: Buffer | undefined = Buffer.alloc(0)
+  let all = 0
+  for await (const chunk of unpackedSidecar(absolutePath)) {
+    if ((all += chunk.length) > room) throw Object.assign(new Error('its files need more room than this server has free'), { code: 'restore_files_no_room' })
+    if (!head) continue
+    const first = chunk.indexOf(0x0a)
+    head = Buffer.concat([head, first === -1 ? chunk : chunk.subarray(0, first)])
+    if (first === -1 && head.length <= HEAD_BYTES) continue
+    const said = headerOf(head.toString('utf8'))
+    if (!said) throw new Error('it is no files bundle')
+    if (String(said.orgId) !== orgId) throw new Error('it is of another organisation than the backup')
+    head = undefined
+  }
+  if (head) throw new Error('it is no files bundle')
 }
 
 export interface FilesVerifyResult {
@@ -452,14 +852,12 @@ export async function verifyFilesSidecar(
   const root = resolve(config.upload.dir, '.verify')
   let wholeTree: boolean | undefined
   try {
-    for await (const line of iterateSidecarLines(absolutePath, chunk => onDisk.update(chunk))) {
-      let entry: any
-      try {
-        entry = JSON.parse(line)
-      } catch {
+    for await (const read of readEntries(unpackedSidecar(absolutePath, chunk => onDisk.update(chunk)))) {
+      if (!read) {
         res.problems.push('an unparseable line')
         continue
       }
+      const { entry } = read
       if (wholeTree === undefined) {
         if (entry?.format === FILES_SIDECAR_FORMAT_ORG) wholeTree = true
         else if (entry?.format === FILES_SIDECAR_FORMAT) wholeTree = false
@@ -470,7 +868,7 @@ export async function verifyFilesSidecar(
         continue
       }
       const path = typeof entry?.path === 'string' ? entry.path : ''
-      if (!path || typeof entry?.b64 !== 'string') {
+      if (!path || !read.content) {
         res.problems.push(`${path || '(nameless entry)'}: no content`)
         continue
       }
@@ -478,12 +876,11 @@ export async function verifyFilesSidecar(
         res.problems.push(`${path}: a restore would refuse this path`)
         continue
       }
-      const content = Buffer.from(entry.b64, 'base64')
-      if (content.length !== entry.size || createHash('sha256').update(content).digest('hex') !== entry.sha256) {
+      if (read.size !== entry.size || read.sha256 !== entry.sha256) {
         res.problems.push(`${path}: does not match its checksum`)
       }
       res.count++
-      res.contentBytes += content.length
+      res.contentBytes += read.size
     }
   } catch (e: any) {
     res.problems.push(`does not read back: ${e?.message || e}`)

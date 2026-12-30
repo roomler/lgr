@@ -57,6 +57,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   because the person is shared with other orgs and the live row holds the current password and
   `tokenVersion`. A rollback removes only the people that restore added.
 
+- ⚠ **`PUT /user` writes the role, the person and the membership in one transaction** (#1832). A new field of a person or a
+  role is written inside it (`planAdminIdentityEdit().write`, `writeRoleChange`), and what cannot be undone (a session
+  forgotten, a mail, the trail) waits for the commit.
+
 ## Adding someone who already has an account (owner, 2026-12-13)
 
 - `POST /org/:orgId/user/add-existing { email, roleId? }` (`account.service#addExistingMember`, the Users page's

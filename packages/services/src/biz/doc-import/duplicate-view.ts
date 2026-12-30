@@ -3,7 +3,7 @@
  * it by its id and number; a role that does not read documents of that kind is told only that it is here. The document
  * still counts as a duplicate, so it stays out of the pre-selection and is not booked twice.
  */
-import { SUPPLIER_UNSURE, asksWhose } from './dedupe.js'
+import { GOODS_UNSURE, REPLACED_SINCE, SUPPLIER_UNSURE, TAKEN_BACK, asksWhose } from './dedupe.js'
 import { mayRead, mayReadMovements, type ImportActor } from './target-access.js'
 
 /** `dedupe.ts` says more; `docWarningText` has a sentence for this one too. */
@@ -14,6 +14,9 @@ export const DRAFT_HERE = 'import_draft'
 export const UNSURE_HERE = 'import_supplier_unsure'
 /** #1563: the same of a document that is not whole there: to a role that may not read it, whom to ask. */
 export const PART_HERE = 'in the system, but not whole — ask somebody whose role reads this kind of document to look at it'
+
+/** A question about it without its number. */
+const unnamed = (reason: unknown): string => [TAKEN_BACK, GOODS_UNSURE, REPLACED_SINCE].find(q => String(reason ?? '').startsWith(q)) ?? SUPPLIER_UNSURE
 
 /** The duplicate is of the document's own kind: `dedupe.ts` looks for the same type and direction. */
 function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolean {
@@ -29,18 +32,19 @@ function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolea
 export function duplicateFor<T extends Record<string, any>>(user: ImportActor, a: T, target: unknown = a?.target): T {
   if (!a?.duplicate || readsDuplicate(user, target, a.mapped ?? { direction: a.direction })) return a
   // A row of Files says of the duplicate only that there is one, and asks among its warnings.
-  if (typeof a.duplicate !== 'object') return Array.isArray(a.warnings) ? { ...a, warnings: a.warnings.map((w: string) => (asksWhose(w) ? SUPPLIER_UNSURE : w)) } : a
-  return { ...a, duplicate: { reason: asksWhose(a.duplicate.reason) ? SUPPLIER_UNSURE : ALREADY_HERE } }
+  if (typeof a.duplicate !== 'object') return Array.isArray(a.warnings) ? { ...a, hand: undefined, warnings: a.warnings.map((w: string) => (asksWhose(w) ? unnamed(w) : w)) } : a
+  return { ...a, duplicate: { reason: asksWhose(a.duplicate.reason) ? unnamed(a.duplicate.reason) : ALREADY_HERE } }
 }
 
 /** A commit's answer for one document, the same. */
-export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; code?: string; id?: string; ids?: string[]; number?: string }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
+export function duplicateResultFor<T extends { duplicate?: boolean; unfinished?: boolean; code?: string; id?: string; ids?: string[]; number?: string; hand?: unknown }>(user: ImportActor, target: unknown, mapped: any, r: T): T {
   if (!r?.duplicate || readsDuplicate(user, target, mapped)) return r
-  const said: T & { error?: string } = { ...r, error: r.code === UNSURE_HERE ? SUPPLIER_UNSURE : r.unfinished && r.code !== DRAFT_HERE ? PART_HERE : ALREADY_HERE }
+  const said: T & { error?: string } = { ...r, error: r.code === UNSURE_HERE ? unnamed((r as { error?: string }).error) : r.unfinished && r.code !== DRAFT_HERE ? PART_HERE : ALREADY_HERE }
   if (r.code === DRAFT_HERE) { delete said.code; delete said.unfinished }
   delete said.id
   delete said.ids
   delete said.number
+  delete said.hand
   return said
 }
 

@@ -68,76 +68,7 @@
       <!-- FR-20.81 (P3-6d): after a promotion, legal numbering waits for the site's last numbers. -->
       <LastNumbersCard ref="lastNumbersCard" />
       <!-- FR-20.84 (P3-6e): what a replaced server did after the cutoff, as it reached lgrai.app, for review. -->
-      <v-card v-for="ex in fencedExports" :key="ex.id" variant="outlined" class="mb-3" data-test="fenced-export">
-        <v-card-title class="text-subtitle-1 text-wrap">{{ $t('servers.fenced.title', { name: ex.nodeName || nodeName(ex.nodeId) }) }}</v-card-title>
-        <v-card-text>
-          <p class="text-body-2 mb-2">{{ ex.import?.state === 'done' ? $t('servers.fenced.introImported') : $t('servers.fenced.intro') }}</p>
-          <v-chip size="small" :color="ex.state === 'received' ? 'success' : ex.state === 'refused' ? 'error' : 'info'" variant="tonal" class="mb-2" data-test="fenced-state">
-            <template v-if="ex.state === 'received'">{{ $t('servers.fenced.state.received', { when: fmtDate(ex.receivedAt) }) }}</template>
-            <template v-else-if="ex.state === 'refused'">{{ $t('servers.fenced.state.refused') }}</template>
-            <template v-else>{{ $t('servers.fenced.state.receiving', { pct: Math.floor((100 * ex.received) / Math.max(1, ex.size)) }) }}</template>
-          </v-chip>
-          <div v-if="ex.error" class="text-caption text-error mb-2">{{ ex.error }}</div>
-          <template v-if="ex.summary">
-            <div class="text-body-2">{{ $t('servers.fenced.counts', { documents: ex.summary.documents, deleted: ex.summary.deleted, files: ex.summary.files }) }}</div>
-            <div v-if="ex.summary.missingFiles" class="text-caption text-warning">{{ $t('servers.fenced.missingFiles', { n: ex.summary.missingFiles }) }}</div>
-            <v-alert v-if="ex.everything" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-everything">{{ $t('servers.fenced.everything') }}</v-alert>
-            <v-alert v-if="ex.collisions" type="warning" variant="tonal" density="compact" class="my-2" data-test="fenced-collisions">
-              {{ $t('servers.fenced.collisions', { n: ex.collisions }) }}
-            </v-alert>
-            <!-- FR-20.84 (P3-6e): the audited import, asked for here, run by lgrai.app. -->
-            <div class="d-flex align-center flex-wrap ga-2 my-2" data-test="fenced-import">
-              <template v-if="!ex.import">
-                <v-btn v-if="ex.state === 'received'" v-cap="'servers.manage'" color="primary" variant="tonal" size="small" data-test="fenced-import-start" @click="importOpen = ex">{{ $t('servers.fenced.import.action') }}</v-btn>
-              </template>
-              <v-chip v-else-if="ex.import.state !== 'done'" size="small" color="info" variant="tonal" data-test="fenced-import-running">{{ $t('servers.fenced.import.running') }}</v-chip>
-              <template v-else>
-                <v-chip size="small" color="success" variant="tonal" data-test="fenced-import-done">{{ $t('servers.fenced.import.done', { when: fmtDate(ex.import.doneAt) }) }}</v-chip>
-                <span class="text-body-2">{{ $t('servers.fenced.import.counts', importCounts(ex.import.counts)) }}</span>
-              </template>
-              <span v-if="ex.import?.error" class="text-caption text-error">{{ ex.import.error }}</span>
-            </div>
-            <div class="text-subtitle-2 mt-3">{{ $t('servers.fenced.legalTitle') }}</div>
-            <div v-if="!ex.legal.length" class="text-body-2 text-medium-emphasis">{{ $t('servers.fenced.noLegal') }}</div>
-            <v-table v-else density="compact" class="mt-1" data-test="fenced-legal">
-              <thead>
-                <tr>
-                  <th>{{ $t('servers.fenced.number') }}</th>
-                  <th>{{ $t('servers.fenced.type') }}</th>
-                  <th>{{ $t('servers.fenced.date') }}</th>
-                  <th class="text-end">{{ $t('servers.fenced.total') }}</th>
-                  <th>{{ $t('servers.fenced.onGlobalLabel') }}</th>
-                  <th v-if="ex.import">{{ $t('servers.fenced.import.label') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="l in ex.legal" :key="l.id" :data-test="'fenced-' + l.onGlobal">
-                  <td>{{ l.number || '—' }}</td>
-                  <td>{{ docTypeLabel(l.type) }}</td>
-                  <td>{{ fmtDate(l.issueDate, true) }}</td>
-                  <td class="text-end">{{ l.total ?? '' }} {{ l.currency ?? '' }}</td>
-                  <td>
-                    <v-chip size="x-small" :color="{ collision: 'error', same_id: 'info', same: undefined, absent: 'success' }[l.onGlobal]" variant="tonal">
-                      {{ $t(`servers.fenced.onGlobal.${l.onGlobal}`, { number: l.collidesWith?.number ?? '' }) }}
-                    </v-chip>
-                  </td>
-                  <td v-if="ex.import" :data-test="'fenced-outcome-' + (l.imported?.outcome ?? 'pending')">
-                    <template v-if="l.imported">
-                      <v-chip size="x-small" :color="l.imported.outcome === 'imported' ? 'success' : l.imported.outcome === 'failed' ? 'error' : 'warning'" variant="tonal">
-                        {{ $t(`servers.fenced.outcome.${l.imported.outcome}`) }}
-                      </v-chip>
-                      <div v-if="l.imported.outcome !== 'imported' && l.imported.reason" class="text-caption text-medium-emphasis">
-                        {{ te(`servers.fenced.reason.${l.imported.reason}`) ? $t(`servers.fenced.reason.${l.imported.reason}`) : l.imported.reason }}
-                      </div>
-                    </template>
-                  </td>
-                </tr>
-              </tbody>
-            </v-table>
-            <div v-if="ex.summary.legalTruncated" class="text-caption text-medium-emphasis mt-1">{{ $t('servers.fenced.truncated', { total: formatNumber(ex.summary.byColl?.invoices) }) }}</div>
-          </template>
-        </v-card-text>
-      </v-card>
+      <FencedExports ref="fencedExports" :node-name="nodeName" />
       <!-- FR-20.72 (P3-4a): the org's address on the internet, through lgrai.app. -->
       <v-card v-if="address" variant="outlined" class="mb-3" data-test="org-address">
         <v-card-title class="text-subtitle-1">{{ $t('servers.address.title') }}</v-card-title>
@@ -380,26 +311,6 @@
       </v-card>
     </v-dialog>
 
-    <!-- ── Bring a fenced export into the books (FR-20.84) ───────────────────────────────────── -->
-    <v-dialog :model-value="!!importOpen" max-width="560" @update:model-value="v => { if (!v) importOpen = null }">
-      <v-card v-if="importOpen">
-        <v-card-title class="text-wrap">{{ $t('servers.fenced.import.title', { name: importOpen.nodeName || nodeName(importOpen.nodeId) }) }}</v-card-title>
-        <v-card-text>
-          <p class="text-body-2 mb-2">{{ $t('servers.fenced.import.intro') }}</p>
-          <ul class="text-body-2 ps-4">
-            <li>{{ $t('servers.fenced.import.kept') }}</li>
-            <li>{{ $t('servers.fenced.import.booked') }}</li>
-            <li>{{ $t('servers.fenced.import.left') }}</li>
-          </ul>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn @click="importOpen = null">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="primary" :loading="importBusy" data-test="fenced-import-confirm" @click="startImport">{{ $t('servers.fenced.import.confirm') }}</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
-
     <!-- ── Promote lgrai.app's copy (FR-20.81): evidence, not a confirmation ───────────────── -->
     <v-dialog v-model="promoteOpen" max-width="620">
       <v-card>
@@ -566,6 +477,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
 import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
+import FencedExports from './FencedExports.vue'
 import LastNumbersCard from './LastNumbersCard.vue'
 import MoveBackWaiting from './MoveBackWaiting.vue'
 import MirrorCopy from './MirrorCopy.vue'
@@ -681,7 +593,7 @@ async function load() {
   void loadMove()
   void loadMirror()
   void loadAddress()
-  void loadFencedExports()
+  void fencedExports.value?.load()
   loading.value = true
   try {
     const { data } = await httpClient.get(base(), { params: { size: 100, ...(includeRevoked.value ? { includeRevoked: 'true' } : {}) } })
@@ -911,75 +823,7 @@ async function startReseed() {
 // ── The site's last numbers, after a promotion (FR-20.81): LastNumbersCard loads itself ──────
 const lastNumbersCard = ref<InstanceType<typeof LastNumbersCard> | null>(null)
 
-// ── What a replaced server did after the cutoff (FR-20.84, P3-6e) ────────────────────────────
-interface FencedLegal {
-  id: string
-  number?: string
-  type?: string
-  issueDate?: string
-  total?: number
-  currency?: string
-  onGlobal: 'absent' | 'same' | 'same_id' | 'collision'
-  collidesWith?: { number: string }
-  imported?: { outcome: 'imported' | 'skipped' | 'failed'; reason?: string; detail?: string }
-}
-interface FencedExportRow {
-  id: string
-  nodeId: string
-  nodeName: string | null
-  import: { state: 'requested' | 'running' | 'done'; requestedAt: string | null; doneAt: string | null; counts: Record<string, number> | null; error: string | null } | null
-  state: 'receiving' | 'received' | 'refused'
-  size: number
-  received: number
-  receivedAt: string | null
-  /** #1681: it holds every document of the org; a deletion may be missing from it. */
-  everything?: boolean
-  error: string | null
-  summary: { documents: number; deleted: number; files: number; missingFiles: number; byColl?: Record<string, number>; legalTruncated: boolean } | null
-  legal: FencedLegal[]
-  collisions: number
-}
-const fencedExports = ref<FencedExportRow[]>([])
-const fmtDate = (v?: string | null, day = false) => (v ? (day ? formatDate(v) : formatDateTime(v)) : '—')
-const docTypeLabel = (type?: string) => (type && te(`invoicing.docType.${type}`) ? t(`invoicing.docType.${type}`) : (type ?? ''))
-
-let fencedTimer: ReturnType<typeof setTimeout> | null = null
-async function loadFencedExports() {
-  try {
-    fencedExports.value = (await httpClient.get(`${moveBase()}/fenced-exports`)).data.exports ?? []
-  } catch {
-    fencedExports.value = []
-  }
-  // While an import runs, its outcomes come in: look again until it is done.
-  if (fencedTimer) clearTimeout(fencedTimer)
-  fencedTimer = fencedExports.value.some(e => e.import && e.import.state !== 'done') ? setTimeout(loadFencedExports, 4000) : null
-}
-onUnmounted(() => {
-  if (fencedTimer) clearTimeout(fencedTimer)
-})
-
-/** The import's counts as three numbers: in the books, left for a person, not booked. */
-function importCounts(counts: Record<string, number> | null) {
-  const sum = (prefix: string) => Object.entries(counts ?? {}).filter(([k]) => k === prefix || k.startsWith(`${prefix}:`)).reduce((n, [, v]) => n + v, 0)
-  return { imported: sum('imported'), skipped: sum('skipped'), failed: sum('failed') }
-}
-
-const importOpen = ref<FencedExportRow | null>(null)
-const importBusy = ref(false)
-async function startImport() {
-  if (!importOpen.value) return
-  importBusy.value = true
-  try {
-    fencedExports.value = (await httpClient.post(`${moveBase()}/fenced-exports/${importOpen.value.id}/import`, {})).data.exports ?? fencedExports.value
-    importOpen.value = null
-    showSnackbar(t('servers.fenced.import.started'), 'success')
-    void loadFencedExports()
-  } catch (e: any) {
-    showSnackbar(e?.response?.data?.message ?? t('common.operationFailed'), 'error')
-  } finally {
-    importBusy.value = false
-  }
-}
+const fencedExports = ref<InstanceType<typeof FencedExports> | null>(null)
 
 async function openMoveBack(item: ServerRow) {
   moveTarget.value = item

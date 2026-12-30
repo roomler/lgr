@@ -94,17 +94,11 @@ describe('a stored movement restored from Pending Changes reads its state first 
   const PACKAGES = resolve(import.meta.dir, '../../..')
   const view = readFileSync(join(PACKAGES, 'web/src/modules/inventory/views/MovementFormView.vue'), 'utf8').replace(/\r\n/g, '\n')
 
-  it('the page reads the movement\'s state before it restores, and the read assigns no field of the form', () => {
+  it('the page reads the movement before a kept edit goes over it, and restores nothing it could not read (#1808)', () => {
     const mount = view.slice(view.lastIndexOf('onMounted(async () => {'))
-    const reads = mount.indexOf('if (isEdit.value && route.query.restore && !(await fetchItem({ stateOnly: true }))) return')
+    const reads = mount.indexOf('if (isEdit.value && !(await fetchItem())) return')
     expect(reads).toBeGreaterThan(-1)
     expect(reads).toBeLessThan(mount.indexOf('tryRestore()'))
-    // The state is taken, and a state-only read returns before the form's fields are assigned.
-    const item = view.slice(view.indexOf('async function fetchItem('))
-    const stateOnly = item.indexOf('if (opts?.stateOnly) return true')
-    expect(item.indexOf('movement.value = movementStateOf(detail, viewer)')).toBeLessThan(stateOnly)
-    expect(item.indexOf('bookedLoaded(detail)')).toBeLessThan(stateOnly)
-    expect(item.slice(0, stateOnly)).not.toMatch(/form\.value/)
   })
 
   it('what it reads makes a restored completed movement read-only, its partner alone saved', () => {

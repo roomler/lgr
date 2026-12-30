@@ -67,6 +67,15 @@ const ROWS: Row[] = [
   ['averageUnknown', /^(?<number>.+): the average cost of these articles could not be put back, check it: (?<names>[^]+)$/],
   // `files/doc-claim.ts`: two people at one document of Files at once.
   ['documentBusy', /^(?<number>.+) is being booked, reconciled or removed right now — it is free again when that is done, by (?<until>.+) at the latest$/],
+  // `files/doc-delete.service.ts#newerStays`
+  ['documentNewer', /^(?<number>.+): a newer version of it was uploaded meanwhile, and stays as a document that is not booked$/],
+  // `files/doc-delete.service.ts`, #1818: what a removal left standing, what became of its file, and a sale that cannot come again.
+  ['documentNewerBooked', /^(?<number>.+): a newer version of it was uploaded meanwhile, and stays; what was booked before was not taken back$/],
+  ['fileDamaged', /^(?<number>.+): its file was damaged, and is in the trash folder as it was$/],
+  ['fileNotTrashed', /^(?<number>.+): file bytes could not be moved to the trash folder$/],
+  ['numberStaysTaken', /^(?<number>.+): it is voided and keeps its number, so this document cannot be imported again$/],
+  // `doc-import/persist.ts#numberTaken`
+  ['numberTaken', /^a voided document has the number (?<number>.+), and a voided number is not given again$/],
   ['documentLate', /^(?<number>.+): this took longer than a document is held for one person — nothing was booked$/],
   // `transaction.ts#TransactionContendedError`, and as a removal says it, under the document's number.
   ['stockBusy', /^The same records were changed by others all the while\. Nothing was saved: try again$/],
@@ -101,6 +110,27 @@ const ROWS: Row[] = [
   // #1700: one of its number is here, and nobody can tell whose, or whether it is this one; the last where its number is not said.
   ['supplierUnsure', /^a document with this number is here, and it could not be told whether its supplier is the same(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
   ['paperUnsure', /^a document with this number is here, and it may be this same paper(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1714: the booking of the file's own row, moved to another supplier or given another number by a person since.
+  ['ownUnsure', /^an earlier version of this file is booked, and what it booked says something else now(?:: (?<differs>[a-z ,]+?))? (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1763: a person entered such a delivery in Movements; the first where nothing differs from the paper.
+  ['handAlike', /^a delivery entered by hand has this number, and it may be this same one (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['handUnsure', /^a delivery entered by hand has this number, and it may be this same one: (?<differs>[a-z ,]+?) (?:\(|— )(?<number>[^)]+)\)?$/],
+  // #1818: its booking was taken back in Movements; or taken back, and its goods are in stock by another way; or a file lost to one that a person voided since.
+  // Where the number is not said: `…Here`.
+  ['takenBack', /^booked before, and taken back by hand (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['goodsByOther', /^its booking was taken back, and there are the same goods by another movement (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['takenBackHere', /^(?:booked before, and taken back by hand|its booking was taken back, and there are the same goods by another movement)$/],
+  ['replacedSince', /^replaced by another booking, which was voided or changed since (?:\(|— )(?<number>[^)]+)\)?$/],
+  ['replacedSinceHere', /^replaced by another booking, which was voided or changed since$/],
+  // `files/doc-keep.ts`: why a paper is not kept with a delivery entered by hand, or not let go of; and what a removal leaves.
+  ['handGone', /^the delivery entered by hand was changed or taken back since/],
+  ['handDraft', /^the delivery entered by hand is not confirmed/],
+  ['handBooked', /^this document has booked something already$/],
+  ['handReconciled', /^a difference was booked for this document since/],
+  ['handNone', /^this document is not kept with a delivery entered by hand$/],
+  // #1770: `doc-keep.ts#partDraftWarning`, in the plan of a difference: the rest of the paper may be a draft.
+  ['handPartDraft', /^(?<number>.+): entered by hand with this number, and not confirmed$/],
+  ['handStays', /^(?<number>.+): entered by hand, it stays as it is$/],
   ['supplierUnsureHere', /^a document with this number is here, and it could not be told whether its supplier is the same$/],
   // #1563, `doc-import/standing.ts`: what is in the system and not whole, in the review and in the import's answer.
   ['partDraft', /^imported as a draft, its goods have not moved (?:\(|— )(?<number>[^)]+)\)?$/],
@@ -127,14 +157,20 @@ export function warningKey(warning: string): { key: string; params: Record<strin
 }
 
 /** #1700: the review asks whose document this is: it is not said to be in the system already. */
-export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:supplier|paper)Unsure/.test(warningKey(w)?.key ?? ''))
+export const asksSupplier = (warnings: string[] | null | undefined): boolean => !!warnings?.some(w => /^(?:(?:supplier|paper|own|hand)(?:Unsure|Alike)|takenBack|goodsByOther|replacedSince)/.test(warningKey(w)?.key ?? ''))
+
+/** #1764: what the import would ask of an analysed document, in the words it would refuse it with; null where it asks nothing. */
+export function questionOf(a: { duplicate?: { reason: string; number?: string } | null } | null | undefined): string | null {
+  const said = a?.duplicate && `${a.duplicate.reason}${a.duplicate.number ? ` (${a.duplicate.number})` : ''}`
+  return said && asksSupplier([said]) ? said : null
+}
 
 /** What differs between the two papers of such a question, or is not known (`dedupe.ts#senders`): its words are under `docImport.differs`. */
 const DIFFERS: Record<string, string> = {
   'supplier guessed': 'supplierGuessed', 'supplier not read': 'supplierNotRead', 'supplier not on file': 'supplierNotOnFile', 'no supplier in the system': 'noSupplierHere',
   'supplier name': 'supplierName', 'company number': 'companyNumber', 'the supplier twice on file': 'supplierTwice', 'no supplier number in the system': 'noNumberHere',
   'the number in the system is another': 'numberChanged',
-  'number as written': 'zeros', date: 'date', total: 'total', goods: 'goods',
+  'number as written': 'zeros', date: 'date', total: 'total', goods: 'goods', prices: 'prices', warehouse: 'warehouse', 'not confirmed': 'notConfirmed',
 }
 export const DIFFERS_WORDS = DIFFERS
 
@@ -176,10 +212,11 @@ export function refusedText(r: { refused?: string; reference?: string; guessed?:
 }
 
 /** Why a reconcile that was to book booked nothing (`doc-reconcile.service.ts`), or null: a cost the role is not shown (#1593), or lines not read. */
-export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number; otherStore?: { booked: string; named: string } }, t: (key: string, params: Record<string, any>) => string): string | null {
+export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number; otherStore?: { booked: string; named: string }; others?: Array<{ whose: string | null }> }, t: (key: string, params: Record<string, any>) => string): string | null {
   // Its own sentence: there is no import to repeat, and what is booked is the difference.
   if (r.refused === 'no_cost') return `${r.reference ? `${r.reference}: ` : ''}${t('files.reconcile.noCost', {})}`
   if (r.refused) return refusedText(r, t)
-  if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}), duplicate: t('files.batch.allowDuplicate', {}) })
+  if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}) })
+  if (r.blocked && r.others?.some(o => !o.whose)) return t('files.reconcile.whoseFirst', {})
   return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
 }

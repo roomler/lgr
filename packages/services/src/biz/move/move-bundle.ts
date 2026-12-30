@@ -243,7 +243,11 @@ export async function* readMoveBundle(path: string): AsyncGenerator<BundleItem, 
   let header = false
   let section: 'docs' | 'people' | 'credentials' = 'docs'
   let coll: string | null = null
-  for await (const line of splitLines(createReadStream(path).pipe(zlib.createZstdDecompress()))) {
+  const file = createReadStream(path)
+  const unzipped = zlib.createZstdDecompress()
+  // ⚠ `pipe` does not hand a read error on.
+  file.on('error', e => unzipped.destroy(e))
+  for await (const line of splitLines(file.pipe(unzipped))) {
     if (!line) continue
     if (!header) {
       const h = JSON.parse(line)

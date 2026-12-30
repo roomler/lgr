@@ -22,6 +22,7 @@
         </template>
         <div v-else class="text-body-1">{{ $t('invoicing.cascade.nothing') }}</div>
         <div v-if="stagedLost" class="text-body-2 text-warning mt-3">{{ $t('invoicing.cascade.stagedLost') }}</div>
+        <div v-else-if="unsavedLost" class="text-body-2 text-warning mt-3" data-testid="cascade-unsaved">{{ $t('invoicing.cascade.unsavedLost') }}</div>
       </v-card-text>
       <!-- As the reservation's release: „Не" keeps the order, the other button says what happens to it. -->
       <v-card-actions>
@@ -52,6 +53,8 @@ defineProps<{
   error?: string
   /** Reservation changes staged on the order go with it (the supplier-order form). */
   stagedLost?: boolean
+  /** #1808: what is on the screen is not saved, and goes with the order. */
+  unsavedLost?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; confirm: [] }>()
 </script>

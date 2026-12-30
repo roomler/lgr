@@ -18,6 +18,12 @@ export interface KeptCloudLeftRow {
   detail?: string | null
 }
 
+export interface KeptTally { broughtIn: number; here: number; person: number; notBooked: number; nobody: number }
+
+/** A run's numbers in one line. ⚠ A sale booked in part is in the books and a person's, never "not booked". */
+export const keptCounts = (y: KeptTally, t: (key: string, params: Record<string, unknown>) => string): string =>
+  t('serverStatus.kept.counts', { imported: y.broughtIn + y.here, skipped: y.person, failed: y.notBooked })
+
 /** A run as the listing answers it. `ended` is a stop for good before it finished; its `code` and `error` say why. */
 export interface KeptCloudRun {
   runId: string
@@ -26,6 +32,8 @@ export interface KeptCloudRun {
   doneAt?: string | null
   endedAt?: string | null
   counts?: Record<string, number> | null
+  /** The counts by whose each document is, as the server sums them (`tallyOf`). */
+  tally?: KeptTally | null
   error?: string | null
   code?: string | null
   left?: KeptCloudLeftRow[] | null

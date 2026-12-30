@@ -272,18 +272,19 @@ function keepTypedAlias() {
   aliasText.value = ''
 }
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'invoicing',
   entityType: 'contact',
   icon: 'mdi-contacts',
   getFormData: () => ({ ...form }),
   getPreviewFields: () => [
-    { label: t('invoicing.companyName'), value: form.companyName },
-    { label: t('common.type'), value: form.type },
+    { label: t('invoicing.companyName'), value: form.companyName || `${form.firstName} ${form.lastName}` },
+    { label: t('invoicing.taxNumber'), value: form.taxNumber || form.registrationNumber || form.vatNumber },
   ],
   setFormData: (data) => Object.assign(form, data),
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadContact(), read: async () => (await getContact(route.params.id as string)).contact }, // #1808
 })
 
 /** The contact that already holds the number typed (#1502): the save was refused over it. */
@@ -441,6 +442,7 @@ async function handleSubmit() {
   loading.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return
       await updateContact(route.params.id as string, buildContactPayload(form, 'update'))
     } else {
       // The shared builder (`ui-shared/composables/contact-payload`) writes the schema's fields; the form's type select
@@ -460,11 +462,11 @@ async function handleSubmit() {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
   if (isEdit.value) {
     fetchSummary()
     await loadContact()
   }
+  tryRestore()
 })
 
 /** The contact, read into the form; a failure is said by the form, with Back and Retry (FR-31.6). */
@@ -472,6 +474,7 @@ async function loadContact() {
   loadStarted()
   try {
     const { contact } = await getContact(route.params.id as string)
+    noteRead(contact)
     await markLoaded(() => {
       Object.assign(form, {
         companyName: contact.companyName || '',

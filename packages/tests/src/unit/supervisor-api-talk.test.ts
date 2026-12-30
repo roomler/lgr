@@ -20,12 +20,12 @@ const RECORDED = {
   oldestApi: '0.1.18',
   /** What the API answers on its control socket. */
   answered: [
-    'GET /fiscal', 'GET /moves', 'GET /replication', 'GET /setup', 'GET /status', 'GET /work', 'POST /backup', 'POST /drain', 'POST /drain/end',
+    'GET /fiscal', 'GET /moves', 'GET /replication', 'GET /setup', 'GET /status', 'GET /work', 'POST /backup', 'POST /backup/room', 'POST /drain', 'POST /drain/end',
     'POST /migrations/release', 'POST /replication/blob', 'POST /replication/page', 'POST /replication/resend', 'POST /serve', 'POST /stop',
   ],
   /** What the supervisor asks there, with the words of the question. */
   asked: [
-    '/backup', '/drain', '/drain/end', '/fiscal', '/migrations/release', '/moves', '/replication/blob', '/replication/page', '/replication/resend',
+    '/backup', '/backup/room?peak={peak}&stays={stays}', '/drain', '/drain/end', '/fiscal', '/migrations/release', '/moves', '/replication/blob', '/replication/page', '/replication/resend',
     '/serve?gone={}', '/setup', '/status', '/stop', '/stop?onlyIfIdle=1', '/work',
   ],
   /** What the supervisor puts into the environment of the API. */

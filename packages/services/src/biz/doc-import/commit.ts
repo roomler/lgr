@@ -6,6 +6,7 @@
  * one failed and why. That was the single biggest gap in the old batch importer, which
  * collected per-item errors into an array nothing ever read.
  */
+import { errorWords } from '../duplicate-words.js'
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { seesCosts } from 'config/access'
 import { grantOf } from '../access/evaluate.js'
@@ -27,7 +28,7 @@ import { withoutAmounts } from './cost-view.js'
 import { analysisOf, withWithheldCosts } from './withheld-costs.js'
 import { validateReservationLineRefs } from '../document/document-checks.js'
 import { guessedRefusal, itemRefusal, mayReadMovements, type DocumentRefusal, type ImportActor, type RefusedPart } from './target-access.js'
-import type { ImportTarget, MappedInvoice, MappedMovement } from './types.js'
+import type { HandDelivery, ImportTarget, MappedInvoice, MappedMovement } from './types.js'
 
 export interface CommitItemOptions {
   /** Issue the document immediately after creating it (batch "convert now"). */
@@ -56,6 +57,8 @@ export interface CommitItem {
   fileId?: string
   /** `AnalyzeItem.booked`. */
   booked?: unknown[]
+  /** `Own.another`. */
+  another?: string[]
   mapped: MappedInvoice | MappedMovement | Record<string, any>
   /** A correction's second movement — booked alongside `mapped`. */
   extraMovements?: MappedMovement[]
@@ -79,6 +82,11 @@ export interface CommitResult {
   createdProductIds?: string[]
   /** Refused because the document is already in the system; `id`/`number` name the one that is. */
   duplicate?: boolean
+  /** #1763: with `duplicate`: the deliveries entered by hand that may be this one. */
+  hand?: HandDelivery[]
+  /** #1763: the file is kept with the delivery entered by hand `id`, and nothing was booked; `differs`: the paper says something else than it. */
+  kept?: boolean
+  differs?: boolean
   /** #1563: with `duplicate`: what is in the system is not whole, and an import cannot finish it. `error` says what is missing. */
   unfinished?: boolean
   /** Set when the document was recognised as a складова-разписка conversion and moved no stock. ⚠ It holds the note's number: only to a role that reads stock documents. */
@@ -123,7 +131,7 @@ async function lookBefore(orgId: string, userId: string, target: ImportTarget, i
   const { hit, ids } = found
   // Flagged, not just worded: a caller has to tell "this document is already in the system"
   // apart from a real failure without matching on the message.
-  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(found.is === 'unfinished' ? { unfinished: true, code: asksWhose(hit.reason) ? UNSURE_HERE : target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
+  return { refused: { fileId: item.fileId, ok: false, duplicate: true, id: hit.id, ids, number: hit.number, error: `${hit.reason} — ${hit.number}`, ...(hit.hand ? { hand: hit.hand } : {}), ...(found.is === 'unfinished' ? { unfinished: true, code: asksWhose(hit.reason) ? UNSURE_HERE : target !== 'movement' && hit.status === 'draft' ? DRAFT_HERE : 'import_unfinished' } : {}) } }
 }
 
 async function commitInvoice(
@@ -309,7 +317,7 @@ export async function commitDocuments(
       const run = (hold?: Hold) => commitOne(orgId, by, target, item, costs, async (session) => { await hold?.(session); await alsoHeld?.(session) })
       out.push(key ? await withImportClaim(orgId, key, run) : await run())
     } catch (e: any) {
-      out.push({ fileId: items[i].fileId, ok: false, ...(e instanceof ImportBusyError ? { code: e.code } : {}), error: String(e?.message || e) })
+      out.push({ fileId: items[i].fileId, ok: false, ...(e instanceof ImportBusyError ? { code: e.code } : {}), error: errorWords(e) })
     }
   }
   await onProgress?.(items.length, items.length, 'Commit complete')

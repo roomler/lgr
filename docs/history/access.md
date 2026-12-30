@@ -855,3 +855,8 @@ A clock set forward by 20 s or more answered every org route 403 `no_role` for u
 - Tests: `role-unread.flow.test.ts` (each door), `clock-forward.flow.test.ts` (20 s, 3 min, 1 h; a database really away),
   `unit/access-not-available.test.ts` (the page waits), `unit/refusal-words.test.ts`. `till-sells`, `issue-day-in-org-zone` and `report-org-day` stamped
   the heartbeat by hand when they moved the clock, and do not any more.
+
+## A person's edit is saved whole or not at all (2026-12-29, #1832)
+
+- ⚠ **`PUT /user` writes the role, the person and the membership in one transaction** (#1832). Before, a taken user name was
+  refused after the address, the name, the password and the role were saved. The whole of #1832: [`platform.md`](platform.md).

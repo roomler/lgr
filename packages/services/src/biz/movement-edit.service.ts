@@ -28,13 +28,15 @@ import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { InventoryCount, Org, PostingJob, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
+import { averagesAround, keepFound } from './average-history.js'
+import { saysItsReturn } from './goods-back-cost.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { costsOfLines, costUnknown, type FormLine } from './doc-import/form-costs.js'
 import { movementExternalSides } from './external-warehouses.js'
 import { claimedAsRead, endedHolderRefusal, finishReleaseOf, movementHolder, type EndedHolderRefusal } from './movement-holder.service.js'
 import { articlePrices, priceTakeChanges, pricesAtEdit } from './movement-prices.service.js'
-import { mirrorLines, type ReversalShape } from './movement-revert.service.js'
+import { atTheAverage, mirrorLines, type ReversalShape } from './movement-revert.service.js'
 import { postingKeyOf } from './postings/posting-rules.js'
 import { inTransaction } from './transaction.js'
 import { bookLines } from './warehouse.service.js'
@@ -111,6 +113,8 @@ export interface BookedMovementEditOptions {
    * stays as posted, as the document's own does after an edit (`invoicing.md`, Draft+Issued Invoice Numbering).
    */
   forDocument?: string
+  /** #1782: with `forDocument`, what the goods cost moved (a discount of their bill) though the lines read the same: booked again. */
+  recost?: boolean
 }
 
 /** The marker an import writes into `notes` (`doc-import`), which is also what keeps it from booking a document twice. */
@@ -329,6 +333,14 @@ export async function editBookedMovement(
       if (!l.expiryDate && was.expiryDate) l.expiryDate = was.expiryDate
       if (!l.serialNumbers?.length && was.serialNumbers?.length) l.serialNumbers = was.serialNumbers
     }
+    // #1826: goods a line below zero brought back keep what they came back at, else every save would ask again what they cost.
+    if (original.type === 'dispatch') {
+      for (const l of lines) {
+        const was = l.quantity < 0 && !lines.some(o => o.quantity > 0 && String(o.productId) === String(l.productId))
+          ? original.lines.find(o => o.quantity < 0 && String(o.productId) === String(l.productId) && saysItsReturn(o)) : undefined
+        if (was) Object.assign(l, { resolvedUnitCost: was.resolvedUnitCost, costingMethod: was.costingMethod })
+      }
+    }
     if (opts.keepCosts) {
       const type = original.type
       const booked = { type, fromWarehouseId: bookedFrom, toWarehouseId: bookedTo, ...await movementExternalSides(orgId, { fromWarehouseId: bookedFrom, toWarehouseId: bookedTo }) }
@@ -343,7 +355,7 @@ export async function editBookedMovement(
         l.totalCost = round2(Number(l.quantity) * l.unitCost)
       }
     }
-    const linesChanged = lineKey(lines) !== lineKey(original.lines.map(cleanLine))
+    const linesChanged = opts.recost === true || lineKey(lines) !== lineKey(original.lines.map(cleanLine))
     const restock = sidesChanged || linesChanged
 
     if (original.inventoryCountId && sidesChanged) {
@@ -371,6 +383,7 @@ export async function editBookedMovement(
       // lines go back at the costs they moved at (`mirrorLines`, `reversalOf` set for `restoreAverage`). For a movement
       // that fits its type this is the revert's mirror; one that does not (historic, FR-22.31b) is undone as it was
       // booked, never as its type says. No document is made.
+      const taken = await averagesAround(orgId, original, () => true, session)
       const base = { id: original.id, orgId, movementNumber, date: original.date }
       const inverse: ReversalShape = {
         type: original.type, negate: false,
@@ -380,14 +393,19 @@ export async function editBookedMovement(
       if (inverse.fromWarehouseId || inverse.toWarehouseId) {
         await bookLines({
           ...base, type: original.type, fromWarehouseId: inverse.fromWarehouseId, toWarehouseId: inverse.toWarehouseId,
-          lines: await mirrorLines(orgId, original, inverse, session), reversalOf: String(original.id),
+          lines: atTheAverage(await mirrorLines(orgId, original, inverse, session), original, taken), reversalOf: String(original.id),
         } as IStockMovement, r, undefined, session)
       }
       // The new lines, as a confirm books them.
       booked = await bookLines({
         ...base, type: original.type, date: edit.date ? new Date(edit.date) : original.date,
         fromWarehouseId: from ? String(from) : undefined, toWarehouseId: to ? String(to) : undefined, lines,
-      } as IStockMovement, r, undefined, session)
+      } as IStockMovement, r, { keepsLevel: from ? false : opts.forDocument ? true : original.type === 'receipt' ? 'byHand' : false }, session)
+      // #1822: as if the goods had come in so from the start.
+      if (!sidesChanged) {
+        booked.lines = keepFound(booked.lines, original)
+        await taken.settle({ lines: booked.lines })
+      }
 
       if (!mayGoNegative) {
         const after = await levelsOf(orgId, warehouseIds, productIds, session)

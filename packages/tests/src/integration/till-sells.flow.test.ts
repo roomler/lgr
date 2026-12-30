@@ -917,6 +917,89 @@ describe('row 93: the latest word of each kind', () => {
     expect(row).toMatchObject({ appVersion: '0.3.0', os, hostname: 'TILL-NOW', capabilities: { fiscalBridge: true, serialPorts: ['COM3'] } })
   })
 
+  // #1745: all that a report says is kept in one write with its number. Its process may stand still at any moment after.
+  it('an older report that stalls after it was kept takes back nothing the newer one said', async () => {
+    const w = await world()
+    const put = (body: Record<string, unknown>) => app.handle(new Request('http://localhost/api/desktop/v1/self', {
+      method: 'PUT', headers: { authorization: `Bearer ${w.tillA.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ clientTime: new Date(clock).toISOString(), ...body }),
+    })).then(async (r: Response) => ({ status: r.status, body: (await r.json()) as any }))
+    const since = new Date(clock).toISOString()
+    /** `older` stands still from the moment its number is kept until `newer` is answered. */
+    const pass = async (older: Record<string, unknown>, newer: Record<string, unknown>) => {
+      const updateOne = Desktop.updateOne.bind(Desktop)
+      let goOn!: () => void
+      let kept!: () => void
+      const released = new Promise<void>(r => { goOn = r })
+      const isKept = new Promise<void>(r => { kept = r })
+      let stalled = false
+      ;(Desktop as any).updateOne = (filter: any, update: any, ...rest: any[]) => {
+        const written = (updateOne as any)(filter, update, ...rest)
+        if (stalled || !update?.$set?.['lastPresence.report']) return written
+        stalled = true
+        return Promise.resolve(written).then(async (res: unknown) => { kept(); await released; return res })
+      }
+      try {
+        const first = put(older)
+        await isKept
+        await at(clock - T0 + 1_000)
+        const second = await put(newer)
+        expect(second).toMatchObject({ status: 200, body: { ok: true } })
+        expect(second.body.older).toBeUndefined()
+        goOn()
+        expect((await first).status).toBe(200)
+        return second.body
+      } finally {
+        goOn()
+        ;(Desktop as any).updateOne = updateOne
+      }
+    }
+    const row = async (): Promise<any> => Desktop.findById(w.tillA.desktopId).lean()
+
+    // A wait that begins, and the way back that goes.
+    await pass(
+      { seq: 1, appVersion: '0.3.0', updateWait: null, wayBackTo: '0.2.0' },
+      { seq: 2, appVersion: '0.3.0', updateWait: { version: '0.4.0', since, startInstall: true }, wayBackTo: null },
+    )
+    expect((await row()).lastPresence.updateWait).toMatchObject({ version: '0.4.0', startInstall: true })
+    expect((await row()).lastPresence.wayBackTo).toBeUndefined()
+    // And a wait that ends, the way back there again.
+    await pass(
+      { seq: 3, appVersion: '0.3.0', updateWait: { version: '0.4.0', since }, wayBackTo: null },
+      { seq: 4, appVersion: '0.3.0', updateWait: null, wayBackTo: '0.2.0' },
+    )
+    expect((await row()).lastPresence.updateWait).toBeUndefined()
+    expect((await row()).lastPresence.wayBackTo).toBe('0.2.0')
+
+    // What the newer one says of an update that crashed, which the till is told it need not say again.
+    await Desktop.updateOne({ _id: w.tillA.desktopId }, { $set: { updateRecovery: { kind: 'rolled_back', version: '0.3.0', reportedAt: new Date(clock) } } })
+    const told = await pass(
+      { seq: 5, appVersion: '0.3.0' },
+      { seq: 6, appVersion: '0.3.0', updateRecovery: { kind: 'crash_loop', version: '0.3.0', failedStarts: 3 } },
+    )
+    expect(told.updateRecovery).toBe('received')
+    expect((await row()).updateRecovery).toMatchObject({ kind: 'crash_loop', version: '0.3.0' })
+    // The version an older report said it had left, and runs after all.
+    await Desktop.updateOne({ _id: w.tillA.desktopId }, { $set: { 'lastPresence.leftVersion': '0.3.0' } })
+    await put({ seq: 7, appVersion: '0.3.0' })
+    expect((await row()).lastPresence.leftVersion).toBeUndefined()
+  })
+
+  it('an older report still says that its till was heard, and brings what an update owes; what waits it does not say', async () => {
+    const w = await world()
+    const put = (body: Record<string, unknown>) => app.handle(new Request('http://localhost/api/desktop/v1/self', {
+      method: 'PUT', headers: { authorization: `Bearer ${w.tillA.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ appVersion: '0.3.0', ...body }),
+    })).then(async (r: Response) => (await r.json()) as any)
+    await put({ seq: 5, updateWait: null, wayBackTo: '0.2.0' })
+    await at(1_000)
+    const late = await put({ seq: 4, updateWait: { version: '0.4.0', since: new Date(clock).toISOString() }, updateRecovery: { kind: 'crash_loop', version: '0.3.0', failedStarts: 3 } })
+    expect(late).toMatchObject({ older: true, updateRecovery: 'received' })
+    const row: any = await Desktop.findById(w.tillA.desktopId).lean()
+    expect(row).toMatchObject({ updateRecovery: { kind: 'crash_loop' }, lastPresence: { wayBackTo: '0.2.0' } })
+    expect(row.lastPresence.updateWait).toBeUndefined()
+    expect(row.lastSeenAt.getTime()).toBe(clock)
+  })
+
   it('a page\'s build is its newest load\'s, by the hub\'s rule for a till\'s clock set back, and a load it left never comes back', async () => {
     const w = await world()
     const shell = await connect(w.tillA.token)

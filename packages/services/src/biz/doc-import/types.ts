@@ -258,6 +258,17 @@ export interface DuplicateHit {
   number: string
   status?: string
   reason: string
+  /** #1763: the deliveries entered by hand that the question is about: a person says of each whether it is this one. */
+  hand?: HandDelivery[]
+}
+/** A delivery in the system, as a person knows it again. */
+export interface HandDelivery {
+  id: string; number: string; date: string
+  supplier: string | null
+  warehouse: string | null
+  quantity: number; articles: number
+  /** Not confirmed: its goods are not in stock, and no paper is kept with it before they are. */
+  draft?: true
 }
 
 /** One analyzed source file. Returned by /analyze — nothing here is persisted. */

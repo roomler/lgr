@@ -201,38 +201,6 @@ pub fn awaited<'a>(t: &'a TurnState, running: &str) -> Option<&'a HeldTurn> {
     t.held.as_ref().filter(|h| h.step == update::HeldStep::Installing && h.word.is_none() && tried(t, &h.version) && !update::same_version(running, &h.version))
 }
 
-/// The longest a start waits for the installer of the one before it, from that one's own start.
-pub const INSTALLER_WAIT_SECS: i64 = 120;
-
-/// What is left of it at `now`. ⚠ A clock that was set meanwhile never makes it longer.
-pub fn installer_wait(began: i64, now: i64) -> Duration {
-    Duration::from_secs((INSTALLER_WAIT_SECS - (now - began)).clamp(0, INSTALLER_WAIT_SECS) as u64)
-}
-
-/// Wait until `gone`, `left` at most. `runs` is called once, when it is not gone at the first look. False: it still runs.
-pub fn installer_ends(gone: impl Fn() -> bool + Send + Sync + 'static, runs: impl FnOnce(), left: Duration, every: Duration) -> bool {
-    let gone = Arc::new(gone);
-    let look = |wait: Duration, once: bool| {
-        let g = gone.clone();
-        let until = std::time::Instant::now() + wait;
-        within(wait, move || loop {
-            if g() {
-                return true;
-            }
-            if once || std::time::Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(every);
-        }, |_| {}) == Some(true)
-    };
-    // ⚠ The first look has a wait of its own: with nothing left of the 2 minutes it still tells an ended one.
-    if look(Duration::from_secs(2), true) {
-        return true;
-    }
-    runs();
-    look(left, false)
-}
-
 /// The hub at a start. Each call is made on a thread of its own and may outlive its wait.
 pub trait Hub: Send + Sync {
     fn ask(&self, q: &Question) -> Result<TurnAnswer, String>;
@@ -578,29 +546,6 @@ pub fn begin(app: &tauri::AppHandle, version: String, opens_window: bool, before
             }
         };
         conclude(&first, WAITS, start, late, leave, said, opens);
-    });
-}
-
-/// The installer of the start before this one may still run: nothing opens until it has ended, or its 2 minutes
-/// are over. The shell's own page then says why nothing prints (`awaited`).
-pub fn await_installer(app: &tauri::AppHandle, held: HeldTurn, before: impl FnOnce() + Send + 'static, open: impl FnOnce() + Send + 'static) {
-    GATE.shut();
-    crate::presence::set_window(false);
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let (h, a, v) = (held.clone(), app.clone(), held.version.clone());
-        let runs = move || {
-            log_to(&a, false, format!("update at the start: the installer of {v} still runs; the till opens after it"));
-            crate::install::start_notice(&a, &v);
-        };
-        let left = installer_wait(held.since, update::now_unix());
-        let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| installer_ends(move || crate::install::no_installer_of(&h), runs, left, Duration::from_millis(500))));
-        before_it_opens(WAITS.before_open, before);
-        notice_over(&app);
-        open();
-        // ⚠ After it, as in `begin`.
-        let (v, ended) = (&held.version, ends.unwrap_or(false));
-        log_to(&app, !ended, format!("update at the start: {}; the till opens", if ended { format!("the installer of {v} has ended, and this version still runs") } else { format!("the installer of {v} runs after {INSTALLER_WAIT_SECS} s: nothing prints until it ends") }));
     });
 }
 

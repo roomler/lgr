@@ -6,8 +6,10 @@
  * ⚠ `mountForm` registers the form's `onMounted`, and `useDocumentForm` calls it LAST, where the hook always was:
  * after `usePendingChanges`'s own (`state.ts`), so the clean state is taken when the load resolves (FR-31 A1).
  */
-import { onMounted, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
+import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
+import { reportError } from 'ui-shared/composables/report-error'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
 import { emptyBillingAddress, type FormState, type Line } from './state'
@@ -20,13 +22,13 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, deliveryState, noteLoaded,
+    companionNumbers, deliveryState, noteRead, reader,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
   const {
     ensureSelectedContactLoaded, ensureSelectedRelatedInvoiceLoaded, fetchContacts, fetchWarehouses, fetchInvoices,
-    prefillFromCopy, prefillFromInvoice, prefillFromProduct,
+    followInvoiceDiscount, takeKept, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
   } = party
 
   /**
@@ -78,6 +80,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       }))
       const kept = payload.lineMode === 'append' ? filledFormLines() : []
       form.lines = [...kept, ...mapped, emptyLine()]
+      // The paper's own discount is in its lines' prices; the one of the lines it replaced went with them (#1784).
+      if (payload.lineMode === 'replace') Object.assign(form, { documentDiscount: 0, invoiceDiscount: null })
     }
 
     syncDocLevelFromLines()
@@ -137,26 +141,10 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     invoiceStatus.value = state.status
     invoiceNumber.value = state.number
     invoiceData.value = inv
-  }
-
-  /**
-   * #1391: a restore from Pending Changes (`?restore=`) on a stored document brings back the person's fields and
-   * reads no document, so the form kept its default 'draft': a contact change on a restored issued document re-priced
-   * its lines and the server refused it (`409 fiscally_paid`). The document's state is read first, while the form
-   * still takes no typing (`recordLoadPending`), and the restored fields are then left as they are. True when it was
-   * read; otherwise the form says why, as a load does, and nothing is restored (the entry stays in the panel).
-   */
-  async function readRecordState(): Promise<boolean> {
-    feedback.loadStarted()
-    try {
-      const id = String(route.params.id)
-      const data = takeHandedDocument<Awaited<ReturnType<typeof getDocument>>>(id) ?? (await getDocument(id))
-      takeRecordState(data.invoice)
-      return true
-    } catch (e) {
-      feedback.loadFailed(e)
-      return false
-    }
+    form.documentDiscount = wholeDiscountOf(inv)
+    form.invoiceDiscount = null
+    printNote.value = inv.printNote || ''
+    companionNote.value = inv.companionNote || ''
   }
 
   /**
@@ -171,6 +159,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       const id = String(route.params.id)
       const data = takeHandedDocument<Awaited<ReturnType<typeof getDocument>>>(id) ?? (await getDocument(id))
       const inv = data.invoice
+      noteRead(inv)
       // What was just loaded is the clean state (FR-22.13, FR-31.2), with whatever it awaits: the contact, a bill's
       // seeded lines. An edit made while it loaded stays an edit. After a save that stays on the document (FR-22.16)
       // this is the clean state again.
@@ -189,9 +178,6 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         form.exchangeRate = inv.exchangeRate || 1
         form.paymentMethod = inv.paymentMethod || config.paymentMethodDefault
         form.notes = inv.notes || ''
-        // The print note is stored with the document, so it comes back on every later print.
-        printNote.value = inv.printNote || ''
-        companionNote.value = inv.companionNote || ''
         companionNumbers.value = { certificate: inv.certificateNumber || '', ppprotocol: inv.ppProtocolNumber || '' }
         deliveryState.value = { deliveryStatus: inv.deliveryStatus || 'none', deliveryCount: inv.deliveryCount || 0, certificateCount: inv.certificateCount || 0 }
         form.terms = inv.terms || ''
@@ -218,14 +204,28 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         // A bill's lines take their product's current values before the clean state is taken:
         // seeding is loading, not an edit, and must not leave an untouched bill "unsaved".
         await seedUnseededLines()
+        // #1789: not read, the amount stays as it is stored, and the person is told.
+        await followInvoiceDiscount(inv).catch(reportError)
       })
-      noteLoaded()
       return true
     } catch (e) {
       feedback.loadFailed(e)
       return false
     }
   }
+
+  /**
+   * #1793: this new invoice was kept from a note, which the panel used to bring back as an invoice. It says which invoice
+   * it corrected, and nothing says whether it was a credit or a debit note: the form tells the person.
+   */
+  const keptFromNote = ref(false)
+
+  function fillKept() {
+    syncDocLevelFromLines()
+    void seedUnseededLines()
+  }
+  reader.load = loadDocument
+  reader.keptBack = () => { takeKept(); fillKept() }
 
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */
   function mountForm() {
@@ -236,11 +236,14 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       if (grColumnsVisible.value) tasks.push(fetchGRCategories())
       await Promise.all(tasks)
       userDefaultWarehouseId.value = loadUserDefaultWarehouse()
-      // #1391: a stored document restored from the panel reads its state first (`readRecordState`).
-      if (isEdit.value && route.query.restore && !(await readRecordState())) return
+      // #1808: a stored document is read first, a kept edit of it too, which then goes over what is stored (`tryRestore`): its
+      // status (#1391), what it may still do and where the two differ are the document's own.
+      if (isEdit.value && !(await loadDocument())) return void tryRestore() // it waits for Retry (#1815)
       if (tryRestore()) {
-        syncDocLevelFromLines()
-        void seedUnseededLines()
+        takeKept()
+        keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
+        if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does
+        fillKept()
         return
       }
       if (!isEdit.value) {
@@ -271,11 +274,10 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
           else if (productId) await prefillFromProduct(productId)
         })
       }
-      if (isEdit.value) await loadDocument()
     })
   }
 
-  return { applyImportedDocument, loadDocument, mountForm }
+  return { applyImportedDocument, loadDocument, mountForm, keptFromNote }
 }
 
 export type FormLoad = ReturnType<typeof useFormLoad>

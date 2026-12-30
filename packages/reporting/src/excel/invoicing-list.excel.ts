@@ -22,6 +22,8 @@ export interface InvoiceExportRow {
   contactVatNumber?: string
   currency: string
   subtotal?: number
+  /** What a sheet of one document prints between its lines and its VAT (`discountRowsOf`, #1784). */
+  discountTotal?: number
   taxTotal?: number
   total: number
   amountPaid?: number

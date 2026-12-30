@@ -10,6 +10,7 @@ import { getRepos } from '../context.js'
 import { closedPeriodReason, ensureFiscalPeriod } from './accounting.service.js'
 import { nextJournalEntryNumber } from './journal-number.js'
 import { HALF_CENT, balanceProblem, baseTotals, documentBound, settledDifference, settleRounding, type BalanceLine } from './journal-balance.js'
+import { wholeDiscountOf } from 'config/document-discount'
 import { roundMoney } from 'config/pos-totals'
 import { documentRate } from 'config/document-rate'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
@@ -196,6 +197,13 @@ export async function createInvoiceJournalEntry(
     const lineAmount = (line.lineTotal || 0) - (line.taxAmount || 0)
     totalRevenue += lineAmount
     totalTax += (line.taxAmount || 0)
+  }
+
+  // #1784: a discount of the whole document is in its header alone, and its lines are before it: the net and the VAT are the
+  // document's. From the lines the entry did not balance and waited as a draft.
+  if (wholeDiscountOf(invoice)) {
+    totalTax = invoice.taxTotal || 0
+    totalRevenue = roundMoney(invoice.total - totalTax)
   }
 
   // For credit notes, reverse the direction
@@ -413,10 +421,16 @@ export async function createMovementValuationEntry(
     totalCost = await costOfSoldGoods(orgId, movement.fromWarehouseId || movement.toWarehouseId, lines, repos)
   } else {
     for (const line of lines) {
-      totalCost += (line.resolvedUnitCost || line.unitCost || 0) * (line.quantity || 0)
+      // ⚠ Goods a bill gives free (a discount of 100 %, #1782) came in at 0, not at the price before the discount.
+      const cost = movement.type === 'receipt' ? line.resolvedUnitCost ?? line.unitCost : line.resolvedUnitCost || line.unitCost
+      totalCost += (cost || 0) * (line.quantity || 0)
     }
   }
   totalCost = Math.round(totalCost * 100) / 100
+  // #1826: more came back by its lines below zero than it sold, or their void takes them out again. Only where each says at
+  // what: one booked before that is worth its price here, and came in at 0.
+  const turned = totalCost < 0 && (movement.type === 'dispatch' || movement.type === 'receipt') && lines.every(l => !(l.quantity < 0) || l.costingMethod)
+  if (turned) totalCost = -totalCost
   if (totalCost <= 0) {
     if (pricedAtSale) logger.warn({ orgId, movementId: movement.id }, 'Auto-journal skipped: no cost known for the goods on this movement')
     return null
@@ -441,6 +455,8 @@ export async function createMovementValuationEntry(
         buildLine(inventoryAccountId, `Inventory in: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
         buildLine(cogsAccountId, `Purchase: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
       ]
+
+  if (turned) for (const l of jeLines) Object.assign(l, { debit: l.credit, credit: l.debit, baseDebit: l.baseCredit, baseCredit: l.baseDebit })
 
   const { lines: balanced, totalDebit, totalCredit } = balanceLines(jeLines)
   const autoPost = inventorySettings.autoPostJournalEntries ?? false
@@ -493,7 +509,8 @@ export async function createMovementValuationEntry(
 export async function createReversalEntry(
   orgId: string,
   entry: IJournalEntry,
-  reversal: { date: Date; description: string; sourceModule: string; sourceId?: string; createdBy: string },
+  /** `more`: the goods took this much more with them than they had brought in, less below 0 (#1827): an entry of two lines says it. */
+  reversal: { date: Date; description: string; sourceModule: string; sourceId?: string; createdBy: string; more?: number },
   r?: RepositoryRegistry,
   opts: PostingOptions = {},
 ): Promise<IJournalEntry | null> {
@@ -513,6 +530,15 @@ export async function createReversalEntry(
     baseDebit: Number(l.baseCredit) || 0,
     baseCredit: Number(l.baseDebit) || 0,
   }))
+  if (reversal.more && Math.abs(reversal.more) >= 0.005 && swapped.length === 2) {
+    const amount = Math.round((swapped[0]!.baseDebit + swapped[0]!.baseCredit + reversal.more) * 100) / 100
+    if (!amount) return null
+    for (const l of swapped) {
+      // Less than nothing: the original's own way round.
+      const debit = l.baseDebit > 0 === amount > 0 ? Math.abs(amount) : 0, credit = debit ? 0 : Math.abs(amount)
+      Object.assign(l, { debit, credit, baseDebit: debit, baseCredit: credit, currency: 'EUR', exchangeRate: 1 })
+    }
+  }
   const { totalDebit, totalCredit } = baseTotals(swapped)
   const { date } = reversal
   const posted = entry.status === 'posted'
@@ -555,7 +581,7 @@ export async function createReversalEntry(
  */
 export async function createMovementReversalEntry(
   orgId: string,
-  reversal: { id: string; movementNumber: string; date?: Date; createdBy: string },
+  reversal: { id: string; movementNumber: string; date?: Date; createdBy: string; more?: number },
   entry: IJournalEntry,
   r?: RepositoryRegistry,
   opts: PostingOptions = {},
@@ -568,6 +594,7 @@ export async function createMovementReversalEntry(
       sourceModule: 'warehouse',
       sourceId: reversal.id,
       createdBy: reversal.createdBy,
+      more: reversal.more,
     }, repos, opts)
     if (!je) return null
     await repos.stockMovements.update(reversal.id, { journalEntryId: je.id })

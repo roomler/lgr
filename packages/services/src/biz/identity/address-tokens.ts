@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import { Code } from 'db/models'
 
 /**
@@ -12,6 +13,6 @@ import { Code } from 'db/models'
  * (`identity-feed.service.ts#afterPersonChange`). What is left here: a membership with no person, whose own address
  * changed, ends its own activation links.
  */
-export async function endMemberActivations(memberIds: readonly unknown[]): Promise<void> {
-  await Code.deleteMany({ userId: { $in: memberIds }, type: 'user_activation' }).exec()
+export async function endMemberActivations(memberIds: readonly unknown[], session?: ClientSession): Promise<void> {
+  await Code.deleteMany({ userId: { $in: memberIds }, type: 'user_activation' }, { session }).exec()
 }

@@ -30,6 +30,9 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
 - ⚠ A model a test compiles for itself (a probe) leaves Mongoose's registry in its teardown (`mongoose.deleteModel`):
   a later file of the same process reads every registered model (#1443). The generation of what replicates reads only
   what `db/models` exports (`declaredModels`).
+- ⚠ A JSON text holds times, and a time holds short figures: `/8\.75/` matches `…:58.752Z` (#1787). Look for
+  `/(?<!\d\d:\d\d:|\d)8\.75/`; a lookbehind of `:` alone also hides `"price":8.75`. What a spy writes in the middle of
+  the code under test is awaited before the spied call answers: only begun, it races the code's next read.
 
 **E2E tests** (`packages/e2e/`):
 - Playwright against `http://localhost:4001`

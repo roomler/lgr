@@ -1,6 +1,7 @@
 import { Elysia } from 'elysia'
 import { corsPlugin } from './cors.js'
 import { isolationHeaders } from './isolation-headers.js'
+import { boundBodies, boundedSockets } from './lib/request-bodies.js'
 import { requestLog } from './lib/request-log.js'
 import { config, nodeRole } from 'config'
 import { connectDB } from 'db/connection'
@@ -118,8 +119,11 @@ if (oneSpa) logger.info({ buildId }, 'Serving the web app (FR-24)')
 else logger.info(`${webDir}/index.html not found: no web app is served`)
 
 const app = new Elysia()
-  // #1283: around everything below, its hooks and its refusals too: the graceful stop waits for what runs here.
+  // #1283: around everything below but the bounds of a body, its hooks and its refusals too: the graceful stop waits for
+  // what runs here. A request that still waits to be let in is in Bun's `pendingRequests`, which it waits for as well.
   .wrap(countHandlers)
+  // What a request may send, its size and what it takes once parsed: before every hook, parser and route below.
+  .use(boundBodies)
   // #785: a line per request (method, route pattern, status, ms) with LGR_LOG_REQUESTS=1; off, no hook at all.
   // First, so its clock starts before the other request hooks.
   .use(requestLog())
@@ -194,7 +198,7 @@ if (!standby) await devicesOfTheGoneAreLost()
 
 // #1642: for this process alone. Elysia shares its port by default: a second server on it then starts without an error, and each
 // gets a part of the requests, on Linux and Windows alike. A port that is taken ends this start instead.
-app.listen({ hostname: config.host, port: config.port, reusePort: false })
+app.listen({ hostname: config.host, port: config.port, reusePort: false, websocket: boundedSockets })
 
 logger.info(`LGR Unified running at http://${config.host}:${config.port}`)
 if (apiDocsServed()) logger.info(`Swagger docs at http://${config.host}:${config.port}/swagger`)
@@ -242,7 +246,7 @@ if (config.front.controlSocket && config.front.secret) {
    * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
    */
   const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
-  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain' | 'moves'> = {
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'updateRoom' | 'drain' | 'moves'> = {
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {
       status: async () => (await import('services/biz/replication/control')).replicationStatus(),
@@ -268,6 +272,13 @@ if (config.front.controlSocket && config.front.secret) {
       const result = await backupBeforeUpdate()
       logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
       return { ...result }
+    },
+    // #1799: and before it downloads the version, whether there is room for both.
+    updateRoom: async version => {
+      const { roomForUpdate } = await import('services/biz/backup/pre-update-backup.service')
+      const room = await roomForUpdate(version)
+      if (!room.ok) logger.warn({ reason: room.reason }, 'No room for an update')
+      return { ...room }
     },
     // #1283 (FR-20 B52): a handover's drain pauses the schedulers. A master's alone: global has no supervisor to ask.
     ...(nodeRole() === 'master' ? {

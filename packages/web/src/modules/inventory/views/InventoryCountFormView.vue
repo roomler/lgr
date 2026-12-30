@@ -164,6 +164,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { completeInventoryCount, createInventoryCount, getInventoryCount, updateInventoryCount, type InventoryCount } from '../api/inventory-counts'
 import { listStockLevels } from '../api/stock-levels'
 import { listWarehouses } from '../api/warehouses'
@@ -171,6 +172,7 @@ import { reportError } from 'ui-shared/composables/report-error'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { intlLocale } from 'ui-shared/format'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
@@ -291,18 +293,22 @@ const warehouseLockHint = computed(() => form.value.lines.length > 0
   ? t('warehouse.countLine.warehouseLocked')
   : t('warehouse.countLine.warehouseLockedSaved'))
 
-const { markSaved, markLoaded, tryRestore, isDirty } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, saveFirst, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'inventoryCount',
   icon: 'mdi-clipboard-check',
   getFormData: () => ({ ...form.value }),
   getPreviewFields: () => [
+    { label: t('warehouse.warehouse'), value: warehouses.value.find(w => w._id === form.value.warehouseId)?.name || '' },
     { label: t('common.type'), value: countTypes.value.find(c => c.value === form.value.type)?.title ?? form.value.type },
+    { label: t('warehouse.product'), value: firstLineText(form.value.lines) },
     { label: t('common.date'), value: form.value.date },
   ],
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (await getInventoryCount(route.params.id as string)).inventoryCount }, // #1808
+  locked: () => readonly.value,
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -402,6 +408,7 @@ async function fetchItem() {
     countNumber.value = detail.countNumber || ''
     countStatus.value = detail.status || 'draft'
     adjustmentMovementId.value = detail.adjustmentMovementId || ''
+    noteRead(detail)
     await markLoaded(() => {
       form.value = {
         warehouseId: detail.warehouseId || '', date: detail.date?.split('T')[0] || '', type: detail.type || 'full',
@@ -481,17 +488,19 @@ async function loadProducts() {
 
 /** Save. Quiet when Complete saves first: the completion then says what happened. */
 async function save(quiet = false): Promise<boolean> {
-  const { valid } = await formRef.value.validate()
+  const { valid } = await checkForm(formRef.value)
   if (!valid) return false
   try {
     const payload = countPayload(form.value)
     if (isEdit.value) {
-      await updateInventoryCount(route.params.id as string, payload)
+      if (!(await mayWrite())) return false
+      noteRead((await updateInventoryCount(route.params.id as string, payload)).inventoryCount)
       storedLineCount.value = payload.lines.length
     } else {
       const { inventoryCount } = await createInventoryCount(payload)
       const newId = inventoryCount._id
       if (newId) {
+        noteRead(inventoryCount)
         markSaved()
         succeeded()
         if (!quiet) showSuccess(t('common.savedSuccessfully'))
@@ -525,7 +534,7 @@ async function handleSubmit() {
 async function completeCount() {
   saving.value = true
   try {
-    if (isDirty() && !(await save(true))) return
+    if (!(await saveFirst(() => save(true)))) return
     const { inventoryCount } = await completeInventoryCount(route.params.id as string)
     countStatus.value = 'completed'
     adjustmentMovementId.value = inventoryCount?.adjustmentMovementId || adjustmentMovementId.value
@@ -544,11 +553,9 @@ async function fetchWarehouses() {
 
 onMounted(async () => {
   await fetchWarehouses()
-  if (tryRestore()) {
-    void describeLines()
-    return
-  }
-  void fetchItem()
+  // #1808: a kept count goes over the stored one: completed meanwhile, it is only looked at.
+  if (isEdit.value) await fetchItem()
+  if (tryRestore()) void describeLines()
 })
 </script>
 

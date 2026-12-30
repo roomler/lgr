@@ -545,14 +545,42 @@ image tag. The manifest **MUST** be reproducible from the bundle so a restore ca
 completeness rather than assume it.
 
 **FR-13.13** Compression **MUST** be `zstd` level 19 for full bundles and level 3 for deltas,
-via the natively available `node:zlib` zstd (§1.3), and through the asynchronous
-`zlib.zstdCompress`, never the `Sync` call: a whole org at level 19 is seconds of work, and
+via the natively available `node:zlib` zstd (§1.3), and through its stream
+(`zlib.createZstdCompress`), never the `Sync` call: a whole org at level 19 is seconds of work, and
 done on the event loop it stops the process answering for that long (#694). Where brotli is preferred it
 **MUST** pin quality **5** explicitly (§3.2) — the library default of 11 takes 45 minutes on
 this data and will read as a hung job.
 
 **FR-13.14** Bundles **MUST** be written under `<UPLOAD_DIR>/<orgId>/backups/` so they inherit
 the existing PV, the existing per-org isolation, and the Layer-1 uploads rotation for free.
+
+Making a backup, with the files or without, and a restore's safety copy too, **MUST NOT** take more memory for a larger
+organisation or a larger file (#1744). Its file **MUST** have its name only once all of it is on the disk: a run that is cut,
+or that finds no room, leaves no file that looks whole, and **MUST** be told as failed. What a bundle unpacks to stays what it
+was, so a server of an older release reads it.
+
+*How many stay (2026-12-29, #1744).* `BACKUP_KEEP_PER_ORG` (14) is a number of nights: a night with its files is one backup, and its two
+files **MUST** stay and go together. A bundle taken before an update **MUST NOT** take a night's place; it stays while a night as old does,
+as many of them at most. What a run whose server ended left on the disk **MUST** be cleared by the next run an hour later,
+whether that one succeeds or not.
+
+*Room for the database (2026-12-29, #1790).* On a shop's own server the backups stand on the database's disk. No backup, safety copy, restored
+file or upload **MUST** take the last 2 GiB of it (a tenth of a disk smaller than 20 GiB). Where the next night, or the backup before an
+update, does not fit, the oldest nights **MUST** give way, one at a time and only as the new one needs their room; an organisation's
+newest three nights with their files **MUST** stay, and so **MUST** its newest backup by hand and before an update. Of several organisations on
+one server, the one whose backups take the most gives first. Where it cannot fit whatever goes, nothing is written or removed, the run fails in
+words with the numbers, and an update **MUST NOT** go on. A backup by hand, a restore and an upload take no other backup away. The
+administrator **MUST** read for how many nights there is room, and why that is fewer than are set, before the disk is full: on the backup page, on
+This server and in the daily mail. A night of rows alone, where nights have files, is no night.
+
+*Room for an update, and no night for nothing (2026-12-29, #1799).* Before a server downloads a new version it **MUST** ask whether its disk
+has room for the version unpacked and for the backup before it. While it is updated the disk may go down to half of what stays free for the
+database; older nights **MUST** give way for both, by the rules above, where that is not there. Where it cannot fit, nothing is downloaded
+or removed, and the administrator **MUST** read how much to free and how a version is installed without a backup. What was unpacked for an
+update that was not made **MUST** go at once, and the versions kept for the way back **MUST** stay. A night **MUST NOT** go where all that
+may go cannot give what is needed, nor for room that is only wished for where they cannot give that too; and once one was removed and its
+room did not come free, no other goes in that run. On the second drive (`BACKUP_LOCAL_PATH`) an organisation's older copies give way by the same rule, and
+a copy that failed leaves nothing.
 
 **FR-13.15** Endpoints, admin-only, following the FR-11 digest controller's raw role guard:
 `POST /org/:orgId/backup/run` (kind, force), `GET /org/:orgId/backup/runs` (history + sizes +
@@ -698,6 +726,46 @@ around **year 8**. The route **MUST** therefore either carry its own higher cap 
 artifact already on the server — and restoring the org's own most recent bundle **MUST NOT**
 require a round trip through the browser at all. Sources the UI **MUST** offer: a listed run
 from `GET /backup/runs`, a path on the backup volume, and an uploaded file.
+Built since #1729: the upload takes `BACKUP_RESTORE_MAX_UPLOAD_BYTES` (at most 127 MiB, what any form may be), to the disk and never
+whole in memory, nothing of it read before the caller is known; over the limit the answer is in words. An inspection or a
+restore **MUST NOT** take more memory for a larger bundle, and **MUST** refuse in words one that holds more than it reads. A restore
+**MUST** read its bundle in a process of its own, in pieces, with no secret, and with a limit of memory and time. One who waits behind
+others **MUST** be told so; a person has one place in the line, and so has an organisation. One whose
+connection is cut **MUST** be followed by the screen to its end. One whose server ended **MUST** be told as stopped within two minutes, with its
+safety copy and what to do; a second restore of the same organisation **MUST** be refused while one works.
+
+*A backup and its files (2026-12-29, #1744).* A backup with its files is two files, and both may be uploaded, in either order. The restore
+**MUST** find the files bundle by the backup's name, and **MUST** refuse in words one of another organisation or one the disk has no
+room for. A role-holder's **MUST** only add files that are missing. A field that holds bytes (the logo) **MUST** come back with the same
+bytes, from a backup made before too.
+
+*The files come back in pieces (2026-12-29, #1744).* A restore **MUST NOT** take more memory for a larger file. A file **MUST** have its name
+only once it is whole, so a restore that is cut leaves none that looks whole and is not, and a second one ends it. Where the disk has no room
+for the files that **MUST** be said before anything is written, the rows too. A files bundle that was cut **MUST** be told as cut, with how
+many files came back. The page **MUST** offer both files of a backup to download to who may restore it.
+
+*A merge only adds files (2026-12-29, #1804).* A merge **MUST NOT** write over a file that stands, whatever the backup has: it puts back
+what is missing. Which file is missing **MUST** be told by the checksum a row names, never by a name alone. A document that comes back, whose
+name another file has, or whose file here is not the one its row names, **MUST** open its own paper, under a name of its own. The report
+**MUST** say, in the reader's language, how many files stayed as they were and how many have another name. A Replace puts back what the
+backup has; the files it writes over **MUST** be kept with its safety backup before the first is replaced, and **MUST** come back with the
+rows when it fails, and when the safety backup is restored with its files.
+
+*What a restore says of its files (2026-12-29, #1812).* A paper in the archive of its year **MUST** count as here only where that archive holds it whole;
+a merge brings it back beside the archive otherwise. A file that is damaged in the backup **MUST NOT** be written over one that stands, in a Replace too,
+and is named. A restore whose files stop half way, are cut or do not read **MUST NOT** say that it is complete (`incomplete`): it says how many of how many
+were gone through. The page **MUST** let whoever may restore choose a safety copy that is there, by the same inspection, warnings and refusals as any other.
+A move and a re-seed **MUST** ask for the room of the files they keep before they write one, and their record names them (the first 50).
+
+*What a stopped server left (2026-12-29, #1812).* A name of the server's own among an organisation's files (`.<id>.part`) **MUST NOT** be packed, moved or
+counted by a backup or a move. A backup made before that holds one is restored as before.
+
+*Nobody works meanwhile (2026-12-29, #1744).* Before a restore starts the page **MUST** say that nobody may work in the organisation until
+it has ended, and why.
+
+*Whose file (2026-12-28).* On lgrai.app an uploaded file is restored by a system administrator only, on
+request; a role-holder there restores the bundles this server made (a listed run, a safety copy). On an
+on-prem master its role-holders upload as before.
 
 **FR-13.31 — validate everything before writing anything.** Mirror the desktop sequence
 (`archive.rs:78-146`), which is the in-tree precedent and is correct: decompress → check the
@@ -735,6 +803,12 @@ exactly what the desktop does by renaming the live database to `.db.pre-restore`
 installing the restored one, and renaming it back if the install fails (`archive.rs:120-133`).
 A restore that cannot first back up **MUST** abort. A restore that fails part-way **MUST** roll
 back from that safety bundle and say so.
+It is `completed` only where every row of the bundle was written or refused by a unique index (#1729): a lost
+connection is a failure, never "nothing refused". The way back waits for the database, checks that every row of the
+safety bundle is there again, and says which are not. It is opened and checked before the first write, and stays open to the
+end: a disk that fills up in between **MUST NOT** take the way back. The newest five are kept, and those a failed restore needs.
+Where the way back failed as well the page **MUST** say so, with the safety bundle's name, there and in the history.
+An inspection **MUST** say, before a Replace, how many invoices have a cost of their lines here and none in the bundle (#1773).
 
 **FR-13.35 — sequences never move backwards.** §8 already forbids resetting `Sequence` rows; a
 restore button makes violating it a two-click operation. On any writing restore each

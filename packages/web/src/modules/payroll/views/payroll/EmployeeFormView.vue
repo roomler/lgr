@@ -22,6 +22,8 @@
       <!-- #1260, as `EntityFormShell` does it: until the form holds the employee, no field takes typing and Save does
            nothing. -->
       <v-progress-linear v-if="recordLoadPending" indeterminate absolute location="top" color="primary" height="2" data-testid="form-record-load" />
+      <!-- #1808: this page has no form shell to say it. -->
+      <KeptRecordAlert />
       <fieldset class="form-record-load" role="presentation" :disabled="recordLoadPending || undefined" :inert="recordLoadPending || undefined">
       <v-card-text>
         <v-tabs v-model="tab">
@@ -130,6 +132,7 @@ import EmptyState from 'ui-shared/components/EmptyState.vue'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import KeptRecordAlert from 'ui-shared/components/KeptRecordAlert.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -165,7 +168,7 @@ const isEdit = computed(() => !!route.params.id)
 
 const { loadError, loadStarted, loadFailed } = useFormFeedback()
 
-const { markSaved, markLoaded, tryRestore, recordLoadPending } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, recordLoadPending, mayWrite, noteRead } = usePendingChanges({
   appId: 'payroll',
   entityType: 'employee',
   icon: 'mdi-account',
@@ -177,11 +180,13 @@ const { markSaved, markLoaded, tryRestore, recordLoadPending } = usePendingChang
   setFormData: (data) => Object.assign(form, data),
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => loadEmployee(), read: () => store.fetchEmployee(route.params.id as string) }, // #1808
 })
 
 async function save() {
   saving.value = true
   try {
+    if (!(await mayWrite())) return
     await store.saveEmployee({ ...form, personal: personal.patch() })
     markSaved()
     router.push({ name: 'payroll.employees' })
@@ -206,6 +211,7 @@ async function loadEmployee() {
       return
     }
     const empty = emptyForm()
+    noteRead(employee)
     await markLoaded(() => {
       Object.assign(form, {
         ...empty,
@@ -222,8 +228,8 @@ async function loadEmployee() {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
   if (isEdit.value) await loadEmployee()
+  tryRestore()
 })
 </script>
 

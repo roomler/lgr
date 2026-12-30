@@ -176,6 +176,8 @@ export interface ProductImportSummary {
   newCategories: string[]
   /** May this role create them? Without it, those rows keep their category (a problem each). */
   mayCreateCategories: boolean
+  /** #1832: the deleted categories articles are put into: their name matches no active one. Absent from an older server. */
+  deletedCategories?: string[]
   stock: {
     /** The stock columns the file carries. */
     columns: string[]

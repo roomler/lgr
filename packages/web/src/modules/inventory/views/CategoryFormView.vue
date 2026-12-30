@@ -25,6 +25,8 @@
           <v-text-field v-model.number="form.sortOrder" :label="$t('warehouse.sortOrder')" type="number" density="compact" />
         </v-col>
       </v-row>
+      <!-- #1805: the way back for a deleted one, whose name nothing else may take. The list's Delete is the way out. -->
+      <v-switch v-if="deleted" v-model="form.isActive" :label="$t('common.active')" color="primary" density="compact" data-testid="category-active" />
     </v-form>
 
     <template #sidebar>
@@ -62,10 +64,12 @@ const loading = ref(false)
 const saving = ref(false)
 const formRef = ref()
 
-const emptyForm = () => ({ name: '', description: '', icon: '', color: '', sortOrder: 0 })
+const emptyForm = () => ({ name: '', description: '', icon: '', color: '', sortOrder: 0, isActive: true })
 const form = ref(emptyForm())
+/** The category as stored is a deleted one: only then is its Active switch shown, and sent. */
+const deleted = ref(false)
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'inventory',
   entityType: 'category',
   icon: 'mdi-shape',
@@ -74,6 +78,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (await getProductCategory(route.params.id as string)).productCategory }, // #1808
 })
 
 const rules = { required: (v: string) => !!v || t('validation.required') }
@@ -88,6 +93,7 @@ async function fetchItem() {
   loadStarted()
   try {
     const { productCategory: item } = await getProductCategory(route.params.id as string)
+    noteRead(item)
     await markLoaded(() => {
       form.value = {
         name: item.name,
@@ -95,7 +101,9 @@ async function fetchItem() {
         icon: item.icon || '',
         color: item.color || '',
         sortOrder: item.sortOrder ?? 0,
+        isActive: item.isActive !== false,
       }
+      deleted.value = item.isActive === false
     })
   } catch (e: any) {
     loadFailed(e)
@@ -108,13 +116,19 @@ async function handleSubmit() {
   const { valid } = await formRef.value.validate()
   if (!valid) return
   saving.value = true
+  const { isActive, ...fields } = form.value
   try {
     if (isEdit.value) {
-      await updateProductCategory(route.params.id as string, form.value)
+      if (!(await mayWrite())) return
+      const { productCategory } = await updateProductCategory(route.params.id as string, deleted.value ? { ...fields, isActive } : fields)
+      noteRead(productCategory)
+      deleted.value = productCategory.isActive === false
+      form.value.isActive = !deleted.value // somebody may have deleted it while it stood open here
     } else {
-      const { productCategory } = await createProductCategory(form.value)
+      const { productCategory } = await createProductCategory(fields)
       const newId = productCategory._id
       if (newId) {
+        noteRead(productCategory)
         markSaved()
         succeeded()
         showSuccess(t('common.savedSuccessfully'))
@@ -133,7 +147,7 @@ async function handleSubmit() {
 }
 
 onMounted(async () => {
-  if (tryRestore()) return
-  fetchItem()
+  if (isEdit.value) await fetchItem()
+  tryRestore()
 })
 </script>

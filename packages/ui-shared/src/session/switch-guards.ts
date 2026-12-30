@@ -47,3 +47,21 @@ export function hasUnsavedWork(): boolean {
   for (const check of unsavedChecks) if (check()) return true
   return false
 }
+
+const openForms = new Set<() => boolean>()
+
+/**
+ * A form that holds what a person typed or an entry of Pending Changes (#1801), while it is on screen. „+ New" asks on the
+ * page it is already on only over such a form (`nav/open-page#openPage`); the till's cart is none (`registerUnsavedCheck`).
+ */
+export function registerOpenForm(check: () => boolean): () => void {
+  openForms.add(check)
+  return () => {
+    openForms.delete(check)
+  }
+}
+
+export function formHoldsWork(): boolean {
+  for (const check of openForms) if (check()) return true
+  return false
+}

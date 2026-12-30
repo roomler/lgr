@@ -1643,14 +1643,16 @@ describe('the automatic close after the fifth review (FR-9.11, FR-9.12)', () => 
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalStatus: 'failed', fiscalError: error, zNotRun: { at: new Date(), error } } }).exec()
     return error
   }
-  /** Runs `act` at the close's own look at the session's documents (the second of the pass), after its claim. */
+  /**
+   * Runs `act` at the close's own look at the session's documents (the second of the pass), after its claim. The look is
+   * answered once `act` is done: a write only begun there raced the close's next read (#1787).
+   */
   function atTheClosesLook(act: () => unknown) {
     const distinct = Invoice.distinct.bind(Invoice)
     let looks = 0
-    return spyOn(Invoice, 'distinct').mockImplementation(((...args: any[]) => {
-      if (++looks === 2) act()
-      return (distinct as any)(...args)
-    }) as any)
+    return spyOn(Invoice, 'distinct').mockImplementation(((...args: any[]) => (++looks === 2
+      ? { exec: async () => { await act(); return (distinct as any)(...args).exec() } }
+      : (distinct as any)(...args))) as any)
   }
 
   it('a session left to the pass and put back by the presence re-read keeps its zNotRun: the next pass closes it', async () => {
@@ -1658,20 +1660,16 @@ describe('the automatic close after the fifth review (FR-9.11, FR-9.12)', () => 
     const error = await leftByAPersonsRefusal(w)
     away(w)
     // The pass looked (nothing held the device) and claimed; then the bridge registers on another pod.
-    let row: Promise<unknown> | undefined
-    const spy = atTheClosesLook(() => {
-      row = FiscalPresence.create({
-        orgId: w.org._id, deviceNumber: 'ED123456', deviceId: w.deviceId, kind: 'user', label: 'another till', podId: 'another-pod',
-        connId: 'c1', connectedAt: new Date(), heartbeatAt: new Date(),
-      } as any)
-    })
+    const spy = atTheClosesLook(() => FiscalPresence.create({
+      orgId: w.org._id, deviceNumber: 'ED123456', deviceId: w.deviceId, kind: 'user', label: 'another till', podId: 'another-pod',
+      connId: 'c1', connectedAt: new Date(), heartbeatAt: new Date(),
+    } as any))
     let pass: Awaited<ReturnType<typeof autoCloseTick>>
     try {
       pass = await autoCloseTick(AFTER_TIME)
     } finally {
       spy.mockRestore()
     }
-    await row
     expect(pass.outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'held_elsewhere' }])
     const s = await sessionOf(w.sessionId)
     expect(s.status).toBe('open')

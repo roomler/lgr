@@ -129,6 +129,15 @@ export type OperationKey = keyof typeof OPERATIONS
 /** Pseudo doc-types for movements with no invoice — the regal majority on the buy side. */
 export const NO_INVOICE_DOC_TYPES = { purchases: 'receipt_note', sales: 'dispatch_note' } as const
 
+/**
+ * #1827: the goods of a voided bill go back out by a `dispatch`, which is no sale: with the receipt it takes back it nets to
+ * nothing among the purchases. Counted as sold, voiding a bill of 300.00 read as 300.00 of turnover. After the `$lookup` of
+ * the movement's invoice, which must bring its `direction`. Shared with the digest.
+ */
+export const VOIDS_A_BILL = { $and: [{ $eq: ['$type', 'dispatch'] }, { $eq: ['$invoice.direction', 'incoming'] }] }
+/** The dispatches that may be one, before the lookup: marked since #1822, by its note before that. */
+const MAY_VOID_A_BILL = { type: 'dispatch', invoiceId: { $ne: null }, $or: [{ reversalOf: { $ne: null } }, { notes: /^Reversal for voided invoice / }] }
+
 function oid(v: unknown) {
   return new StockMovement.base.Types.ObjectId(String(v))
 }
@@ -208,6 +217,7 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
   const typeClause: any[] = [
     { type: op.mainType },
     { type: 'return', [op.returnSide]: { $exists: true, $ne: null } },
+    ...(operation === 'purchases' ? [MAY_VOID_A_BILL] : []),
   ]
 
   const match: Record<string, any> = {
@@ -276,9 +286,10 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
         effectiveContactId: { $ifNull: ['$contactId', '$invoice.contactId'] },
         currency: unlessBillHidden({ $ifNull: ['$invoice.currency', null] }, null),
         // Returns negate their family.
-        sign: { $cond: [{ $eq: ['$type', 'return'] }, -1, 1] },
+        sign: { $cond: [{ $or: [{ $eq: ['$type', 'return'] }, VOIDS_A_BILL] }, -1, 1] },
       },
     },
+    { $match: { $expr: operation === 'purchases' ? { $or: [{ $ne: ['$type', 'dispatch'] }, VOIDS_A_BILL] } : { $not: [VOIDS_A_BILL] } } },
   ]
 
   // ── Stage 2: the real period filter, on the effective date ────────────────

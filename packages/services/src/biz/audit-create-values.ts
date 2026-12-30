@@ -111,11 +111,12 @@ const REDACTED = '[REDACTED]'
 
 /**
  * Fields a reader learns nothing from, never among a create's values (with the search mirrors, `*Lower`): the
- * number's derived parts, who wrote it (the entry names its author), a retry's keys, and a write's own lease.
+ * number's derived parts, who wrote it (the entry names its author), a retry's keys, a write's own lease, and a bill's
+ * mark that its goods wait to be booked again (`recostDue`, #1789), which no read of it shows.
  */
 export const BOOKKEEPING_FIELDS: ReadonlySet<string> = new Set([
   'numberHead', 'numberSeq', 'createdBy', 'updatedBy', 'clientKey', 'requestHash', 'closeRequestHash', 'requestId', 'leaseUntil',
-  'claimedUntil', 'completedAt',
+  'claimedUntil', 'completedAt', 'recostDue',
 ])
 
 /** A key whose value is a secret wherever it is: a password, a token, a key or its hash, a sealed blob. */

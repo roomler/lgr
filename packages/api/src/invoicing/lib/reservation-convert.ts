@@ -1,3 +1,4 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import type { Grant } from 'config/access'
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { getRepos } from 'services/context'
@@ -259,7 +260,7 @@ export async function buildConversionInvoice(
     }
   }
   if (!invoice) {
-    throw new ConversionError(409, `Could not allocate invoice number: ${lastErr?.message || 'duplicate'}`)
+    throw new ConversionError(409, `Could not allocate invoice number: ${lastErr ? errorWords(lastErr) : 'duplicate'}`)
   }
   return invoice
 }

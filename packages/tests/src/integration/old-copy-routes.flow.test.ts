@@ -1,16 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Contact, NodeState, Org, OrgHome } from 'db/models'
+import { Contact, FencedExport, NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
+import { readFirstSheet } from 'reporting/excel/read-sheet.excel'
 import { OLD_COPY_WORDS, oldCopyRound, requestOldCopyRemoval } from 'services/biz/move/old-copy-removal.service'
+import { moveController } from '../../../api/src/controllers/move.controller'
 import { serverStatusController } from '../../../api/src/controllers/server-status.controller'
 
 /**
@@ -113,7 +115,7 @@ const sessionOf = (orgId: string, userId: string, role: string) =>
     permissions: [],
   })
 
-const app = new Elysia().use(serverStatusController)
+const app = new Elysia().use(serverStatusController).use(moveController)
 
 async function call(method: string, path: string, token: string | null, body?: unknown): Promise<{ status: number; json: Answer }> {
   const headers: Record<string, string> = {}
@@ -122,6 +124,14 @@ async function call(method: string, path: string, token: string | null, body?: u
   const res = await app.handle(new Request(`http://localhost${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }))
   const json = (await res.json().catch(() => ({}))) as Answer
   return { status: res.status, json }
+}
+
+/** The table of the sheet a page downloads: the row of its headings, and those under it. */
+async function sheet(path: string, token: string) {
+  const res = await app.handle(new Request(`http://localhost${path}`, { headers: { authorization: `Bearer ${token}` } }))
+  expect([res.status, res.headers.get('content-disposition')?.split('.').at(-1)]).toEqual([200, 'xlsx"'])
+  const { rows } = await readFirstSheet(new Uint8Array(await res.arrayBuffer()), { maxRows: 100 })
+  return rows.map(r => r.cells).slice(2)
 }
 
 const page = (orgId: string) => `/org/${orgId}/server/old-copy`
@@ -159,6 +169,53 @@ describe('GET /org/:orgId/server/old-copy: what the server holds of the org, and
     await homeRow(orgId, SERVER, 'active', 2)
     const res = await call('GET', page(orgId), admin)
     expect([res.status, res.json.oldCopy]).toEqual([200, { state: 'lives_here', name: 'Lives Here Ltd', open: null, last: null }])
+  })
+
+  it('a server lgrai.app took over from also says what became of what was done here after that (#1690)', async () => {
+    const { orgId, admin, member } = await oldCopy()
+    await homeRow(orgId, 'global', 'fenced', 4)
+    const none = await call('GET', page(orgId), admin)
+    expect([none.status, none.json.oldCopy]).toEqual([200, { state: 'fenced', name: 'Old Copy Ltd', open: null, last: null, sent: null }])
+    const moveId = new mongoose.Types.ObjectId().toHexString()
+    await NodeState.collection.insertOne({ _id: `fenced-export:${moveId}`, value: { orgId, at: new Date(), size: 3000, documents: 5, files: 2, leftOut: { files: 1, bytes: 2000 }, path: 'x' } } as never)
+    const some = await call('GET', page(orgId), admin)
+    expect(some.json.oldCopy).toMatchObject({ state: 'fenced', sent: { state: 'sending', size: 3000, leftOut: { files: 1, bytes: 2000 } } })
+    expect(some.json.oldCopy).not.toHaveProperty('sent.path')
+    // The files that did not fit, by name, and only for who may see the page.
+    const dir = join(config.upload.dir, orgId, 'docs', 'fenced')
+    const list = [{ path: `${orgId}/docs/2026-10-27/a.pdf`, size: 2000, coll: 'docfiles', name: 'a.pdf' }]
+    const { keepLeftOut } = await import('services/biz/move/fenced-files')
+    mkdirSync(dir, { recursive: true })
+    try {
+      await keepLeftOut(join(dir, `fenced-${moveId}.ndjson.zst`), list)
+      expect(await sheet(`${page(orgId)}/left-out`, admin)).toEqual([['File', 'Kind', 'Size (bytes)', 'Where it lies on the server', 'How to bring it over'], ['a.pdf', 'kind.docfiles', 2000, resolve(config.upload.dir, ...list[0]!.path.split('/')), 'how.upload']])
+      expect((await call('GET', `${page(orgId)}/left-out`, member)).status).toBe(403)
+      Object.assign(config.node, { role: 'global' })
+      const url = `/org/${orgId}/moves/fenced-exports`
+      expect((await call('GET', `${page(orgId)}/left-out`, admin)).status).toBe(404)
+      expect((await call('GET', `${url}/${moveId}/left-out`, admin)).status).toBe(404)
+      expect((await call('GET', `${url}/${moveId}/left-out`, member)).status).toBe(403)
+      const row: any = await FencedExport.create({ orgId, moveId, nodeId: SERVER, state: 'received', size: 1, received: 1, sha256: 'a'.repeat(64) })
+      // On lgrai.app with what it has of each, in the page's words. A name that begins as a formula is text, and one with every sign that
+      // parts columns stays in its own.
+      const odd = '=1+1;x,"y"\t.pdf'
+      await keepLeftOut(join(dir, `fenced-${moveId}.ndjson.zst`), [{ ...list[0]!, name: odd }, { path: `${orgId}/attachments/x1.pdf`, size: 3, coll: 'files', name: '-2+3' }])
+      await FencedExport.updateOne({ _id: row._id }, { $set: { summary: { leftOut: { files: 2, bytes: 2003, root: 'C:\\LGR\\uploads' } } } })
+      const labels = encodeURIComponent(JSON.stringify({ name: 'Файл', 'here.none': 'Няма го', 'how.upload': 'Качете го', 'how.disk': 'Не с качване', size: 7, path: { x: 1 } }))
+      const given: number[] = []
+      Reflect.set(app, 'server', { timeout: (_r: Request, seconds: number) => { given.push(seconds) } })
+      const [head, ...rows] = await sheet(`${url}/${String(row._id)}/left-out?labels=${labels}`, admin)
+      Reflect.set(app, 'server', null)
+      // It hashes what lgrai.app holds of the files: longer than Bun's 30 s over many (#1766).
+      expect(given).toEqual([255])
+      expect(head).toEqual(['Файл', 'Kind', 'Size (bytes)', 'Where it lies on the server', 'On lgrai.app', 'How to bring it over'])
+      expect(rows).toEqual([
+        [odd, 'kind.docfiles', 2000, `C:\\LGR\\uploads\\${orgId}\\docs\\2026-10-27\\a.pdf`, 'Няма го', 'Качете го'],
+        ['-2+3', 'kind.files', 3, `C:\\LGR\\uploads\\${orgId}\\attachments\\x1.pdf`, 'Няма го', 'Не с качване'],
+      ])
+    } finally {
+      rmSync(join(config.upload.dir, orgId), { recursive: true, force: true })
+    }
   })
 
   it('answers removable for an old copy, with the name to type and nothing asked yet', async () => {

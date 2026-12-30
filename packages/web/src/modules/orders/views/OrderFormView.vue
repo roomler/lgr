@@ -82,7 +82,7 @@
               <TreeColumnsButton :codes="codeColumns" />
               <v-menu v-if="isEdit && group._id">
                 <template #activator="{ props: mp }">
-                  <v-btn v-bind="mp" size="small" variant="outlined" prepend-icon="mdi-download">{{ $t('common.export') }}</v-btn>
+                  <v-btn v-bind="mp" size="small" variant="outlined" prepend-icon="mdi-download" :disabled="readonly && unsaved && !movedGroups.length">{{ $t('common.export') }}</v-btn>
                 </template>
                 <v-list density="compact">
                   <v-list-subheader>{{ $t('invoicing.exportSupplierSheet') }}</v-list-subheader>
@@ -445,7 +445,7 @@
       :confirm-color="cascade.action === 'cancel' ? 'error' : 'primary'"
       :loading="cascade.busy"
       :error="cascade.error"
-      :staged-lost="hasStaged"
+      :staged-lost="hasStaged" :unsaved-lost="unsaved"
       @confirm="confirmCascade"
     />
   </EntityFormShell>
@@ -457,8 +457,10 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../invoicing/store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../../invoicing/api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
+import { firstLineText } from 'ui-shared/composables/kept-preview'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
@@ -529,8 +531,8 @@ const {
     const affected = (data?.affectedInternalOrders || []).map((o: any) => o.orderNumber).filter(Boolean)
     return affected.length ? t('invoicing.cascade.cancelledReleased', { numbers: affected.join(', ') }) : undefined
   },
-  // Complete asks also when reservation changes are staged: a completed order is read-only, so they would be dropped.
-  completeAsks: () => hasStaged.value,
+  saveFirst: () => saveFirst(() => save(true)),
+  forget: () => markSaved(),
 })
 
 const currencyOptions = computed(() => [...new Set([baseCurrency.value, 'EUR', 'BGN', 'USD', 'GBP'])])
@@ -732,22 +734,24 @@ const convertDialog = ref(false)
 const formActions = computed<FormAction[]>(() => [
   { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value || movedGroups.value.length > 0, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
   { label: t('invoicing.sendOrder'), icon: 'mdi-send', color: 'success', handler: sendOrder, show: isEdit.value && orderStatus.value === 'draft', cap: ['orders.create', 'orders.edit'] },
-  { label: t('invoicing.convertToInvoices'), icon: 'mdi-swap-horizontal', color: 'info', handler: () => { convertDialog.value = true }, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: 'sales-docs.create' },
+  { label: t('invoicing.convertToInvoices'), icon: 'mdi-swap-horizontal', color: 'info', handler: convertOrder, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: 'sales-docs.create' },
   { label: t('invoicing.completeOrder'), icon: 'mdi-check-all', variant: 'outlined', handler: completeOrder, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: ['orders.create', 'orders.edit'] },
   { label: t('invoicing.cancelOrder'), icon: 'mdi-cancel', color: 'error', variant: 'outlined', handler: cancelOrder, show: isEdit.value && !readonly.value, cap: ['orders.create', 'orders.edit'] },
   { label: t('common.delete'), icon: 'mdi-delete', color: 'error', variant: 'text', handler: deleteOrder, show: isEdit.value && orderStatus.value === 'draft', cap: 'orders.delete' },
 ])
 
 // ── pending changes ──
-const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } = usePendingChanges({
+const { markSaved, markClean, tryRestore, unsaved, saveFirst, mayWrite, noteRead, snapshot: snapshotPending } = usePendingChanges({
   appId: 'orders',
   entityType: 'order',
   icon: 'mdi-clipboard-list-outline',
   // What is open is the tree's own state, not the form's: opening a row is looking, not editing.
   getFormData: () => JSON.parse(JSON.stringify({ ...form, _stagedReservations: staged })),
   getPreviewFields: () => [
+    { label: t('invoicing.orderNumber'), value: orderNumber.value },
+    { label: t('invoicing.suppliers'), value: form.supplierGroups.map((g) => contactNames.value[g.supplierId || '']).filter(Boolean).join(', ') },
+    { label: t('common.description'), value: firstLineText(form.supplierGroups.flatMap((g) => g.lines)) },
     { label: t('common.date'), value: form.issueDate || '' },
-    { label: t('invoicing.suppliers'), value: String(form.supplierGroups.length) },
   ],
   setFormData: (data) => {
     const { _stagedReservations, ...rest } = data as any
@@ -756,6 +760,10 @@ const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } =
   },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  // #1808: a kept edit goes over the order as it is now: its status, its figures, and whether somebody changed it since.
+  record: { load: () => loadOrder(undefined, { clearStaged: true }), read: async () => (await getOrder(route.params.id as string)).order },
+  // A closed order takes a group's supplier and nothing else.
+  locked: () => readonly.value && !movedGroups.value.length,
 })
 
 // ── persistence ──
@@ -771,11 +779,12 @@ async function onSave() { if (await save()) await backToList() }
 /** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
 async function save(step = false): Promise<boolean> {
   if (readonly.value) return saveSuppliers()
-  const { valid } = (await formRef.value?.validate()) || { valid: true }
+  const { valid } = formRef.value ? await checkForm(formRef.value) : { valid: true }
   if (!valid) return false
   saving.value = true
   try {
     if (isEdit.value) {
+      if (!(await mayWrite())) return false
       await updateOrder(route.params.id as string, buildPayload())
       adding.value = null
     } else {
@@ -800,12 +809,17 @@ async function save(step = false): Promise<boolean> {
 
 /** „Изпрати" sends what the form shows (an unsaved edit is saved first, as Issue does), then the orders list (#1264). */
 async function sendOrder() {
-  if (isDirty() && !(await save(true))) return
+  if (!(await saveFirst(() => save(true)))) return
   if (await doAction('send', 'invoicing.orderSent')) await backToList()
 }
 
+/** „Преобразувай във фактури": the dialog reads the stored order, so an unsaved edit is saved first (#1808). */
+async function convertOrder() { if (await saveFirst(() => save(true))) convertDialog.value = true }
+
 // ── group exports (supplier / internal sheets) ──
 async function exportGroup(group: GroupRow, variant: 'supplier' | 'internal', format: 'xlsx' | 'pdf') {
+  // #1808: the sheet is of the stored order, so what is on the screen is stored first, as Print does on a document.
+  if (!(await saveFirst(() => save(true)))) return
   try {
     const lineColumns = codeColumns.printKeys.value // the tree's code columns, in its order (owner, 2026-12-10)
     const blob = await exportOrderGroup(route.params.id as string, { groupId: group._id, variant, format, locale: appStore.locale, lineColumns })
@@ -826,6 +840,7 @@ async function loadOrder(id?: string, opts: { clearStaged?: boolean } = {}) {
   try {
     const data = await getOrder(id || (route.params.id as string))
     const o = data.order
+    noteRead(o)
     orderStatus.value = o.status
     orderNumber.value = o.orderNumber
     form.issueDate = o.issueDate?.split('T')[0] || ''
@@ -862,9 +877,9 @@ async function loadOrder(id?: string, opts: { clearStaged?: boolean } = {}) {
 
 onMounted(async () => {
   await Promise.all([fetchContacts('supplier'), fetchContacts('client'), fetchWarehouses()])
+  if (isEdit.value) await loadOrder()
   if (tryRestore()) return
   if (isEdit.value) {
-    await loadOrder()
     await nextTick()
     await applyDeepLink()
   } else fetchPeekedNumber(form.issueDate)

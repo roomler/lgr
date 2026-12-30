@@ -94,18 +94,20 @@ const emptyForm = (): TimesheetForm => ({
 })
 const form = ref(emptyForm())
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved, markLoaded, tryRestore, mayWrite, noteRead } = usePendingChanges({
   appId: 'payroll',
   entityType: 'timesheet',
   icon: 'mdi-clock-outline',
   getFormData: () => ({ ...form.value }),
   getPreviewFields: () => [
+    { label: t('payroll.employee'), value: employees.value.find(e => e._id === form.value.employeeId)?.name || '' },
     { label: t('common.date'), value: form.value.date || '' },
     { label: t('payroll.hoursWorked'), value: String(form.value.hoursWorked || 0) },
   ],
   setFormData: (data) => { form.value = { ...form.value, ...data } },
   isEdit: () => isEdit.value,
   entityId: () => route.params.id as string,
+  record: { load: () => fetchItem(), read: async () => (({ data }) => data.timesheet || data)(await httpClient.get(`${appStore.orgUrl()}/payroll/timesheet/${route.params.id}`)) }, // #1808
 })
 
 const formActions = computed<FormAction[]>(() => [
@@ -165,6 +167,7 @@ async function fetchItem() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/payroll/timesheet/${route.params.id}`)
     const item = data.timesheet || data
+    noteRead(data.timesheet || data)
     await markLoaded(() => {
       form.value = {
         _id: item._id,
@@ -188,11 +191,13 @@ async function handleSubmit() {
   try {
     const payload = { ...form.value }
     if (isEdit.value) {
-      await store.updateTimesheet(route.params.id as string, payload)
+      if (!(await mayWrite())) return
+      noteRead(await store.updateTimesheet(route.params.id as string, payload))
     } else {
       const result = await store.createTimesheet(payload)
       const newId = result?._id
       if (newId) {
+        noteRead(result)
         markSaved()
         succeeded()
         showSuccess(t('common.savedSuccessfully'))
@@ -212,7 +217,7 @@ async function handleSubmit() {
 
 onMounted(async () => {
   await fetchEmployees()
-  if (tryRestore()) return
-  fetchItem()
+  if (isEdit.value) await fetchItem()
+  tryRestore()
 })
 </script>

@@ -26,6 +26,7 @@ import {
   verifyAssertion,
 } from '../desktop/desktop-crypto.js'
 import { isSealPublicKey } from '../crypto/node-seal.js'
+import { TOKEN_MAX } from '../session-token.js'
 import { CA_PIN, LAN_URL } from '../desktop/repoint-token.js'
 
 /**
@@ -380,7 +381,7 @@ export function signNodeToken(claims: Omit<NodeTokenClaims, 'aud' | 'iat' | 'exp
  */
 export function verifyNodeToken(token: unknown): NodeTokenClaims | null {
   // A master issues none, and must not accept one signed with an empty key.
-  if (!config.node.tokenSecret || typeof token !== 'string') return null
+  if (!config.node.tokenSecret || typeof token !== 'string' || token.length > TOKEN_MAX) return null
   const parts = token.split('.')
   if (parts.length !== 3) return null
   const [header, payload, sig] = parts
@@ -444,7 +445,7 @@ export async function issueNodeToken(
 }
 
 function peekAssertionSub(assertion: unknown): string | null {
-  if (typeof assertion !== 'string') return null
+  if (typeof assertion !== 'string' || assertion.length > TOKEN_MAX) return null
   const parts = assertion.split('.')
   if (parts.length !== 3) return null
   try {

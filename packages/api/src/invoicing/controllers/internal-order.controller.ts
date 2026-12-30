@@ -1,3 +1,4 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { grantOf } from 'services/biz/access/evaluate'
@@ -330,7 +331,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
           if (e?.code !== 11000) throw e
         }
       }
-      if (!ordi) return status(409, { message: `Could not allocate order number: ${lastErr?.message || 'duplicate'}` })
+      if (!ordi) return status(409, { message: `Could not allocate order number: ${lastErr ? errorWords(lastErr) : 'duplicate'}` })
 
       await upsertTags(orgId, 'internal_order', body.tags)
       createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'invoicing', entityType: 'internal_order', entityId: String(ordi._id), entityName: ordi.orderNumber })

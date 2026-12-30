@@ -73,7 +73,7 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - ⚠ **Integer cents, keyed by official code** (`02-10`, `01-20`). `codec.ts` refuses what does not fit its width or Windows-1251, and never truncates. A `VatFileError` names the field and the record, never the value: these messages reach terminals and transcripts.
 - ⚠ **A VAT file is not stored.** The rows are the record; a download regenerates and must equal the recorded `sha256`, or it answers 409 `vat_return_stale`. A change to a layout must keep the filed months regenerating.
 - ⚠ **A return with a `kind` belongs to its flow**: the generic `PUT`/`DELETE` on `tax-return` refuse it (409), or `accounting.write` could do what `accounting.file` guards.
-- ⚠ **Never `select: false` on a field a filed month needs.** The backup bundle reads every model through Mongoose (`tenantCollections()` → `.find({ orgId })`), so it would lose the field, and the VIES declarant's ЕГН with it. It is an ordinary field, left out of JSON by `withoutPersonalId`.
+- ⚠ **Never `select: false` on a field a filed month needs.** A backup bundle made before 2026-12-29 left such a field out (`backup-hidden-fields.flow.test.ts`), so it would lose the field, and the VIES declarant's ЕГН with it. It is an ordinary field, left out of JSON by `withoutPersonalId`.
 - ⚠ **`config/cp1251` is the one codec.** `fiscal/cp1251` re-exports it: `fiscal` depends on `services`, so `services` cannot import `fiscal`.
 - The gate: `bun run scripts/compare-vat-files.ts --dir <nap/vat dir>`. The import: `bun run scripts/import-vat-files.ts --org <slug> --dir <nap/vat dir> [--execute]`, dry run by default. Both print months and counts, never an amount, a partner or a document number.
 - The golden files in `packages/tests/src/fixtures/vat-files/` are made up, and `binary` in `.gitattributes`: CRLF is part of the format. So a diff does not show them, and a public scan has to read them itself.
@@ -798,3 +798,22 @@ shop writes by itself is a closed list, counted and said. The home's backup is i
 
 - **The commands.** `scripts/link-books.ts --split --home-no-store --home <new> --at-home <store>:<CODE> … --from <old
   home> [--home-only]`, then `scripts/books-out.ts bundle` and `out`: dry runs by default, counts and months only.
+
+## A payroll run's amounts are of the period they were calculated for (2026-12-29, #1814)
+
+A run calculated for November could be given December's dates, saved and approved: November's amounts on December's
+payslips. Under the Bulgarian engine, calculating it again still took November, from the run's `periodCode`. The
+server's rule since at least February 2026; no organisation in production had a calculated run of its own.
+
+- ⚠ **A run's amounts belong to the period and the currency they were calculated for** (`PayrollRun.calculatedFor`, #1814).
+  `editPayrollRun` is the one way to change a run: another period or currency takes the amounts off and makes it a
+  draft. `approvePayroll` refuses a run whose `calculatedFor` is missing or another (400 `amounts_not_of_period`). A new
+  field a calculation reads from the run joins `basisOf`, or a run keeps amounts it no longer explains.
+
+- ⚠ **A calculation never reads the run's `periodCode`**: that is what the last calculation left. The month is that of
+  `period.from`. Only what reads a run that has its amounts asks `periodCodeOf`.
+
+- **What changes after a calculation without a word** (#1814, known): the people and their salary, deductions,
+  contracts, absences and reliefs, the organisation's rates and engine, a parameter's row. Calculate again takes them
+  in. ⚠ Approval does not compare them on purpose: a run of November is approved in December, and a leaver or a raise of
+  December would refuse it, and calculated again it would lose the leaver.

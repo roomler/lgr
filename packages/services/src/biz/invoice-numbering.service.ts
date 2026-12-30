@@ -318,14 +318,14 @@ export async function peekNextInvoiceNumber(orgId: string, direction: string, ty
  * (no SALES_DOC sharing on the draft side). Cash sales never use this — they're
  * issued immediately, which the registry records by marking DRAFT_CS `unused`.
  */
-export async function getNextDraftInvoiceNumber(orgId: string, direction: string, type?: string, day?: unknown): Promise<string | null> {
+export async function getNextDraftInvoiceNumber(orgId: string, direction: string, type?: string, day?: unknown, opts?: SequenceOptions): Promise<string | null> {
   const t = type || 'invoice'
   const draftKey = draftSequenceKeyFor(t, direction)
   if (!draftKey) return null
   const display = await resolveDocPrefix(orgId, t, direction, 'draft')
   if (!display) return null
   const year = await numberYear(orgId, day)
-  const numberFromService = await getNextNumber(orgId, draftKey, 5, year)
+  const numberFromService = await getNextNumber(orgId, draftKey, 5, year, opts)
   const seqPart = numberFromService.split('-').pop()!
   return `${display}-${year}-${seqPart}`
 }

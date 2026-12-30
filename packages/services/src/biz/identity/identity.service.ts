@@ -745,10 +745,35 @@ export async function applyAdminIdentityEdit(
   edit: AdminIdentityEdit,
   caller?: AdminEditCaller,
 ): Promise<AppliedAdminEdit> {
+  const plan = await planAdminIdentityEdit(member, orgId, edit, caller)
+  if (plan.write) await inTransaction(plan.write, { attempts: 1 })
+  plan.written()
+  return plan.applied
+}
+
+/** #1832: an admin's edit that is allowed, and not written yet. */
+export interface AdminIdentityPlan {
+  applied: AppliedAdminEdit
+  /** Everything it writes, in the caller's transaction, which a refusal ends. Null: it writes nothing itself. */
+  write: ((session: ClientSession) => Promise<void>) | null
+  /** After the commit. */
+  written: () => void
+}
+
+/**
+ * {@link applyAdminIdentityEdit} without its transaction, for a save that writes the membership too (`PUT /user`): a user
+ * name another member holds refused it once the person's address, name and password were changed already.
+ */
+export async function planAdminIdentityEdit(
+  member: IUser,
+  orgId: string,
+  edit: AdminIdentityEdit,
+  caller?: AdminEditCaller,
+): Promise<AdminIdentityPlan> {
   const emailChange = edit.email !== undefined && normalizeEmail(edit.email) !== normalizeEmail(member.email)
   const nameChange =
     changed(edit.firstName, member.firstName) || changed(edit.middleName, member.middleName) || changed(edit.lastName, member.lastName)
-  if (!edit.password && !emailChange && !nameChange) return {}
+  if (!edit.password && !emailChange && !nameChange) return { applied: {}, write: null, written: () => {} }
   // FR-20.42: on a linked master the person is lgrai.app's. An admin here manages the membership
   // (role, permissions, operator code); a change to the person made here would only be undone by
   // the identity feed, or split the person in two.
@@ -780,11 +805,11 @@ export async function applyAdminIdentityEdit(
   if (!member.identityId) {
     // B40 (mend 4): the links mailed to the membership's old address end with it. #1411 (mend 4): and so do its own
     // provider links, as a person's do ({@link addressTurns}, `change`).
-    if (emailChange) {
-      await endMemberActivations([member._id])
-      await User.updateOne({ _id: member._id, orgId }, { $set: { oauthProviders: [] } }).exec()
+    const write = async (session: ClientSession) => {
+      await endMemberActivations([member._id], session)
+      await User.updateOne({ _id: member._id, orgId }, { $set: { oauthProviders: [] } }, { session }).exec()
     }
-    return { passwordHash, email: emailChange ? edit.email : undefined }
+    return { applied: { passwordHash, email: emailChange ? edit.email : undefined }, write: emailChange ? write : null, written: () => {} }
   }
 
   const now = new Date()
@@ -809,29 +834,30 @@ export async function applyAdminIdentityEdit(
       mirror[field] = edit[field]
     }
   }
-  try {
+  // FR-20.5: only into memberships of orgs whose home is here; a master takes its copies from the
+  // identity feed. Unscoped, the write guard would refuse it.
+  const others = { identityId: member.identityId, _id: { $ne: member._id }, ...(await homeScope()) }
+  const write = async (session: ClientSession) => {
     // B40 (mend 5): asked again in the write's own transaction. A join recorded for the person meanwhile writes the
     // person in its transaction too (`member-join.service.ts#acceptNodeInvite`), so one of the two gives way: this
     // edit then reads the join and is refused, or the join reads the changed credential and is not recorded.
-    await inTransaction(async session => {
-      const refused = await sharedRefusal(session)
-      if (refused) throw new IdentityError(refused)
+    const refused = await sharedRefusal(session)
+    if (refused) throw new IdentityError(refused)
+    try {
       await Identity.updateOne({ _id: member.identityId }, update, { session }).exec()
       // #1411 (mend 4): a change of the address ends every provider link and every session, and leaves it unproven. B40
       // (mend 4): every link or code still open for the person was mailed to the old address, and ends with it.
       if (email) await addressTurns(member.identityId, { kind: 'change', address: email, sessions: 'end' }, session, now)
-    }, { attempts: 1 })
-  } catch (err: any) {
-    if (err?.code === 11000) throw new IdentityError('email_taken')
-    throw err
+      // The person's other memberships (deactivated ones, or none): the copies stay in step.
+      await User.updateMany(others, { $set: mirror }, { session }).exec()
+    } catch (err: any) {
+      if (err?.code === 11000) throw new IdentityError('email_taken')
+      throw err
+    }
   }
   // A new password or address ended the person's other sessions: this process stops honouring them now.
-  if (passwordHash || email) forgetIdentity(member.identityId)
-  // The person's other memberships (deactivated ones, or none): the copies stay in step.
-  // FR-20.5: only into memberships of orgs whose home is here; a master takes its copies from the
-  // identity feed. Unscoped, the write guard would refuse it after the identity was already changed.
-  await User.updateMany({ identityId: member.identityId, _id: { $ne: member._id }, ...(await homeScope()) }, { $set: mirror }).exec()
-  return { passwordHash, email }
+  const written = () => { if (passwordHash || email) forgetIdentity(member.identityId) }
+  return { applied: { passwordHash, email }, write, written }
 }
 
 /**

@@ -282,6 +282,18 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - Removing a line leaves every other line's open menu, typed text and focus with its own line, and loads nothing again for them.
 - The key is not in any payload: the payload tests of the document form pass unmodified.
 
+**FR-31.25 — Unsaved work is not lost in silence (MUST, #1801).**
+- Two kept documents of a kind stand side by side in Pending Changes, each named by what the person knows it by (its number, its party, its first article) and its time. An entry opened and left again takes its own place, and no other's.
+- The panel holds fifty and says how many it holds. When it is full, or the browser stores no more, the person is asked before anything goes, and what goes is named. Cancel drops nothing.
+- „+ New" and the type buttons over a new document that was typed into ask as every other leave does. What a form fills in by itself never counts as typed.
+- A kept edit whose save names a revision names the one it was made at. Where the record was changed since, the page shows both and writes over neither until the person says so.
+- A page that shows a kept edit it cannot save says that it is not saved.
+- What is on the screen is what a button acts on (#1808): with figures that are not stored, typed or kept, an action on the
+  record saves them first, or is not offered. Cancel and Delete of an order drop them, and Cancel says so. Each act happens once.
+- A kept edit of any stored record that somebody changed or issued since says so on opening, with what differs, and a save over
+  it is the person's choice. A change made while it is open is found by the save. The server refuses nothing new.
+- What is typed while a new form still fills itself in counts as typed.
+
 ### Part B — one look
 
 **FR-31.13 — One formatter (MUST).**
@@ -653,3 +665,17 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
     on its warehouses, an article held on its read, a movement opened from the one it reverts; each proves the line,
     the fieldset's two attributes, the disabled actions, that nothing typed lands and no menu opens, and afterwards
     that the fieldset carries neither attribute and a price typed is the price kept.
+- **FR-31.25** (#1801): unsaved work is not lost in silence. `pending-changes.store#capture` never replaces an entry but the
+  form's own (`from`); `usePendingChanges#askOrKeep` makes the room and names what goes (`LeaveNotice`); „+ New" asks through
+  `open-page#openAfresh`, a document's type buttons through `opensAnother`; `PendingChangeEntry.record` carries a movement's
+  status and revision (`inventory/composables/kept-movement.ts`, `MovementKeptAlert`). A booked movement's edit is the only
+  kept form whose save sends a revision. Tests: `unit/pending-changes-guard`, `unit/form-composables`, `unit/kept-preview`,
+  `unit/kept-movement`, `unit/kept-document`, e2e `kept-side-by-side.spec.ts`.
+  #1808: `ui-shared/composables/kept-record.ts` compares two reads by what the form holds of them (a print, a reservation or an
+  article's new name is no change) and by the status; `usePendingChanges` has `unsaved`, `saveFirst` and `mayWrite`;
+  `KeptRecordAlert` says it. 17 forms; the fiscal device's page is the one without. An entry from before has no stamp.
+  Tests: `unit/kept-record`, e2e `kept-is-what-acts.spec.ts`.
+  #1815: a field the form names differently than the record (`heldAs`: a document's whole discount, an asset's useful life, a
+  journal entry's header) is compared too; a payment is no change; no clock of the computer decides, and an entry that knows
+  nothing of its record says so and shows both; a kept edit goes over its record once Retry has read it; a draft movement
+  booked meanwhile goes by the booked movement's rule. Test: `unit/kept-record-names`.

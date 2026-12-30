@@ -1,3 +1,6 @@
+import { bookedFromPaper } from 'services/biz/doc-import/hand-delivery'
+import { deliveryBookedMessage } from 'services/biz/doc-import/delivery-booked-words'
+import { mayReadMovements } from 'services/biz/doc-import/target-access'
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { movementQuantityRefusal, movementWarehouseRefusal } from 'config/movement-warehouses'
@@ -719,7 +722,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       }),
     },
   )
-  .post('/:id/confirm', async ({ params: { orgId, id }, body, user, status }) => {
+  .post('/:id/confirm', async ({ params: { orgId, id }, body, user, status, request }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
 
@@ -741,6 +744,14 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     if (misfit) return status(422, misfit)
     const unsigned = movementQuantityRefusal(movement)
     if (unsigned) return status(422, unsigned)
+
+    // #1763: a delivery whose paper is booked from Files already would come into stock twice.
+    const papers = body?.anotherDelivery === true ? [] : await bookedFromPaper(orgId, movement)
+    if (papers.length) {
+      // Named only to who reads movements.
+      const named = mayReadMovements(user!) ? papers : []
+      return status(409, { code: 'delivery_booked', message: await deliveryBookedMessage(orgId, named.map(p => p.number), request.headers.get('accept-language')), deliveries: named })
+    }
 
     // FR-04 (#11): confirming a MANUAL adjustment can auto-create its completed inventory
     // count (the reverse of count-complete → adjustment). Opt-in via createCount — the UI
@@ -768,7 +779,8 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     // Use the business service which already handles stock level updates via DAL
     let confirmed: Awaited<ReturnType<typeof confirmMovement>>
     try {
-      confirmed = await confirmMovement(id, r)
+      // #1827: a receipt keeps what it found, which its revert gives back.
+      confirmed = await confirmMovement(id, r, movement.type === 'receipt' ? { keepsLevel: 'byHand' } : undefined)
     } catch (e) {
       // Another confirm, or a delete, holds it (#448).
       if (e instanceof MovementClaimedError) return status(409, { code: e.code, message: e.message })
@@ -824,7 +836,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
     return { stockMovement: inventoryCountId ? { ...shown, inventoryCountId } : shown }
   }, {
     isSignIn: true,
-    body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()) })),
+    body: t.Optional(t.Object({ createCount: t.Optional(t.Boolean()), /** #1763: the person said that it is not the delivery booked from a paper of its number. */ anotherDelivery: t.Optional(t.Boolean()) })),
   })
   /**
    * Owner, 2026-12-07: a booked movement reverted, by its mirror image booked at its own costs, so the stock and its

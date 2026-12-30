@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import fsWrite from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import zlib from 'node:zlib'
@@ -12,11 +13,14 @@ import { mongoose } from 'db/connection'
 import { FencedExport, Invoice, NodeState, OrgHome, OrgMove } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import {
-  FENCED_FORMAT, fencedExportPath, fencedExportStatus, fencedExportsOf, readFencedExport, receiveFencedChunk, summarizeFencedExport, writeFencedExport,
-  type FencedItem,
+  FENCED_FORMAT, fencedExportPath, fencedExportStatus, fencedExportsOf, leftOutFilesOf, readFencedExport, receiveFencedChunk, summarizeFencedExport, writeFencedExport,
+  type FencedItem, fencedLimits,
 } from 'services/biz/move/fenced-export.service'
+import { fencedLeftHere, fencedSentOf } from 'services/biz/move/fenced-send'
+import { disk, NoRoomError } from 'services/biz/move/fenced-files'
 import { fencedImportTick, requestFencedImport } from 'services/biz/move/fenced-import.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { MoveError } from 'services/biz/move/move.service'
 
 /**
  * A fenced master's export of what it did after the promotion's cutoff (FR-20.84, plan step P3-6e):
@@ -43,6 +47,8 @@ beforeEach(() => {
 })
 afterEach(async () => {
   ;(config.node as any).role = saved.role
+  Object.assign(fencedLimits, limits)
+  Object.assign(disk, room)
   ;(config.node as any).id = saved.id
   ;(config.outbox as any).tokenFile = saved.tokenFile
   ;(config.upload as any).dir = saved.upload
@@ -53,6 +59,9 @@ afterEach(async () => {
 }, 60_000)
 
 const db = () => mongoose.connection.db as any
+const limits = { ...fencedLimits }
+const room = { ...disk }
+const full = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' })
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
 const oid = () => new mongoose.Types.ObjectId()
 
@@ -246,6 +255,40 @@ describe('the fenced export (FR-20.84)', () => {
     expect([all.legal.length, all.legal[0].number, all.legalTruncated]).toEqual([5_000, 'CS-1', undefined])
   }, 60_000)
 
+  it('of the sales before the last 5,000, lists each lgrai.app lacks, each whose number another has, and each the import left (#1694)', async () => {
+    const s = await site()
+    const moveId = String((await promotion(s.oid))._id)
+    const sale = (i: number) => ({ _id: oid(), orgId: s.oid, type: 'cash_sale', direction: 'outgoing', invoiceNumber: `CS-2026-${String(i).padStart(5, '0')}`, status: 'voided', total: 10, currency: 'EUR', lines: [] })
+    const sales = Array.from({ length: 5_010 }, (_, i) => sale(i + 1))
+    const [fresh, clash, changed] = sales
+    const theirs = { ...sale(2), _id: oid() }
+    await db().collection('invoices').deleteMany({ orgId: s.oid })
+    await db().collection('invoices').insertMany([{ ...changed, total: 11 }, theirs, ...sales.slice(3)])
+    const path = join(root, 'long.zst')
+    craft(path, { orgId: s.orgId, moveId, everything: true }, { invoices: sales })
+    const bytes = readFileSync(path)
+    ;(config.upload as any).dir = join(root, 'global')
+    await receiveFencedChunk(NODE, moveId, { offset: 0, size: bytes.length, sha256: sha(bytes) }, bytes)
+    const shown = async () => {
+      const [ex] = await fencedExportsOf(s.orgId)
+      const at = (d: { _id: unknown }) => ex.legal.find(l => l.id === String(d._id))
+      return { ex, fresh: at(fresh), clash: at(clash), changed: at(changed) }
+    }
+    const before = await shown()
+    expect(before.fresh).toMatchObject({ onGlobal: 'absent' })
+    expect(before.clash).toMatchObject({ onGlobal: 'collision', needsPerson: true })
+    expect([before.changed, before.ex.collisions, before.ex.legal.length, before.ex.legal[0].id]).toEqual([undefined, 1, 5_002, String(clash._id)])
+    await requestFencedImport(s.orgId, before.ex.id, { id: String(s.admin._id) })
+    for (let i = 0; i < 60 && ((await FencedExport.findById(before.ex.id).lean()) as any).import.state !== 'done'; i++) await fencedImportTick()
+    const after = await shown()
+    // It was in no list of the page: changed on both sides, and far from the last ones.
+    expect(after.changed).toMatchObject({ number: 'CS-2026-00003', type: 'cash_sale', total: 10, onGlobal: 'same_id', needsPerson: true, imported: { outcome: 'skipped', reason: 'same_id' } })
+    expect(after.clash).toMatchObject({ onGlobal: 'collision', needsPerson: true, imported: { outcome: 'imported', reason: 'number_clash' } })
+    expect(after.ex.import!.tally).toEqual({ broughtIn: 1, here: 5_007, person: 2, notBooked: 0, nobody: 0 })
+    expect(after.ex.legal.slice(0, 2).map(l => l.needsPerson)).toEqual([true, true])
+    expect(after.ex.legal.filter(l => l.needsPerson)).toHaveLength(2)
+  }, 180_000)
+
   it('a sale nobody changed is said to be here, not changed, before the import and after it (#1681)', async () => {
     const s = await site()
     const moveId = String((await promotion(s.oid))._id)
@@ -278,6 +321,245 @@ describe('the fenced export (FR-20.84)', () => {
       'CS-2026-00051': ['same_id', 'skipped', 'same_id'],
       'CS-2026-00052': ['same_id', 'skipped', 'same_id'],
     })
+  }, 60_000)
+
+  /** `n` files of `bytes` each at the site, the last one the newest, their rows journaled above the cutoff. */
+  async function files(s: Awaited<ReturnType<typeof site>>, n: number, bytes: number) {
+    const rows = Array.from({ length: n }, (_, i) => ({
+      _id: oid(), orgId: s.oid, docType: 'invoice', docNumber: `f${i}-${bytes}`, docDate: '2026-10-27', originalName: `f${i}.pdf`, currentPath: `${s.orgId}/docs/2026-10-27/f${i}.pdf`, currentChecksum: 'x', version: 1,
+      mimeType: 'application/pdf', size: bytes, status: 'uploaded', uploadedAt: new Date(Date.UTC(2030, 0, 1 + i)),
+    }))
+    for (const r of rows) writeFileSync(join(config.upload.dir, ...r.currentPath.split('/')), randomBytes(bytes))
+    await db().collection('docfiles').insertMany(rows)
+    await db().collection('repl_journal').insertMany(rows.map((r, i) => ({ orgId: s.oid, coll: 'docfiles', docId: r._id, seq: 30 + i, op: 'upsert', changedFields: [], clusterTime: new Date(), journalEpoch: 2, updatedAt: new Date() })))
+    return rows
+  }
+
+  it('carries every document and the newest files that fit, and says how many stayed and their size (#1690)', async () => {
+    const s = await site()
+    const rows = await files(s, 4, 10_000)
+    fencedLimits.files = 25_000
+    const move = await promotion(s.oid)
+    const moveId = String(move._id)
+    const path = fencedExportPath(s.orgId, moveId)
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2 }, path)
+    // f3 and f2 fit, then 3,000 bytes of the site's own file, the oldest of all.
+    expect(w).toMatchObject({ documents: 9, files: 3, leftOut: { files: 2, bytes: 20_000 } })
+    const { items, trailer } = await itemsOf(path)
+    expect(items.flatMap(i => (i.kind === 'file' ? [i.path.split('/').pop()] : []))).toEqual(['after.pdf', 'f2.pdf', 'f3.pdf'])
+    expect(trailer).toMatchObject({ documents: 9, leftOut: { files: 2, bytes: 20_000 } })
+    const bytes = readFileSync(path)
+    ;(config.upload as any).dir = join(root, 'global')
+    expect((await receiveFencedChunk(NODE, moveId, { offset: 0, size: w.size, sha256: w.sha256 }, bytes)).state).toBe('received')
+    const [view] = await fencedExportsOf(s.orgId)
+    expect(view).toMatchObject({ tooLarge: false, summary: { leftOut: { files: 2, bytes: 20_000 } } })
+    // Each of them by name, with whether lgrai.app holds it all the same. The row itself keeps the count only.
+    const listed = await leftOutFilesOf(s.orgId, view!.id)
+    expect(listed.root).toBe(join(root, 'master'))
+    expect(listed.files).toEqual([rows[1]!, rows[0]!].map(r => ({ path: r.currentPath, size: 10_000, coll: 'docfiles', name: r.originalName, sha256: sha(readFileSync(join(root, 'master', ...r.currentPath.split('/')))), id: String(r._id), version: 1, here: 'none' })))
+    expect(JSON.stringify(await FencedExport.findById(view!.id).lean())).not.toContain('f1.pdf')
+    expect(((await captureRejection(leftOutFilesOf(String(oid()), view!.id))) as any).code).toBe('not_found')
+  }, 60_000)
+
+  it('the list says what lgrai.app has of each file: this version, an older one, another one, or none (#1690)', async () => {
+    const s = await site()
+    const rows = await files(s, 6, 1000)
+    const attachment = { _id: oid(), orgId: s.oid, originalName: 'contract.pdf', storagePath: `${s.orgId}/attachments/x1.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 3, module: 'invoicing', updatedAt: new Date() }
+    mkdirSync(join(root, 'master', s.orgId, 'attachments'), { recursive: true })
+    writeFileSync(join(root, 'master', ...attachment.storagePath.split('/')), 'att')
+    await db().collection('files').insertOne(attachment)
+    await db().collection('repl_journal').insertOne({ orgId: s.oid, coll: 'files', docId: attachment._id, seq: 60, op: 'upsert', changedFields: [], clusterTime: new Date(), journalEpoch: 2, updatedAt: new Date() })
+    // Corrected at the site after the cutoff: its second version there. Its length stayed the same.
+    await db().collection('docfiles').updateMany({ _id: { $in: [rows[1]!._id, rows[2]!._id] } }, { $set: { version: 2 } })
+    fencedLimits.files = 0
+    const moveId = String((await promotion(s.oid))._id)
+    const path = join(root, 'e.zst')
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2 }, path)
+    ;(config.upload as any).dir = join(root, 'global')
+    await receiveFencedChunk(NODE, moveId, { offset: 0, size: w.size, sha256: w.sha256 }, readFileSync(path))
+    const at = (rel: string) => join(root, 'global', ...rel.split('/'))
+    const put = (rel: string, bytes: Uint8Array) => { mkdirSync(dirname(at(rel)), { recursive: true }); writeFileSync(at(rel), bytes) }
+    const bytesOf = (i: number) => readFileSync(join(root, 'master', ...rows[i]!.currentPath.split('/')))
+    put(rows[0]!.currentPath, bytesOf(0))
+    await db().collection('docfiles').updateOne({ _id: rows[1]!._id }, { $set: { version: 1 } })
+    put(rows[1]!.currentPath, randomBytes(1000))
+    // Corrected on both sides.
+    put(rows[2]!.currentPath, randomBytes(1000))
+    // The very bytes, under the day it had before the site moved it.
+    await db().collection('docfiles').updateOne({ _id: rows[3]!._id }, { $set: { currentPath: `${s.orgId}/docs/inbox/f3.pdf` } })
+    put(`${s.orgId}/docs/inbox/f3.pdf`, bytesOf(3))
+    // Cut short.
+    put(rows[4]!.currentPath, bytesOf(4).subarray(0, 10))
+    const [view] = await fencedExportsOf(s.orgId)
+    const { files: list } = await leftOutFilesOf(s.orgId, view!.id)
+    expect(Object.fromEntries(list.map(f => [f.name, f.here]))).toMatchObject({ 'f0.pdf': 'this', 'f1.pdf': 'older', 'f2.pdf': 'another', 'f3.pdf': 'this', 'f4.pdf': 'another', 'f5.pdf': 'none', 'contract.pdf': 'none' })
+    // Asked again, of a file changed since.
+    await Bun.sleep(20)
+    put(rows[0]!.currentPath, randomBytes(1000))
+    expect((await leftOutFilesOf(s.orgId, view!.id)).files.find(f => f.name === 'f0.pdf')!.here).toBe('another')
+  }, 60_000)
+
+  it('refuses an export whose list of files names one outside the organisation (#1690)', async () => {
+    const s = await site()
+    const moveId = String((await promotion(s.oid))._id)
+    const path = join(root, 'e.zst')
+    fencedLimits.files = 0
+    await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2 }, path)
+    const lines = Bun.zstdDecompressSync(readFileSync(path)).toString()
+    for (const [bad, why] of [[`${String(oid())}/docs/x.pdf`, 'outside'], ['../../etc/passwd', '']]) {
+      writeFileSync(path, Bun.zstdCompressSync(Buffer.from(lines.replace(/"list":\[\{"path":"[^"]+"/, `"list":[{"path":"${bad}"`))))
+      expect(String(await captureRejection(summarizeFencedExport(path)))).toContain(why!)
+    }
+  }, 60_000)
+
+  it('a disk that fills while an export arrives refuses nothing: the chunk is sent again once there is room (#1690)', async () => {
+    const s = await site()
+    await files(s, 3, 10_000)
+    const moveId = String((await promotion(s.oid))._id)
+    const path = join(root, 'e.zst')
+    fencedLimits.files = 25_000
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2 }, path)
+    const bytes = readFileSync(path)
+    ;(config.upload as any).dir = join(root, 'global')
+    const send = (from: number, to: number) => receiveFencedChunk(NODE, moveId, { offset: from, size: w.size, sha256: w.sha256 }, bytes.subarray(from, to))
+    expect((await send(0, 1000)).received).toBe(1000)
+    // One write takes a part of the chunk, the next one fails.
+    let writes = 0
+    disk.write = async (fh, b, at) => {
+      if (writes++) throw full()
+      return room.write(fh, b.subarray(0, 700), at)
+    }
+    // Said on lgrai.app's page, and to the server, which says it on its own.
+    expect(await captureRejection(send(1000, 5000))).toMatchObject({ code: 'no_room', statusCode: 507 })
+    expect(await fencedExportStatus(NODE, moveId)).toMatchObject({ state: 'receiving', received: 1000, noRoom: true })
+    expect((await fencedExportsOf(s.orgId))[0]).toMatchObject({ state: 'receiving', noRoom: true, error: null })
+    // A short write alone is no error: the rest follows.
+    disk.write = (fh, b, at) => room.write(fh, b.subarray(0, 700), at)
+    expect((await send(1000, 5000)).received).toBe(5000)
+    expect((await fencedExportsOf(s.orgId))[0]).toMatchObject({ noRoom: false })
+    // And full again at the last step, the check: not refused either.
+    let last = 0
+    disk.write = async (fh, b, at) => {
+      if (last++) throw full()
+      return room.write(fh, b, at)
+    }
+    expect(((await captureRejection(send(5000, w.size))) as any).code).toBe('no_room')
+    expect((await fencedExportsOf(s.orgId))[0]).toMatchObject({ state: 'receiving', noRoom: true })
+    Object.assign(disk, room)
+    expect(await FencedExport.findOne({}).lean()).toMatchObject({ state: 'receiving', received: w.size })
+    await FencedExport.updateOne({}, { $set: { checkingUntil: new Date(Date.now() - 1) } })
+    for (let i = 0; i < 50 && (await fencedExportStatus(NODE, moveId)).state === 'receiving'; i++) await Bun.sleep(100)
+    const [view] = await fencedExportsOf(s.orgId)
+    expect(view).toMatchObject({ state: 'received', error: null, noRoom: false })
+    expect((await leftOutFilesOf(s.orgId, view!.id)).files).toHaveLength(view!.summary!.leftOut!.files)
+  }, 60_000)
+
+  it('leaves every file out rather than a document, when both do not fit (#1690)', async () => {
+    const s = await site()
+    await files(s, 2, 10_000)
+    fencedLimits.export = 15_000
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId: String((await promotion(s.oid))._id), cutoff: 10, journalEpoch: 2 }, fencedExportPath(s.orgId, 'a'.repeat(24)))
+    expect(w).toMatchObject({ documents: 7, files: 0, leftOut: { files: 3, bytes: 23_000 } })
+    expect(w.size).toBeLessThan(15_000)
+    // An empty file takes no room and goes along: the second try is the last one, whatever its size.
+    const empty = await files(s, 1, 0)
+    fencedLimits.export = 100
+    expect(empty).toHaveLength(1)
+    expect(await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }, fencedExportPath(s.orgId, 'a'.repeat(24)))).toMatchObject({ documents: 8 })
+  }, 60_000)
+
+  it('a disk that fills in the middle of the documents: the bytes it needs are those of the whole export (#1766)', async () => {
+    const s = await site()
+    await files(s, 2, 10_000)
+    // Names of two bytes a letter, in more than one batch, that no packing makes small.
+    const names = Array.from({ length: 1200 }, () => Array.from(randomBytes(300), b => String.fromCharCode(0x410 + (b % 64))).join(''))
+    const rows = names.map(companyName => ({ _id: oid(), orgId: s.oid, companyName, type: 'customer' }))
+    await db().collection('contacts').insertMany(rows)
+    await db().collection('repl_journal').insertMany(rows.map((r, i) => ({ orgId: s.oid, coll: 'contacts', docId: r._id, seq: 100 + i, op: 'upsert', changedFields: [], clusterTime: new Date(), journalEpoch: 2, updatedAt: new Date() })))
+    const path = join(root, 'full', 'e.zst')
+    const h = { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }
+    const whole = await writeFencedExport(db(), h, join(root, 'whole.zst'))
+    expect(whole).toMatchObject({ files: 3 })
+    // Asked before the files are written, it has read every document.
+    disk.free = async () => 0
+    const asked: any = await captureRejection(writeFencedExport(db(), h, path))
+    Object.assign(disk, room)
+    // The disk takes the first piece and no more.
+    let took = 0
+    const write = fsWrite.write
+    const spy = spyOn(fsWrite, 'write').mockImplementation(((...a: any[]) => {
+      if (took++) return void setImmediate(() => a.at(-1)(full()))
+      return (write as any)(...a)
+    }) as any)
+    let e: any
+    try { e = await captureRejection(writeFencedExport(db(), h, path)) } finally { spy.mockRestore() }
+    expect(took).toBeGreaterThan(1)
+    expect(e).toBeInstanceOf(NoRoomError)
+    expect(e.bytes).toBe(asked.bytes)
+    expect(e.bytes).toBeGreaterThan(whole.size)
+    expect(e.bytes).toBeGreaterThan(names.join('').length * 2 + 23_000)
+    expect(readdirSync(dirname(path))).toEqual([])
+  }, 60_000)
+
+  it('a disk that refuses the very end of a small export: it is still said to be full, with the bytes of the whole (#1766)', async () => {
+    const s = await site()
+    await files(s, 2, 1000)
+    const path = join(root, 'end', 'e.zst')
+    const h = { orgId: s.oid, nodeId: NODE, moveId: 'a'.repeat(24), cutoff: 10, journalEpoch: 2 }
+    disk.free = async () => 0
+    const asked: any = await captureRejection(writeFencedExport(db(), h, path))
+    Object.assign(disk, room)
+    // An export this small is packed to its end before anything of it is written: every section has its digest by then.
+    const spy = spyOn(fsWrite, 'write').mockImplementation(((...a: any[]) => void setImmediate(() => a.at(-1)(full()))) as any)
+    let e: any
+    try { e = await captureRejection(writeFencedExport(db(), h, path)) } finally { spy.mockRestore() }
+    expect(e).toBeInstanceOf(NoRoomError)
+    expect(e.bytes).toBe(asked.bytes)
+    expect(readdirSync(dirname(path))).toEqual([])
+  }, 60_000)
+
+  it('an export over the limit is refused once, with its size, and a smaller one is taken in its place (#1690)', async () => {
+    const s = await site()
+    const move = await promotion(s.oid)
+    const moveId = String(move._id)
+    fencedLimits.export = 1000
+    const big = { offset: 0, size: 5000, sha256: 'b'.repeat(64) }
+    for (let i = 0; i < 3; i++) expect(await receiveFencedChunk(NODE, moveId, big, new Uint8Array(100))).toMatchObject({ state: 'refused', tooLarge: true, size: 5000, received: 0 })
+    // What a server of any version asks first, and stops at.
+    expect(await fencedExportStatus(NODE, moveId)).toMatchObject({ state: 'refused', tooLarge: true })
+    expect(await FencedExport.countDocuments({ moveId: move._id })).toBe(1)
+    expect((await fencedExportsOf(s.orgId))[0]).toMatchObject({ state: 'refused', tooLarge: true, size: 5000, received: 0 })
+    expect(existsSync(`${fencedExportPath(s.orgId, moveId)}.part`)).toBe(false)
+    fencedLimits.export = limits.export
+    const path = join(root, 'small.zst')
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2 }, path)
+    expect(await receiveFencedChunk(NODE, moveId, { offset: 0, size: w.size, sha256: w.sha256 }, readFileSync(path))).toMatchObject({ state: 'received' })
+    const row: any = await FencedExport.findOne({ moveId: move._id }).lean()
+    expect(row).toMatchObject({ state: 'received', size: w.size })
+    expect([row.tooLarge, row.error]).toEqual([undefined, undefined])
+    // One that was received is never replaced, by a larger one either.
+    fencedLimits.export = 1000
+    expect(((await captureRejection(receiveFencedChunk(NODE, moveId, big, new Uint8Array(100)))) as any).code).toBe('export_changed')
+  }, 60_000)
+
+  it('the check of a whole export whose process died is done at the next ask (#1690)', async () => {
+    const s = await site()
+    const move = await promotion(s.oid)
+    const moveId = String(move._id)
+    const final = fencedExportPath(s.orgId, moveId)
+    const w = await writeFencedExport(db(), { orgId: s.oid, nodeId: NODE, moveId, cutoff: 10, journalEpoch: 2 }, final)
+    for (const renamed of [false, true]) {
+      await FencedExport.deleteMany({})
+      if (!renamed) writeFileSync(`${final}.part`, readFileSync(final))
+      await FencedExport.create({ orgId: s.oid, moveId: move._id, nodeId: NODE, state: 'receiving', size: w.size, sha256: w.sha256, received: w.size, checkingUntil: new Date(Date.now() + 60_000) })
+      // Another process is at it.
+      expect((await fencedExportStatus(NODE, moveId)).state).toBe('receiving')
+      await Bun.sleep(300)
+      expect((await FencedExport.findOne({ moveId: move._id }).lean())!.state).toBe('receiving')
+      await FencedExport.updateOne({ moveId: move._id }, { $set: { checkingUntil: new Date(Date.now() - 1) } })
+      for (let i = 0; i < 50 && (await fencedExportStatus(NODE, moveId)).state === 'receiving'; i++) await Bun.sleep(100)
+      expect(await FencedExport.findOne({ moveId: move._id }).lean()).toMatchObject({ state: 'received', summary: { documents: 5 } })
+    }
   }, 60_000)
 
   it('refuses, and keeps, an export that is not what it says', async () => {
@@ -360,7 +642,11 @@ describe('the fenced export (FR-20.84)', () => {
         if ((init.method ?? 'GET') === 'GET') return Response.json(await asGlobal(() => fencedExportStatus(NODE, moveId)))
         chunks++
         const q = url.searchParams
-        const r = await asGlobal(() => receiveFencedChunk(NODE, moveId, { offset: Number(q.get('offset')), size: Number(q.get('size')), sha256: String(q.get('sha256')) }, new Uint8Array(init.body)))
+        const r = await asGlobal(() => receiveFencedChunk(NODE, moveId, { offset: Number(q.get('offset')), size: Number(q.get('size')), sha256: String(q.get('sha256')) }, new Uint8Array(init.body))).catch((e) => {
+          if (e instanceof MoveError) return e
+          throw e
+        })
+        if (r instanceof MoveError) return Response.json({ code: r.code, message: r.message }, { status: r.statusCode })
         return r.offsetMismatch ? Response.json({ code: 'offset', received: r.received }, { status: 409 }) : Response.json(r)
       }
       return new Response('{}', { status: 404 })
@@ -368,15 +654,47 @@ describe('the fenced export (FR-20.84)', () => {
 
     expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1) // fenced
     expect(await OrgHome.findOne({ orgId: s.oid }).lean()).toMatchObject({ state: 'fenced', epoch: 2, fenceCutoff: 10 })
-    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1) // exported, kept here
+    // #1690: no room for it on this server's disk: said on its page, nothing of it left there, and tried again later.
     const local = fencedExportPath(s.orgId, moveId)
+    let asked = 0
+    disk.free = async () => {
+      asked++
+      return 2999
+    }
+    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(0)
+    const short = await fencedSentOf(s.orgId)
+    expect(short).toMatchObject({ state: 'no_room', leftOut: null })
+    expect(short!.size).toBeGreaterThan(3000)
+    expect(readdirSync(dirname(local))).toEqual([])
+    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(0)
+    expect(asked).toBe(1)
+    // A disk that fills all the same, as something else took its room.
+    disk.free = async () => {
+      throw full()
+    }
+    expect(await moveWorkerTick(new Date(Date.now() + 11 * 60_000), fetchImpl)).toBe(0)
+    expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'no_room' })
+    expect(readdirSync(dirname(local))).toEqual([])
+    Object.assign(disk, room)
+    expect(await moveWorkerTick(new Date(Date.now() + 22 * 60_000), fetchImpl)).toBe(1) // exported, kept here
     const kept: any = (await NodeState.findById(`fenced-export:${moveId}`).lean() as any)?.value
     expect(kept).toMatchObject({ documents: 5, deleted: 1, files: 1, missingFiles: 1, sha256: sha(readFileSync(local)) })
     // The link is down: nothing is lost, the next tick tries again.
     expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(0)
     cut = false
-    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1)
+    // lgrai.app's disk is full: said on this server's page, and the piece is sent again ten minutes later, not at every round.
+    disk.write = async () => {
+      throw full()
+    }
+    await moveWorkerTick(new Date(), fetchImpl)
+    expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'no_room_there', size: kept.size })
+    await moveWorkerTick(new Date(Date.now() + 60_000), fetchImpl)
     expect(chunks).toBe(1)
+    Object.assign(disk, room)
+    chunks = 0
+    expect(await moveWorkerTick(new Date(Date.now() + 11 * 60_000), fetchImpl)).toBe(1)
+    expect(chunks).toBe(1)
+    expect(((await NodeState.findById(`fenced-export:${moveId}`).lean()) as any).value).not.toHaveProperty('noRoomThere')
     expect(((await NodeState.findById(`move:${moveId}`).lean()) as any).value.phase).toBe('uploaded')
     expect(await FencedExport.findOne({ moveId: move._id }).lean()).toMatchObject({ state: 'received', sha256: kept.sha256 })
     // Built once: the export here is the one global holds, and stays.
@@ -384,5 +702,38 @@ describe('the fenced export (FR-20.84)', () => {
     expect(sha(readFileSync(join(root, 'global', s.orgId, 'docs', 'fenced', `fenced-${moveId}.ndjson.zst`)))).toBe(kept.sha256)
     expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(0)
     expect(await Invoice.countDocuments({ orgId: s.oid })).toBe(1)
+    expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'sent', size: kept.size, documents: 5, leftOut: null })
+
+    // #1690: as a server from before the limit left it: an export too large, refused, and never asked about again.
+    await FencedExport.deleteMany({})
+    fencedLimits.export = kept.size - 1
+    fencedLimits.files = 1000
+    const { fits: _fits, ...old } = kept
+    await NodeState.updateOne({ _id: `fenced-export:${moveId}` }, { $set: { value: old } })
+    await asGlobal(() => receiveFencedChunk(NODE, moveId, { offset: 0, size: kept.size, sha256: kept.sha256 }, new Uint8Array(10)))
+    await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'refused_by_global', at: new Date() } } })
+    expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'refused', size: kept.size })
+    // Killed once it was made and before that was noted: the first export stays the one kept (`.whole`).
+    renameSync(local, `${local}.whole`)
+    writeFileSync(local, 'the smaller one, not noted yet')
+    // This version makes it again, smaller, and it is taken. The first one stays beside it.
+    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1)
+    expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'sending', leftOut: { files: 1, bytes: 3000 } })
+    expect(await fencedLeftHere(s.orgId)).toMatchObject({ files: [{ size: 3000, coll: 'docfiles' }], root: config.upload.dir })
+    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1)
+    expect(await FencedExport.findOne({ moveId: move._id }).lean()).toMatchObject({ state: 'received', summary: { documents: 5, files: 0, leftOut: { files: 1, bytes: 3000 } } })
+    expect(sha(readFileSync(`${local}.whole`))).toBe(kept.sha256)
+    expect(await fencedSentOf(s.orgId)).toMatchObject({ state: 'sent' })
+    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(0)
+
+    // One that still does not fit is refused, and neither made nor sent again.
+    await FencedExport.deleteMany({})
+    fencedLimits.export = 100
+    await NodeState.updateOne({ _id: `move:${moveId}` }, { $set: { value: { phase: 'exported', at: new Date() } } })
+    expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(1)
+    const sent = chunks
+    for (let i = 0; i < 3; i++) expect(await moveWorkerTick(new Date(), fetchImpl)).toBe(0)
+    expect(chunks).toBe(sent)
+    expect(await FencedExport.findOne({ moveId: move._id }).lean()).toMatchObject({ state: 'refused', tooLarge: true })
   }, 60_000)
 })

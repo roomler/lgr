@@ -83,7 +83,7 @@ pub fn artifact_suffix(platform: &str, version: &str) -> Option<String> {
 }
 
 /// lgr#999 — the tail of a kept installer's name on the one platform whose installer a crash loop
-/// re-runs: Windows' per-user NSIS installer, silently and without elevating
+/// re-runs: Windows' per-user NSIS installer, with no question and without elevating
 /// (`rollback::INSTALLER_ARGS`). `None` elsewhere, where a crash loop is reported instead.
 pub fn rollback_tail() -> Option<&'static str> {
     platform().filter(|p| *p == "windows-x86_64").and_then(artifact_tail)
@@ -171,6 +171,10 @@ impl Authenticode {
     }
 }
 
+/// The longest Windows may take to answer about a signature: a cold PowerShell on a slow till takes seconds.
+#[cfg(windows)]
+const AUTHENTICODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Ask Windows (WinVerifyTrust, through `Get-AuthenticodeSignature`) about `path`.
 ///
 /// ⚠ PowerShell rather than raw WinVerifyTrust FFI: it is the exact check the release pipeline
@@ -195,13 +199,28 @@ pub fn authenticode(path: &std::path::Path) -> Result<Authenticode, String> {
                   $s = Get-AuthenticodeSignature -LiteralPath $env:LGR_VERIFY_PATH; \
                   [Console]::Out.WriteLine([string]$s.Status); \
                   [Console]::Out.WriteLine([string]$s.SignerCertificate.Subject)";
-    let out = std::process::Command::new("powershell.exe")
+    let failed = |e: std::io::Error| format!("authenticode_check_failed: {e}");
+    let mut child = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .env("LGR_VERIFY_PATH", path)
         .env_remove("PSModulePath")
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("authenticode_check_failed: {e}"))?;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    // ⚠ Ended after `AUTHENTICODE_LIMIT`: a PowerShell that hangs would hold the start of the till, and the keeper.
+    let began = std::time::Instant::now();
+    while child.try_wait().map_err(failed)?.is_none() {
+        if began.elapsed() >= AUTHENTICODE_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("authenticode_check_failed: no answer in {} s", AUTHENTICODE_LIMIT.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().map_err(failed)?;
     let stderr = || {
         let s = String::from_utf8_lossy(&out.stderr);
         let first = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no message");
@@ -788,7 +807,8 @@ impl crate::update::TurnHub for HubHere<'_> {
     }
 
     fn say(&self, word: &crate::update::TurnWord, within: std::time::Duration) -> Result<Option<crate::update::WordAck>, String> {
-        let extras = crate::update::ReportExtras {
+        // #1740: it says that nothing waits. Not installed after all, the reporter says the wait again.
+        let (extras, n) = crate::told::HERE.compose(crate::told::now, || crate::update::ReportExtras {
             seq: crate::update::next_seq_at(&self.dir),
             window: crate::presence::window_word(),
             turn: Some(word.clone()),
@@ -797,9 +817,7 @@ impl crate::update::TurnHub for HubHere<'_> {
             trial: crate::check::trial_word_in(&self.dir, self.version, crate::update::now_unix()),
             way_back_to: crate::way_back::offered_in(&self.dir, self.version).ok(),
             back_answer: crate::update::read_turn(&crate::update::turn_path(&self.dir)).back_answer_to_say(),
-        };
-        // #1740: it says that nothing waits. Not installed after all, the reporter says the wait again.
-        let n = crate::told::HERE.begins(crate::told::Said::of(&extras, crate::told::now()), crate::told::now());
+        });
         // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
         let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
         let answer = crate::enroll::report_self_within(self.server_url, self.version, &crate::bridge::visible_ports(), None, &extras, put);
@@ -1090,14 +1108,13 @@ impl crate::start_install::Hub for StartHub {
 
     fn installing(&self, word: &crate::update::TurnWord) -> Result<Option<crate::update::WordAck>, String> {
         let token = self.token.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or("no_credential")?;
-        let extras = crate::update::ReportExtras {
+        let (extras, n) = crate::told::HERE.compose(crate::told::now, || crate::update::ReportExtras {
             seq: crate::update::next_seq_at(&self.dir),
             window: crate::presence::window_word(),
             turn: Some(word.clone()),
             way_back_to: crate::way_back::offered_in(&self.dir, &self.version).ok(),
             ..Default::default()
-        };
-        let n = crate::told::HERE.begins(crate::told::Said::of(&extras, crate::told::now()), crate::told::now());
+        });
         let answer = crate::enroll::report_self_as(&self.server_url, &token, &self.version, &crate::bridge::visible_ports(), None, &extras, crate::start_install::WAITS.ack);
         crate::told::HERE.ends(n, answer.is_ok(), crate::told::now());
         answer.map(|r| r.turn).map_err(|e| e.to_string())
@@ -1396,6 +1413,9 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
     if let Some(turn) = turn {
         keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| if e == crate::way_back::CALLED_OFF { e } else { format!("installer_not_started: {e}") })?;
     }
+    // lgr#1752: made before the installer has the app's file. Without one the installer runs all the same.
+    #[cfg(windows)]
+    let keeper = crate::keeper::prepare(dir);
     let mut command = std::process::Command::new(installer);
     #[cfg(windows)]
     {
@@ -1417,6 +1437,10 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
         if let Err(e) = keep_installer(&path, turn, run.clone()) {
             installer_not_kept(warn, turn, run.pid, &e);
         }
+    }
+    #[cfg(windows)]
+    if let Err(e) = keeper.and_then(|k| crate::keeper::begin(&k, dir, &std::env::args_os().skip(1).collect::<Vec<_>>())) {
+        warn(&format!("no keeper beside the installer ({e})"));
     }
     drop(child);
     Ok(run)
@@ -1775,6 +1799,35 @@ pub mod procs {
             Ok(false)
         }
 
+        /// The processes that run from a file of the folder `dir`: (id, file name). One that cannot be read is left out.
+        pub fn in_folder(dir: &std::path::Path) -> Vec<(u32, String)> {
+            let of = |pid: u32| image(&open(pid).ok()??).ok();
+            let here = |path: &str| std::path::Path::new(path).parent().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(dir.as_os_str()));
+            let all = snapshot().unwrap_or_default();
+            all.into_iter().filter(|(_, _, name)| crate::keeper::installs(name).is_some()).filter(|(pid, _, _)| of(*pid).is_some_and(|p| here(&p))).map(|(pid, _, name)| (pid, name)).collect()
+        }
+
+        /// How long the process `pid` runs.
+        pub fn age(pid: u32) -> Option<std::time::Duration> {
+            let began = created(&open(pid).ok()??).ok()?;
+            // A FILETIME: 100 ns since 1601.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+            Some(std::time::Duration::from_nanos(now.saturating_sub(began).saturating_mul(100)))
+        }
+
+        /// End the process `pid`.
+        pub fn end(pid: u32) {
+            use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+            // SAFETY: plain calls; a null handle is checked, and an opened one closed.
+            unsafe {
+                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !h.is_null() {
+                    TerminateProcess(h, 1);
+                    CloseHandle(h);
+                }
+            }
+        }
+
         /// `GetTickCount64` (milliseconds since boot, sleep and hibernation included), in seconds:
         /// monotonic, never the wall clock.
         pub fn uptime() -> Option<i64> {
@@ -1820,6 +1873,9 @@ pub mod procs {
             (ns != 0).then(|| (ns / 1_000_000_000) as i64)
         }
     }
+
+    #[cfg(windows)]
+    pub use win::{age, end, in_folder};
 
     #[cfg(windows)]
     pub fn start_of(pid: u32) -> Result<Option<String>, String> {

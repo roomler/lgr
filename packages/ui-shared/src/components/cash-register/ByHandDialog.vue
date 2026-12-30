@@ -8,18 +8,19 @@
           <!-- What was counted before stays as it was. -->
           <p v-if="own && sessionClosed" class="text-body-2 mb-4" data-testid="own-receipt-closed">{{ $t('cashRegister.byHand.own.sessionClosed') }}</p>
           <!-- Which device's slip: a shop can have two, and a number of the other one would be cited on this one's. -->
-          <p v-if="device && devices.length < 2" class="text-body-2 font-weight-medium mb-4" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
-          <!-- #1742: LGR cannot know which of them it was, and its storno prints on that one alone. -->
+          <p v-if="device && !asksWhich" class="text-body-2 font-weight-medium mb-4" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }} {{ now }}</p>
+          <!-- #1742: LGR cannot know which of them it was, and its storno prints on that one alone. #1751: one that left the warehouse says so in the list, and once more when it is chosen. -->
+          <p v-if="asksWhich" class="text-body-2 mb-4" data-testid="by-hand-which-hint">{{ $t('cashRegister.byHand.whichDeviceHint') }}</p>
           <v-select
-            v-if="devices.length > 1"
+            v-if="asksWhich"
             v-model="chosen"
             :items="devices"
             :label="$t('cashRegister.byHand.whichDevice')"
-            :hint="$t('cashRegister.byHand.whichDeviceHint')"
-            persistent-hint
+            :item-props="d => ({ subtitle: d.now || undefined, class: 'by-hand-device-item' })"
             class="mb-3"
             data-testid="by-hand-which-device"
           />
+          <v-alert v-if="asksWhich && now" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="by-hand-device-left">{{ now }} {{ $t('cashRegister.byHand.deviceNow.chosen', { number: chosen }) }}</v-alert>
           <v-text-field
             v-model="number"
             :label="$t('cashRegister.receipt.receiptNumber')"
@@ -39,7 +40,7 @@
         <!-- Asked once more: LGR cannot check it, and a slip of the finger would leave the sale with no receipt at all. -->
         <div v-else data-testid="by-hand-sure">
           <p>{{ $t('cashRegister.byHand.sure', { number: row.number, total }) }}</p>
-          <p v-if="device" class="mt-3" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
+          <p v-if="device" class="mt-3" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }} {{ now }}</p>
           <p class="mt-3 font-weight-medium">{{ typed ? $t('cashRegister.byHand.sureNumber', { receipt: typed, date, time }) : $t('cashRegister.byHand.noNumber') }}</p>
         </div>
         <!-- What the server refused, or the number that collides with one LGR knows, which only the slip can settle. -->
@@ -71,13 +72,13 @@ import DateField from '../DateField.vue'
 import { dayInZone, timeInZone } from '../../format/format'
 import { httpClient } from '../../composables/useHttpClient'
 import { SHOP_TIME_ZONE, receiptRefusalMessage } from '../../cash-register/receipt-refusal'
-import { slipDevice } from '../../cash-register/slip-device'
+import { slipDevice, slipDeviceNow, type SlipDevice } from '../../cash-register/slip-device'
 
 const props = defineProps<{
   modelValue: boolean
   orgUrl: string
   /** The sale, as the journal's row. */
-  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string; deviceNumber?: string; deviceName?: string; slipDevices?: { number: string; name?: string }[] } }
+  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string; deviceNumber?: string; deviceName?: string; slipDevices?: SlipDevice[]; numberOf?: SlipDevice } }
   /** Its total as the page shows it. */
   total: string
   /** Its receipt is on record as printed by hand already: only the number, or its correction. */
@@ -101,9 +102,13 @@ const collides = ref(false)
 /** The sale is not what the page shows any more: said here, and the page reads it again as this closes. */
 let stale = false
 /** #1742: the devices it can be of, for a sale made with the printer away; the person says which where there is more than one. */
-const devices = computed(() => (oneStep.value ? [] : props.row.fiscal.slipDevices ?? []).map(d => ({ value: d.number, title: slipDevice({ deviceNumber: d.number, deviceName: d.name }) })))
+const devices = computed(() => (oneStep.value ? [] : props.row.fiscal.slipDevices ?? []).map(d => ({ value: d.number, title: slipDevice({ deviceNumber: d.number, deviceName: d.name }), now: slipDeviceNow(t, d) })))
+/** #1751: a sale that names none was made with several there, so one alone is asked about too, and is not chosen for the person. */
+const asksWhich = computed(() => devices.value.length > (props.row.fiscal.deviceNumber ? 1 : 0))
 const chosen = ref<string | null>(null)
-const device = computed(() => (devices.value.length ? devices.value.find(d => d.value === chosen.value)?.title ?? '' : slipDevice(props.row.fiscal)))
+const picked = computed(() => devices.value.find(d => d.value === chosen.value))
+const device = computed(() => (devices.value.length ? picked.value?.title ?? '' : slipDevice(props.row.fiscal)))
+const now = computed(() => (oneStep.value ? '' : picked.value?.now ?? slipDeviceNow(t, props.row.fiscal.numberOf)))
 /**
  * ⚠ Whether the last button takes a press. Not for half a second after it appears, or after it comes to say something else
  * (the number collides): the second click of a double click lands on it, and nobody has read it.
@@ -134,7 +139,7 @@ watch(() => props.modelValue, (open) => {
   // The day of the sale is where the date starts; the time only the slip knows.
   date.value = dayInZone(has ? printedAt : props.row.date, SHOP_TIME_ZONE)
   time.value = has ? timeInZone(printedAt, SHOP_TIME_ZONE) : ''
-  chosen.value = devices.value.length === 1 ? devices.value[0].value : null
+  chosen.value = devices.value.length && !asksWhich.value ? devices.value[0].value : null
   asking.value = false
   refusal.value = ''
   // Here the button that writes is there from the start.
@@ -178,3 +183,8 @@ async function save() {
   }
 }
 </script>
+
+<style scoped>
+/* Where the device is now is read whole, on a phone too: it is what tells the wrong one. */
+:global(.by-hand-device-item .v-list-item-title), :global(.by-hand-device-item .v-list-item-subtitle) { white-space: normal; display: block; }
+</style>

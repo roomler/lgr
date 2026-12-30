@@ -96,6 +96,19 @@ import-pure.
   rewrites ids and must not have to look inside. Totals stay in clear, as `ЗАП` carries them anyway.
   `items` stays empty on such a run.
 
+- ⚠ **A run's amounts belong to the period and the currency they were calculated for** (`PayrollRun.calculatedFor`, #1814).
+  `editPayrollRun` is the one way to change a run: another period or currency takes the amounts off and makes it a
+  draft. `approvePayroll` refuses a run whose `calculatedFor` is missing or another (400 `amounts_not_of_period`). A new
+  field a calculation reads from the run joins `basisOf`, or a run keeps amounts it no longer explains.
+
+- ⚠ **A calculation never reads the run's `periodCode`**: that is what the last calculation left. The month is that of
+  `period.from`. Only what reads a run that has its amounts asks `periodCodeOf`.
+
+- **What changes after a calculation without a word** (#1814, known): the people and their salary, deductions,
+  contracts, absences and reliefs, the organisation's rates and engine, a parameter's row. Calculate again takes them
+  in. ⚠ Approval does not compare them on purpose: a run of November is approved in December, and a leaver or a raise of
+  December would refuse it, and calculated again it would lose the leaver.
+
 - **Import** (§5.1): `scripts/import-payroll.ts` opens the sealed files in memory and posts to
   `POST payroll/import/{employees,contracts,months}`, which need `payroll.import` and `payroll.personal`.
   `dryRun` is the default of the routes too. A month is replaced whole, and answers in counts. A line is a
@@ -116,7 +129,7 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - ⚠ **A return with a `kind` belongs to its flow**: the generic `PUT`/`DELETE` on `tax-return` refuse it (409), or `accounting.write` could do what `accounting.file` guards.
 
-- ⚠ **Never `select: false` on a field a filed month needs.** The backup bundle reads every model through Mongoose (`tenantCollections()` → `.find({ orgId })`), so it would lose the field, and the VIES declarant's ЕГН with it. It is an ordinary field, left out of JSON by `withoutPersonalId`.
+- ⚠ **Never `select: false` on a field a filed month needs.** A backup bundle made before 2026-12-29 left such a field out (`backup-hidden-fields.flow.test.ts`), so it would lose the field, and the VIES declarant's ЕГН with it. It is an ordinary field, left out of JSON by `withoutPersonalId`.
 
 - ⚠ **`config/cp1251` is the one codec.** `fiscal/cp1251` re-exports it: `fiscal` depends on `services`, so `services` cannot import `fiscal`.
 

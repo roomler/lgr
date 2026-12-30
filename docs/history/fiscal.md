@@ -1945,5 +1945,35 @@ All of an org with the setting off, in a warehouse where LGR has printed. An org
   printed on whichever was connected. The dialog asks where there is more than one (`fiscal.slipDevices`: the sale's own and those active in its warehouse), and the server refuses the mark without
   the answer (422 `by_hand_which_device`). The number off the slip is held against that device's last one, and the trail says old to new.
 - **`readWithNone`** remembers no closed session with a fiscal document LGR began to print: one settled "printed" after the close was not seen by the process until it restarted.
+- **A mark on a second device leaves the session's automatic close to a person** (`device_ambiguous`): that device owes a Z too. Before, the session closed on the first one.
 - **Left as it is:** a sale marked before its device was replaced, whose mark is taken back after, keeps the old device's УНП and prints nowhere else.
 - Tests: `integration/sale-printer-away-leftovers.flow.test.ts`, `e2e/printed-by-hand.spec.ts` (the question, and the mark taken back).
+
+### The device that printed it by hand has left since (2026-12-28, #1751)
+
+- **The fault.** Two devices at the sale, one of them printed it by hand and was put out of use, or moved to another warehouse, before anybody said so. The dialog named
+  the other one alone, the server refused the true one, and whoever pressed on gave the sale the wrong УНП for good.
+- **Now** the list holds every device that may have printed it (`by-hand-device.ts#slipDevicesOf`): the sale's own, those in use in its warehouse, those put out of use there or moved
+  away since the sale, and, for a sale that names none, one put out of use before it too. The ones in use stand first. Of each other one it says since when it is not active,
+  or in which warehouse it is, in the list, under it once chosen, and in the last question.
+- **A wrong one is hard to choose:** the dialog says that the slip shows the device's number, and to choose none when that number is not in the list. For a sale that names no device one
+  alone is not taken for the answer, by the page or by the server. Where fewer than two can have stood there at the sale, one has left with nothing on record: the
+  organization's other devices are offered too.
+- **What is on record:** the device page's *Active* switch writes `deactivatedAt` now (only the removal did) and takes it off again, and a move to another warehouse keeps where the device
+  stood and until when (`FiscalDevice.stoodIn`, the last 20). A move made before this has no such record.
+- **The sale whose mark was taken back after its device was replaced** still keeps that device's УНП. Its page says so now: which device, where it is, that an administrator can put it back in
+  use, or, if it is gone and there is no paper, that a storno prints nothing and the sale is made again. Whether such a sale may take the new device's УНП is not decided.
+- Tests: `integration/by-hand-device-left.flow.test.ts`, `e2e/printed-by-hand.spec.ts`.
+
+## A draft is no delivery in the SUPTO tables (2026-12-29, #1775)
+
+Tables 18.6 (deliveries), 18.7 (their lines) and 18.8 (movements of stock) read every movement of the period, whatever its status. A receipt somebody was
+still writing stood there as goods delivered, and 18.8's turnover did not agree with the stock beside it. Found by reading: on that day every
+movement of both live shops was completed.
+
+- **Now** a draft is in none of the three, and 18.8 counts only what was booked: no draft, no cancelled one, and no record-only one, as before (FR-21.4).
+- **What Annex 29 says** (Н-18, the text in force since 1 January 2026): the columns of each table, and nothing of a delivery that was not finished or was undone. Point 12, which
+  keeps a cancelled sale, speaks of sales alone. So a cancelled receipt still stands in 18.6, with its status, and in 18.7, until the owner rules.
+- **For an org whose movements are all completed nothing changed**: compared with the program before, over two shops of 3,700 movements each, every part of the three workbooks was equal.
+- **Not done:** 18.8 shows the stock as it is when the table is made. Annex 29 asks for the quantity and value at the start and at the end of the period.
+- Tests: `integration/supto-booked-movements.flow.test.ts`.

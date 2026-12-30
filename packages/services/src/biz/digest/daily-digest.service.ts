@@ -39,11 +39,11 @@ import { ALARM_AT } from '../node/node-alarms.js'
 import { queryAuditLogs } from '../audit-log.service.js'
 import { localDayEnd, localDayStart, zoneOrBulgarian } from '../local-day.js'
 import {
-  readArchiveTriggers, readBackupStatus, readOrgBackupRun, readOrgRestores,
+  readArchiveTriggers, readBackupStatus, readOrgBackupRun, readOrgRestores, roomTold,
 } from '../backup/backup-status.service.js'
 import { effectiveMethods, bucketFor } from '../reports/sales-history.report.js'
 import { moneySign, signedAmount } from '../money-sign.js'
-import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUMENT_VALUE } from '../reports/warehouse-operations.report.js'
+import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUMENT_VALUE, VOIDS_A_BILL } from '../reports/warehouse-operations.report.js'
 import { INVOICING_SEQUENCE_KEYS, closedSeriesOf, resolveDefPrefix } from '../sequence-registry.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, printsHere } from '../sale-counting.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
@@ -374,7 +374,7 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
     {
       $lookup: {
         from: 'invoices', localField: 'invoiceId', foreignField: '_id', as: 'invoice',
-        pipeline: [{ $project: { issueDate: 1, 'stockSource.detectedBy': 1, claimedLines: CLAIMED_SALE_LINES } }],
+        pipeline: [{ $project: { issueDate: 1, direction: 1, 'stockSource.detectedBy': 1, claimedLines: CLAIMED_SALE_LINES } }],
       },
     },
     { $unwind: { path: '$invoice', preserveNullAndEmptyArrays: true } },
@@ -392,6 +392,7 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
           $switch: {
             branches: [
               { case: { $eq: ['$type', 'transfer'] }, then: 'transferred' },
+              { case: VOIDS_A_BILL, then: 'loaded' },
               { case: { $eq: ['$type', 'dispatch'] }, then: 'sold' },
               { case: { $eq: ['$type', 'receipt'] }, then: 'loaded' },
               // A return belongs to the family it reverses, as in FR-07: goods a customer brings back come off what was
@@ -403,7 +404,7 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
           },
         },
         // Returns negate their family.
-        sign: { $cond: [{ $eq: ['$type', 'return'] }, -1, 1] },
+        sign: { $cond: [{ $or: [{ $eq: ['$type', 'return'] }, VOIDS_A_BILL] }, -1, 1] },
       },
     },
     {
@@ -836,6 +837,10 @@ export async function buildServerSection(orgId: string, input: ServerSectionInpu
     alarms.push('backup_stale')
   }
 
+  // #1790: said while there is room for some, when a person can still give the disk more.
+  const backupRoom = await roomTold(orgId)
+  if (backupRoom) alarms.push('backup_room')
+
   const oldestAge = queued ? ms(oldest?.createdAt) : undefined
   if ((oldestAge ?? 0) > lagMs) alarms.push('queued_old')
 
@@ -843,6 +848,7 @@ export async function buildServerSection(orgId: string, input: ServerSectionInpu
     ...(heard !== undefined ? { heardHours: hours(heard) } : {}),
     ...(mirror ? { mirror } : {}),
     ...(backupAge !== undefined ? { backupHours: hours(backupAge) } : {}),
+    ...(backupRoom ? { backupRoom } : {}),
     queued,
     ...(oldestAge !== undefined ? { oldestQueuedHours: hours(oldestAge) } : {}),
     alarms,

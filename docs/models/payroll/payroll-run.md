@@ -46,6 +46,7 @@ export interface IPayrollRun extends TenantEntity {
   currency: string
   items: IPayrollRunItem[]
   totals: IPayrollRunTotals
+  calculatedFor?: { from: Date; to: Date; currency: string }
   journalEntryId?: string
   approvedBy?: string
   approvedAt?: Date
@@ -86,6 +87,7 @@ export interface IPayrollRun extends TenantEntity {
 | totals.netPay | number | Yes | - | Sum of all items net pay |
 | totals.totalEmployerCost | number | Yes | - | Sum of all items employer cost |
 | totals.employeeCount | number | Yes | - | Number of employees in this run |
+| calculatedFor | object | No | - | `{ from, to, currency }` the stored amounts were calculated for (#1814) |
 | journalEntryId | string | No | - | Linked journal entry ID (cross-module: Accounting) |
 | approvedBy | string | No | - | User ID who approved the run |
 | approvedAt | Date | No | - | Approval timestamp |
@@ -109,10 +111,10 @@ export interface IPayrollRun extends TenantEntity {
 | GET | `/` | isSignIn | List payroll runs. Filter: `status`. Pagination: `page`, `size`, `sortBy`, `sortOrder`. Returns `{ payrollRuns, total, page, size, totalPages }` |
 | POST | `/` | isSignIn | Create payroll run. Body: `name`, `period { from, to }`, `currency`. Auto-sets `status: 'draft'`, `createdBy`, and zeroed `totals`. |
 | GET | `/:id` | isSignIn | Get single payroll run by ID |
-| PUT | `/:id` | isSignIn | Update payroll run. Only allowed when status is `draft` or `calculated`. |
+| PUT | `/:id` | isSignIn | Update payroll run. Only allowed when status is `draft` or `calculated`. Another period or currency puts it back to `draft`, without amounts (#1814). |
 | DELETE | `/:id` | isSignIn | Delete payroll run. Role restricted: `admin` or `hr_manager`. Only allowed when status is `draft`. |
 | POST | `/:id/calculate` | isSignIn | Calculate payroll for all active employees. Computes items with salary, deductions, and totals. Transitions status to `calculated`. |
-| POST | `/:id/approve` | isSignIn | Approve a calculated payroll run. Role restricted: `admin` or `hr_manager`. Sets `approvedBy` and `approvedAt`. Transitions status to `approved`. |
+| POST | `/:id/approve` | isSignIn | Approve a calculated payroll run. Role restricted: `admin` or `hr_manager`. Refused (400 `amounts_not_of_period`) unless `calculatedFor` is the run's own period and currency. Sets `approvedBy` and `approvedAt`. Transitions status to `approved`. |
 | POST | `/:id/reveal` | `payroll.personal` | FR-25 §3.12: one or all people's lines on a Bulgarian run. Audit-logged before it answers. |
 | POST | `/:id/declaration` | `payroll.personal` | FR-25 §5.1: the filed обр. 1 or обр. 6 of an imported month, emitted from what is stored. |
 

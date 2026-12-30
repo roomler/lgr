@@ -1,3 +1,4 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia } from 'elysia'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { AppAuthService } from '../auth/app-auth.service.js'
@@ -12,7 +13,7 @@ import {
   runCompareForSnapshot,
   resolveCompareDump,
 } from 'services/biz/files/doc-store.service'
-import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatch, ocrDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
+import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatch, letGoDocFile, ocrDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { bookedFor, reviewFor } from 'services/biz/doc-import/cost-view'
@@ -134,7 +135,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const compareDenied = compareRefusal(user!)
       const compareBy: Record<string, any> = {}
       for (const r of results) {
-        if (r.docFile.docType === 'store_availability' && !r.duplicate) {
+        if (r.docFile.docType === 'store_availability' && !r.duplicate && !r.restored) {
           if (compareDenied) { compareBy[String(r.docFile._id)] = { error: compareDenied.message, code: compareDenied.code }; continue }
           try { compareBy[String(r.docFile._id)] = (await runCompareForSnapshot(orgId, user!.id, String(r.docFile._id))).summary }
           catch (e) { compareBy[String(r.docFile._id)] = { error: (e as Error).message } }
@@ -150,7 +151,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           docDate: r.docFile.docDate,
           version: r.docFile.version,
           status: r.docFile.status,
-          outcome: r.duplicate ? 'duplicate' : r.isNew ? 'created' : `overwrote v${r.replacedVersion}`,
+          outcome: r.duplicate ? 'duplicate' : r.restored ? 'restored' : r.isNew ? 'created' : `overwrote v${r.replacedVersion}`,
           // "duplicate" alone loses the distinction that matters: identical bytes are nothing to do,
           // while CHANGED bytes over a booked document are a correction waiting to be reconciled.
           updated: r.updated,
@@ -177,7 +178,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           const results = await ocrDocFilesBatch(orgId, user!.id, ids, { force: b.force },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -224,7 +225,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           const results = await analyzeDocFilesBatch(orgId, user!.id, ids, { force: !!b.force },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -244,14 +245,14 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit-batch', { count: ids.length })
       void (async () => {
         try {
-          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts },
+          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, hand: b.hand },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Array(t.String())) }) },
+    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Array(t.String())), hand: t.Optional(t.Array(t.Object({ docFileId: t.String(), movementId: t.String({ pattern: '^[0-9a-fA-F]{24}$' }), same: t.Boolean() }))) }) },
   )
 
   // ── Read back the stored review rows for a selection or a whole date. Runs NO engine: opening
@@ -293,7 +294,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
             { rollback: b.rollback !== false, removeProducts: !!b.removeProducts, force: !!b.force, execute: !!b.execute },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, result as any)
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -396,15 +397,17 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-analyze', { docFileId: id })
       void (async () => {
         try {
-          const { target, analyzed, readFrom, noTotal } = await analyzeDocFile(orgId, user!.id, id)
+          const { target, analyzed, readFrom, noTotal, staleBooking } = await analyzeDocFile(orgId, user!.id, id)
           await completeJob(task.id, {
+            // #1764: booked from other bytes: then only the reconcile applies what this version says.
+            staleBooking,
             target, docKind: analyzed.docKind, direction: (analyzed as any).direction, uncertain: (analyzed as any).uncertain,
             duplicate: analyzed.duplicate, validation: (analyzed as any).validation,
             arithmetic: analyzed.arithmetic ?? [], readFrom, noTotal,
             lines: analyzed.diagnostics?.perLine || [], warnings: analyzed.diagnostics?.warnings || [],
             error: (analyzed as any).error, mapped: analyzed.mapped, extraMovements: (analyzed as any).extraMovements,
           })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -421,13 +424,26 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit', { docFileId: id })
       void (async () => {
         try {
-          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts })
+          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, same: b.same, another: b.another })
           await completeJob(task.id, result)
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()) })) },
+    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()), same: t.Optional(t.Union([t.String({ pattern: '^[0-9a-fA-F]{24}$' }), t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))])), another: t.Optional(t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))) })) },
+  )
+
+  // ── #1763: the paper is no longer kept with a delivery entered by hand: nothing is unbooked. ──────
+  .post(
+    '/:id/let-go',
+    async ({ params: { orgId, id }, user, status }) => {
+      const denied = writeGate(user, status); if (denied) return denied
+      const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
+      const result = await letGoDocFile(orgId, user!.id, id)
+      if (!result) return status(404, { message: 'DocFile not found' })
+      return result.ok ? result : status(409, { code: result.code, message: result.error })
+    },
+    { isSignIn: true },
   )
 
   // ── Idempotent create/update/DELETE reconcile of a re-uploaded MOVEMENT doc. DRY-RUN unless
@@ -442,11 +458,14 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const force = query.force === 'true'
       // #1602: a person takes the costs the average did not take unasked.
       const takeStatedCosts = query.takeStatedCosts === 'true'
+      // #1713: whose the other movements of its number are, as the person said of each.
+      const ids = (v: unknown) => String(v ?? '').split(',').filter(x => /^[0-9a-f]{24}$/i.test(x))
+      const mine = ids(query.mine), theirs = ids(query.theirs)
       const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
-      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts })
+      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts, mine, theirs })
       void (async () => {
-        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts })) }
-        catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts, mine, theirs })) }
+        catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -534,7 +553,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           }
           await completeJob(String(task.id), out as any)
         } catch (e: any) {
-          await failJob(String(task.id), e?.message || 'the archive failed')
+          await failJob(String(task.id), e ? errorWords(e) : 'the archive failed')
         }
       })()
 
@@ -552,7 +571,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       try {
         return await unarchiveUnit(orgId, unitId)
       } catch (e: any) {
-        return status(400, { message: e?.message || 'un-archive failed' })
+        return status(400, { message: e ? errorWords(e) : 'un-archive failed' })
       }
     },
     { isSignIn: true },

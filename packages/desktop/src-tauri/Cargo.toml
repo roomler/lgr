@@ -94,7 +94,7 @@ serialport = { version = "4", default-features = false }
 # FR-20 B56 — and the process snapshot, a process's start time and path, and the boot time: whether an
 # installer of a turn still runs (`install::procs`, the turn's protocol, section 6).
 # lgr#1671 - and the system's language, and the window over a window, for the questions of a close (`closing.rs`, `web.rs`).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_Dns", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_Dns", "Win32_Networking_WinHttp", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # FR-20.28 — the same off Windows, with a pure-Rust mDNS client.

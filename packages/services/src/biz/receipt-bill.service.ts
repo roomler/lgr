@@ -11,6 +11,7 @@ import { orgToday } from './org-day.js'
 import { unclaimedDraft } from './invoice-payment.js'
 import { documentRoundsLines, lineRoundingOf } from 'config/line-rounding'
 import { invoiceTotalsOf, withLineAmounts } from './document-amounts.js'
+import { netPriceOf } from './bill-net-price.js'
 
 /**
  * The supplier's bill for goods already received (FR-22.31 / #168, FR-22 D-2).
@@ -156,7 +157,10 @@ export function billingStateOf(movement: any, invoices: Map<string, any>): Recei
   if (movement.type !== 'receipt') return { billable: false, reason: 'not_a_receipt' }
   if (movement.status !== 'completed') return { billable: false, reason: 'receipt_not_completed' }
   // Rolled back with its document: it stays completed, and the goods have left again.
-  if (movement.reversedBy) return { billable: false, reason: 'receipt_rolled_back' }
+  // ⚠ The one a voided bill booked is marked too (#1822), and still says which bill: the last answer below.
+  const booker = invoices.get(idOf(movement.invoiceId))
+  const voidedBill = !!booker && RELEASED.includes(booker.status) && !linkedMovementIds(booker).includes(idOf(movement._id))
+  if (movement.reversedBy && !voidedBill) return { billable: false, reason: 'receipt_rolled_back' }
   if (movement.reversalOf || isRemovalReversalNote(movement.notes)) return { billable: false, reason: 'receipt_is_reversal' }
   if (!movement.contactId && noteSaysNoDelivery(movement.notes)) return { billable: false, reason: 'receipt_not_a_delivery' }
   const free: ReceiptBillingState = movement.contactId ? { billable: true } : { billable: true, needsSupplier: true }
@@ -913,11 +917,12 @@ export async function applyLinkedBillPrices(orgId: string, bill: any, userId: st
   // A linked bill's currency can still be edited, and a product's prices are in the org's.
   if (bill.currency && bill.currency !== (await orgDefaults(orgId)).currency) return []
   const { cost } = await receivedByProduct(orgId, linkedMovementIds(bill))
+  const net = netPriceOf(bill) // #1782: what the bill charges, its discounts off.
   const billedPrice = new Map<string, number | null>()
   for (const l of bill.lines || []) {
     const id = idOf(l.productId)
     if (!id) continue
-    const p = roundPrice(num(l.unitPrice))
+    const p = roundPrice(net(l) ?? num(l.unitPrice))
     const seen = billedPrice.get(id)
     billedPrice.set(id, seen === undefined || seen === p ? p : null)
   }

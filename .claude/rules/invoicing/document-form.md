@@ -286,5 +286,39 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   terminal keeps the party field open (a storno or a payment receipt does not), and its Save sends `{ contactId }`
   ALONE (`parts/saving.ts#onSaveParty`): a till's sale refuses any other field `409 register_document_immutable`.
   ⚠ A restore from Pending Changes (`?restore=`) brings back the fields alone: on a stored document `load.ts#mountForm`
-  reads its state first (`readRecordState`: status, number, the read), while the form still takes no typing, and then
-  restores; without it the status stayed 'draft' and a restored issued document re-priced on a party change.
+  reads it first (`loadDocument`), and the kept edit goes over it; without it the status stayed 'draft' and a restored
+  issued document re-priced on a party change.
+- ⚠ **A restored note keeps its own lines and amounts** (#1793): `load.ts` calls `party.ts#takeKept` right after the
+  restore, before the watcher on `relatedInvoiceId` runs, or the invoice is copied over them. The type of a restored new
+  document is its entry's (`kept-type#keptDocumentType`), then the address's. A new invoice restored with a
+  `relatedInvoiceId` was a note the panel had brought back as an invoice: the form says so (`keptFromNote`).
+- ⚠ **Pending Changes replaces no entry but the form's own** (#1801, FR-31.25): `capture`'s `from`, the entry the form was
+  restored from or last kept as. By kind or by record a second new invoice took the first one's place. `capture` returns
+  null when there is no room (50 entries, or the browser's storage) and drops nothing; `askOrKeep` asks and names what goes.
+  A closing tab writes its entry under a key of its own (#1808), and the next tab puts it in the list: a tab sees another's
+  write some milliseconds late, so two closed at once wrote each the whole list and lost one, reading it first or not.
+- ⚠ **What tells one new document from another is `useDocumentRouteKey#newDocumentKey`** (type, related invoice, copy,
+  article): a move that changes it is a leave and asks (`opensAnother`). So the type buttons move the address first and the
+  form follows (`pickType`): setting the type first unmounted the form before its guard was asked. A new thing a document
+  starts from goes in that key.
+- ⚠ **A field typed outside `form` goes in the guard's `getFormData`** (#1801: the two print notes), or it is neither asked
+  about nor kept, and out of `setFormData`'s spread into `form`, whose fields go out with a save.
+- ⚠ **What is on the screen is what a button acts on** (#1808): an action on the stored document runs through
+  `saving.ts#onStored` (e-mail, payment, a note for it, deliveries, attach, the bill's stock sheet), an order's through the
+  guard's `saveFirst`, a movement's through `stored-first.ts`. Ask the guard's `unsaved`, never `isDirty()`: that is the
+  leave question, and a kept edit opened again answers it false. New actions go in the list of `unit/kept-record.test.ts`.
+  Payroll's Approve is off while the run is unsaved: its amounts were calculated for the stored period.
+- ⚠ **A kept edit says when its record was changed since** (#1808, every form of a stored record): `KeptRecordAlert`, drawn
+  by `EntityFormShell`, and `mayWrite` reads the record again before the save. The server compares nothing: an old page, an
+  importer and the till name no revision. Without `mayWrite` the notice shows and the save writes over all the same (the
+  journal entry did). Two reads are compared by the keys the form fills (`kept-record#stampOf`): a field that changes by
+  itself (a name looked up, a balance) stays out of `getFormData`, or every kept edit is called changed.
+- ⚠ **A form's field the record keeps under another name is said in `record.heldAs`** (#1815; `null`: the page's own). Compared
+  under the form's name alone, a colleague's discount of the whole document, an asset's useful life and an entry's whole header
+  were compared with nothing: no word of the change, and Save undid it. `unit/kept-record-names.test.ts` reads every form.
+- ⚠ **No clock of the computer decides whether a record was changed** (#1815): the server's `updatedAt` and the stamp do. A form
+  that stays open after its save hands the answer to `noteRead` before `markSaved()`; without it the next kept edit knows
+  nothing of its record, and says so (`unknown`). A status that moves by itself (a payment) goes through `statusOf`.
+- ⚠ **A kept entry is named by `getPreviewFields`**: number, party, first article (`kept-preview`), never
+  a type, a currency or a count, which two of a kind share. A new form's `entityType` needs its word under
+  `pendingChanges.kinds` in the four languages (`unit/kept-preview.test.ts`).

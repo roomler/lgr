@@ -44,8 +44,8 @@
  *   trail. Legal numbering stays locked until a person records the last numbers here.
  * - **Aborted**: what was replaced is put back from the kept copy first, then the org is unfrozen.
  */
-import { dirname, join } from 'node:path'
-import { mkdir, open, readdir, rm } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
+import { mkdir, readdir, rm } from 'node:fs/promises'
 import type { mongo } from 'mongoose'
 import { config, nodeRole } from 'config'
 import { mongoose } from 'db/connection'
@@ -56,7 +56,8 @@ import { recordAuditEntry } from '../audit-log.service.js'
 import { leaveTheRest, neverCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
-import { KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
+import { assertRoomForFiles, KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
+import { renameOnceFree } from '../backup/whole-file.js'
 import { forgetFeedCursors } from '../identity/identity-feed.service.js'
 import { applyCredentialChanges } from '../identity/onprem-credentials.service.js'
 import { masterSealKey } from '../node/node-seal-key.js'
@@ -68,8 +69,7 @@ import { issuedSaleIds } from './sale-ids.js'
 import { drainWaitKept } from './drain-wait.js'
 import { waitsForOldCopyRemoval } from './old-copy-wait.js'
 import { cloudRepointsKept, keepCloudRepoints } from '../desktop/repoint.service.js'
-import { exportFrom } from './export-wait.js'
-import { FENCED_CHUNK, fencedExportPath, writeFencedExport } from './fenced-export.service.js'
+import { exportFenced } from './fenced-send.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
 import { refusalWords, takeOver } from './take-over.service.js'
 // The take-over (B31) lives in its own file; its licence is reached from here as well.
@@ -131,8 +131,8 @@ export interface Phase {
    * A failure or an abort gives the row back so, with a numbering lock on it. Absent: this move made the row.
    */
   rowBefore?: { epoch: number; since?: Date }
-  /** K7, a move from `imported` on, when it kept any: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). */
-  keptFiles?: { count: number; folder: string }
+  /** K7, a move from `imported` on, when it kept any: the files here whose other bytes lgrai.app's replaced, kept in `folder` (under the org's folder). `names`: the first ones (#1812). */
+  keptFiles?: { count: number; folder: string; names?: string[] }
   /**
    * What the move waits on here. A move back's `draining`: lgrai.app's word. L7, a plain move whose half import could
    * not be removed: since when, and what failed, until a round removes it. #1681, a promotion's `fenced`: since when its
@@ -272,7 +272,7 @@ const malformedSaid = new Set<string>()
  * is not an id. Nothing is read, written or removed by them, nothing is asked of lgrai.app (the move's address there
  * is built from its id), and this server's log says why, once per process. The same move with its ids passes.
  */
-function refuseMalformed(m: MoveView): void {
+export function refuseMalformed(m: MoveView): void {
   const said = `${m.id}\n${m.orgId}`
   if (malformedSaid.has(said)) return
   malformedSaid.add(said)
@@ -299,25 +299,22 @@ export const removeDownloads = (paths: Paths) => Promise.all([rm(paths.bundle, {
  */
 const keptFilesFolder = (m: MoveView) => `backups/moves/move-${m.id}.kept`
 /**
- * How many files a folder holds at any depth; none when it is not there. Counted, so a resumed import says them all.
+ * The files a folder holds at any depth, by their paths in it; none when it is not there. Read from it, so a resumed import says them all.
  * K7a: a copy that a stop left under its temporary name at the top is no kept file.
  */
-async function filesIn(dir: string, top = true): Promise<number> {
+async function filesIn(dir: string): Promise<string[]> {
   // No folder: this move kept nothing. A count is never a reason to fail an import that is already in.
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => /* nothing to count */ [])
-  let n = 0
-  for (const e of entries) {
-    if (top && e.name === KEEPING_FILE) continue
-    n += e.isDirectory() ? await filesIn(join(dir, e.name), false) : e.isFile() ? 1 : 0
-  }
-  return n
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => /* nothing to count */ [])
+  return entries.filter(e => e.isFile()).map(e => relative(dir, join(e.parentPath, e.name)).split(sep).join('/')).filter(path => path !== KEEPING_FILE).sort()
 }
+/** How many kept files a record says by name. */
+const KEPT_NAMED = 50
 
 /** K7b: what this move's folder keeps, read from it; nothing when it keeps no file, on the plain path and the take-over alike. */
 export async function keptOf(m: MoveView): Promise<Phase['keptFiles']> {
   const folder = keptFilesFolder(m)
-  const count = await filesIn(join(config.upload.dir, m.orgId, folder))
-  return count ? { count, folder } : undefined
+  const names = await filesIn(join(config.upload.dir, m.orgId, folder))
+  return names.length ? { count: names.length, folder, names: names.slice(0, KEPT_NAMED) } : undefined
 }
 
 /**
@@ -420,8 +417,8 @@ export async function importCopy(m: MoveView, held: { people: string[] }, paths:
   })
   // K7b: every move keeps a file here whose other bytes lgrai.app's replace, as the newer ones may be only here.
   const files = await restoreFilesSidecar(paths.files, m.orgId, { keepDiffering: join(config.upload.dir, m.orgId, keptFilesFolder(m)) })
-  if (files.checksumFailures.length || files.refused.length) {
-    throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
+  if (files.checksumFailures.length || files.refused.length || files.blocked.length || files.unreadable || files.cut) {
+    throw new Error(`${files.checksumFailures.length + files.unreadable} files arrived damaged and ${files.refused.length + files.blocked.length} were refused${files.cut ? ', and their bundle was cut' : ''}`)
   }
   // What changed about these people on lgrai.app while the copy travelled reaches them next.
   await forgetFeedCursors()
@@ -449,6 +446,12 @@ export async function sendCopied(call: Call, m: MoveView) {
   logger.info({ orgId: m.orgId, moveId: m.id, ok: answer?.ok !== false, mismatch: answer?.mismatch }, 'Move: lgrai.app answered the copy\'s digests')
 }
 
+/** #1812: which they are, as far as the record names them. */
+const namesOf = ({ count, names = [] }: NonNullable<Phase['keptFiles']>) => names.length ? `: ${names.join(', ')}${count > names.length ? ', …' : ''}` : ''
+/** What the org's own record says of the files whose other bytes lgrai.app's replaced. */
+const replacedFiles = (kept: Phase['keptFiles']) =>
+  kept?.count ? [{ field: 'files', oldValue: `${kept.count} ${kept.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${kept.folder}${namesOf(kept)}`, newValue: 'lgrai.app\'s bytes' }] : []
+
 async function activate(m: MoveView, at: Phase) {
   const orgId = oid(m.orgId)
   // ⚠ Captured before it may be written: a stop between the two leaves it frozen, and the next round goes on.
@@ -461,8 +464,7 @@ async function activate(m: MoveView, at: Phase) {
       // B31: a take-over says which copy it replaced, the one its move back left here.
       const entityName = at.takeOver ? `from lgrai.app, replacing the copy of the move back ${at.takeOver.moveBackId}` : 'from lgrai.app'
       // K7: and where it kept the files whose other bytes lgrai.app's replaced.
-      const kept = at.keptFiles?.count ? [{ field: 'files', oldValue: `${at.keptFiles.count} ${at.keptFiles.count === 1 ? 'file' : 'files'} with other bytes than lgrai.app's, kept in ${at.keptFiles.folder}`, newValue: 'lgrai.app\'s bytes' }] : []
-      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }, ...kept] })
+      await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName, changes: [{ field: 'home', oldValue: 'global', newValue: thisNode() }, ...replacedFiles(at.keptFiles)] })
     }
     logger.info({ orgId: m.orgId, epoch: m.epochTo }, 'Move: the org is home here now')
     // B31 (R2a): an earlier tenure's went-back record goes. It is recorded once, so a surviving one would keep the next unrecorded.
@@ -706,12 +708,35 @@ async function notInCopy(db: any, orgId: ObjectId, bundlePath: string): Promise<
   return { onlyThere, sales, salesNumbers }
 }
 
-/** Put back what a re-seed replaced, from the copy it kept: an aborted re-seed changes nothing. */
+/**
+ * #1804: the files that a re-seed replaced go back over lgrai.app's, each in one step. One that a stop left in the folder goes back in the
+ * next round. The folder of an aborted re-seed is then empty.
+ */
+async function giveFilesBack(m: MoveView): Promise<number> {
+  const folder = join(config.upload.dir, m.orgId, keptFilesFolder(m))
+  const kept = (await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => /* it replaced none */ [])).filter(e => e.isFile()).map(e => join(e.parentPath, e.name))
+  let back = 0
+  for (const from of kept) {
+    const path = relative(folder, from)
+    // K7a: a copy that a stop cut short is no kept file.
+    if (path === KEEPING_FILE) continue
+    const to = join(config.upload.dir, m.orgId, path)
+    await mkdir(dirname(to), { recursive: true })
+    await renameOnceFree(from, to)
+    back++
+  }
+  await rm(folder, { recursive: true, force: true })
+  return back
+}
+
+/** Put back what a re-seed replaced, from the copy it kept, and its files: an aborted re-seed changes nothing. */
 async function rollBackReseed(m: MoveView): Promise<void> {
   const db = mongoose.connection.db as any
   const orgId = oid(m.orgId)
   await discardMoveImport(db, orgId)
   await importMoveBundle(db, orgId, keptPath(m.orgId, m.id))
+  const files = await giveFilesBack(m)
+  if (files) logger.warn({ orgId: m.orgId, moveId: m.id, files }, 'Re-seed: aborted; the files it had replaced are back')
 }
 
 /**
@@ -734,6 +759,7 @@ async function reseedHere(call: Call, m: MoveView, at: Phase | null, now: Date, 
   const kept = (at as any)?.kept as Kept | undefined
   if (m.state === 'done') {
     if (!frozenHere || (phase !== 'imported' && phase !== 'reported')) return false
+    const keptFiles = await keptOf(m)
     const r = await OrgHome.updateOne({ orgId, home: thisNode(), state: 'frozen', epoch: m.epochTo }, { $set: { state: 'active', since: new Date() } })
     forgetHome(orgId)
     if (r.modifiedCount) {
@@ -741,11 +767,11 @@ async function reseedHere(call: Call, m: MoveView, at: Phase | null, now: Date, 
       await ReplOrg.collection.updateOne({ orgId }, { $unset: { wentBack: '' } })
       await resetJournalHwm(m.orgId).catch(() => {})
       if (m.startedBy) {
-        await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName: 're-seeded from lgrai.app\'s copy', changes: [{ field: 'data', oldValue: kept ? `${kept.documents} documents, kept in ${kept.file}` : 'this server\'s copy', newValue: 'lgrai.app\'s copy' }] }).catch(() => {})
+        await recordAuditEntry({ orgId: m.orgId, userId: m.startedBy, action: 'update', module: 'admin', entityType: 'org_move', entityId: m.id, entityName: 're-seeded from lgrai.app\'s copy', changes: [{ field: 'data', oldValue: kept ? `${kept.documents} documents, kept in ${kept.file}` : 'this server\'s copy', newValue: 'lgrai.app\'s copy' }, ...replacedFiles(keptFiles)] }).catch(() => {})
       }
       logger.warn({ orgId: m.orgId, kept: kept?.file, onlyThere: kept?.onlyThere, sales: kept?.sales }, 'Re-seed: the organisation holds lgrai.app\'s copy here; legal numbering waits for the site\'s last numbers')
     }
-    await setPhase(m.id, 'active', { kept })
+    await setPhase(m.id, 'active', { kept, ...(keptFiles && { keptFiles }) })
     return true
   }
   if (m.state === 'aborted') {
@@ -820,6 +846,9 @@ async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Ke
     if (!seal || !nodeId) throw new Error('this server has no seal key or node id yet')
     await download(call, `/api/node/v1/moves/${m.id}/bundle`, bundlePath, m.bundle!)
     await download(call, `/api/node/v1/moves/${m.id}/files`, filesPath, m.files!)
+    // #1812: before anything is replaced, and for the files it keeps too: a round without the room changes nothing.
+    const keepDiffering = join(config.upload.dir, m.orgId, keptFilesFolder(m))
+    await assertRoomForFiles(filesPath, m.orgId, { keepsReplaced: true, keptIn: keepDiffering })
     if (!kept) {
       // ⚠ Kept ONCE, before the first write: from then on the org here holds the copy's documents.
       const w = await writeMoveBundle(db, orgId, keptPath(m.orgId, m.id))
@@ -829,14 +858,16 @@ async function replaceHere(call: Call, m: MoveView, frozenAt: Date, already?: Ke
     // From the start each time: the org's documents out, the copy's in.
     await discardMoveImport(db, orgId)
     const imported = await importMoveBundle(db, orgId, bundlePath, { applyCredentials: items => applyCredentialChanges(items, seal, nodeId) })
-    const files = await restoreFilesSidecar(filesPath, m.orgId)
-    if (files.checksumFailures.length || files.refused.length) {
-      throw new Error(`${files.checksumFailures.length} files arrived damaged and ${files.refused.length} were refused`)
+    // #1804: a file here whose other bytes lgrai.app's replace is kept, as a move keeps it: it may be only here.
+    const files = await restoreFilesSidecar(filesPath, m.orgId, { keepDiffering, roomAsked: true })
+    if (files.checksumFailures.length || files.refused.length || files.blocked.length || files.unreadable || files.cut) {
+      throw new Error(`${files.checksumFailures.length + files.unreadable} files arrived damaged and ${files.refused.length + files.blocked.length} were refused${files.cut ? ', and their bundle was cut' : ''}`)
     }
     // What changed about these people on lgrai.app while this server was behind reaches them next.
     await forgetFeedCursors()
     await setPhase(m.id, 'imported', { frozenAt, kept, copy: { digests: imported.digests, people: imported.people, credentials: imported.credentials } })
-    logger.warn({ orgId: m.orgId, moveId: m.id, documents: imported.documents, files: files.written, kept: kept.file, onlyThere: kept.onlyThere, sales: kept.sales }, 'Re-seed: lgrai.app\'s copy replaced the organisation here; what it replaced is kept')
+    const keptFiles = await keptOf(m)
+    logger.warn({ orgId: m.orgId, moveId: m.id, documents: imported.documents, files: files.written, kept: kept.file, onlyThere: kept.onlyThere, sales: kept.sales, ...(keptFiles && { keptFiles: keptFiles.count, keptIn: keptFiles.folder }) }, 'Re-seed: lgrai.app\'s copy replaced the organisation here; what it replaced is kept')
   } catch (e: any) {
     // Tried again on the next tick: the copy stays on lgrai.app until the move ends, and the org stays frozen.
     logger.error({ orgId: m.orgId, moveId: m.id, err: e?.message ?? String(e) }, 'Re-seed: this round failed; the next one tries again')
@@ -859,74 +890,6 @@ async function sendReseeded(call: Call, m: MoveView): Promise<void> {
     return
   }
   await setPhase(m.id, answer?.ok === false ? 'mismatch' : 'reported', { frozenAt: at.frozenAt, kept: at.kept })
-}
-
-const exportKey = (moveId: string) => `fenced-export:${moveId}`
-/** At most this many chunks of an export a tick: the link is the shop's, and other work waits. */
-const CHUNKS_PER_TICK = 16
-
-/**
- * FR-20.84 (P3-6e): once fenced, everything this server captured above the cutoff, exported for
- * lgrai.app, where a person reviews it and brings it in through the audited import. Built once and
- * kept here for good (under the org's `docs/`, so its backups carry it); sent in chunks at the offset
- * global holds, so a cut link resumes. Global never imports it on its own. Built only once the journal
- * holds everything the org wrote here (`exportFrom`).
- */
-async function exportFenced(call: Call, m: MoveView, at: Phase | null, now: Date): Promise<boolean> {
-  // K9: both ids name the export's file here and its address on lgrai.app: first their shape.
-  if (!isIdShape(m.id) || !isIdShape(m.orgId)) {
-    refuseMalformed(m)
-    return false
-  }
-  if (m.state !== 'done' || at?.phase === 'uploaded' || at?.phase === 'refused_by_global') return false
-  const orgId = oid(m.orgId)
-  const home: any = await OrgHome.findOne({ orgId }).lean()
-  // Fenced for THIS promotion: a later move of the org here is another story.
-  if (home?.state !== 'fenced' || home.epoch !== m.epochTo) return false
-  const path = fencedExportPath(m.orgId, m.id)
-  const kept: any = ((await NodeState.findById(exportKey(m.id)).lean()) as any)?.value
-  if (!kept?.sha256) {
-    const from = await exportFrom(mongoose.connection.db!, m, at, home.since, now)
-    if (!from) return false
-    const everything = from === 'everything'
-    const w = await writeFencedExport(mongoose.connection.db as any, { orgId, nodeId: thisNode(), moveId: m.id, cutoff: m.fenceCutoff ?? 0, journalEpoch: m.fenceJournalEpoch, everything }, path)
-    const value = { ...(everything ? { everything } : {}), sha256: w.sha256, size: w.size, documents: w.documents, deleted: w.deleted, files: w.files, missingFiles: w.missingFiles, at: new Date() }
-    await NodeState.updateOne({ _id: exportKey(m.id) }, { $set: { value } }, { upsert: true })
-    await setPhase(m.id, 'exported')
-    logger.warn({ orgId: m.orgId, moveId: m.id, cutoff: m.fenceCutoff, ...value }, 'Fenced export: what this server did after the cutoff is exported for lgrai.app, and kept here')
-    return true
-  }
-  const base = `/api/node/v1/moves/${m.id}/fenced-export`
-  const res = await call(base)
-  if (!res.ok) throw new Error(`global answered ${res.status} to the export's status`)
-  let st: any = await res.json()
-  const fh = await open(path, 'r')
-  try {
-    for (let n = 0; n < CHUNKS_PER_TICK && st.state !== 'received' && st.state !== 'refused'; n++) {
-      const offset = Number(st.received) || 0
-      const len = Math.min(FENCED_CHUNK, kept.size - offset)
-      if (len <= 0) break
-      const chunk = Buffer.alloc(len)
-      await fh.read(chunk, 0, len, offset)
-      const put = await call(`${base}?offset=${offset}&size=${kept.size}&sha256=${kept.sha256}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: chunk }, 120_000)
-      const body: any = await put.json().catch(() => ({}))
-      // Global holds another offset (a lost answer, another pod): go on from there.
-      if (put.status === 409 && body?.code === 'offset') st = { state: 'receiving', received: body.received }
-      else if (!put.ok) throw new Error(`global answered ${put.status} (${body?.code ?? ''}) to a chunk of the export`)
-      else st = body
-    }
-  } finally {
-    await fh.close()
-  }
-  if (st.state === 'received') {
-    await setPhase(m.id, 'uploaded')
-    logger.warn({ orgId: m.orgId, moveId: m.id }, 'Fenced export: lgrai.app has it, for a person to review')
-  } else if (st.state === 'refused') {
-    // Kept here as well: a person brings it in by hand once they know why.
-    await setPhase(m.id, 'refused_by_global', { error: st.error })
-    logger.error({ orgId: m.orgId, moveId: m.id, error: st.error }, 'Fenced export: lgrai.app refused it; it stays here')
-  }
-  return true
 }
 
 /**

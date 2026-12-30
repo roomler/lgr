@@ -45,7 +45,7 @@ const invoicesOf = (orgId: string, ids: unknown[]) => Invoice.find({ orgId, _id:
  * The rows of the Files list as this person may read them: what a file booked, by the documents themselves, and the
  * number it lost to, by the kind of the file. The row's state still says that there is one.
  */
-export async function filesListFor<T extends { _id: unknown; status?: string; committedIds?: unknown[]; supersededBy?: string }>(user: ImportActor, orgId: string, rows: T[]): Promise<T[]> {
+export async function filesListFor<T extends { _id: unknown; status?: string; committedIds?: unknown[]; supersededBy?: string; handIds?: unknown[]; handApart?: unknown[] }>(user: ImportActor, orgId: string, rows: T[]): Promise<T[]> {
   const kinds = kindsOf(user)
   if (kinds.every) return rows
   const booked = rows.flatMap(r => r.committedIds ?? [])
@@ -56,7 +56,7 @@ export async function filesListFor<T extends { _id: unknown; status?: string; co
   ])
   const reads = new Set([...invoices.filter(i => mayRead(user, i)), ...movements].map(d => String(d._id)))
   return rows.map(r => {
-    const row = r.committedIds?.length ? { ...r, committedIds: r.committedIds.filter(id => reads.has(String(id))) } : r
+    const row = r.committedIds?.length ? { ...r, committedIds: r.committedIds.filter(id => reads.has(String(id))), ...(r.handIds ? { handIds: r.handIds.filter(id => reads.has(String(id))) } : {}), ...(r.handApart ? { handApart: undefined } : {}) } : r
     return supersededFor(user, row, files.get(String(r._id)))
   })
 }

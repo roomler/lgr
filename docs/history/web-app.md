@@ -339,3 +339,83 @@ never applied (`tryRestore` runs on mount).
   home (`ordersLanding`) is the first list the person opens. No org needs a row: the App Hub activates a missing app
   at the org's home.
 - The server's report links send the order sheet's orders to `/orders/supplier-orders/<id>/edit`.
+
+## A kept document comes back as what it was (#1793, 2026-12-29)
+
+- A credit note started, left, and opened again from the Pending Changes panel came back as a new **invoice**: 3 pieces
+  back, -21.60, as "New Invoice" +21.60, and Save stored it as a draft invoice, without its link. On the purchases' side,
+  as a new purchase invoice. The panel went to the page by its name and dropped what the address said.
+- From the Apps page the panel kept the address, and there the invoice was copied over the restored lines (3 pieces
+  became 10).
+- With a form of the same kind open (a page loaded again, a second tab), the panel put nothing back; with an article open,
+  a kept new article showed the open article's fields under "New Product".
+- Now one function opens an entry for both shells (`open-page#openKept`): at the address it was left at. The shell mounts
+  the form afresh for it. The invoice behind a note is not copied over its lines. The edits of the form that was open are
+  asked about, and kept beside the entry. A restored entry changed and left again takes its own place in the panel.
+- Kept before the deploy: the entry names the form it was made in, so its type is known though its address does not say
+  it. A note that had come back as an invoice and was kept again as one says neither credit nor debit: the form tells the
+  person, with a link to the invoice it corrected.
+- As before: a page loaded again, a second tab and the browser's back open the document afresh from its address, and what
+  was typed waits in the panel.
+- Tests: `unit/kept-document.test.ts`, `unit/pending-changes-guard.test.ts`, `unit/record-view-key.test.ts`,
+  `unit/module-manifests.test.ts`, `e2e/tests/kept-document.spec.ts`.
+
+## Unsaved work is not lost in silence (#1801, FR-31.25, 2026-12-29)
+
+- A second new invoice left for the Pending Changes panel took the place of the first, whose lines were gone; so did a second
+  edit of one record. Now each stands beside the others, named by its number, its party, its first article and its time, with
+  its kind in the person's language. One opened and left again takes its own place.
+- „+ New" and the document's type buttons dropped a new document that was typed into. They ask as every leave does, and never
+  over a form nobody typed into: what an invoice, a copy, an article, the next number or the warehouse filled in is its start,
+  also when it is left while it still fills itself in. What was typed before that filling ended counts as typed.
+- The panel holds fifty (it held twenty, and the oldest went unsaid). It says how many it holds. When it is full, or the
+  browser stores no more, the person is asked, also one who chose not to be asked again: the dialog names what goes, and Cancel
+  drops nothing. A tab that closes cannot ask in our words, so it goes one over; where nothing is stored, the browser asks.
+- The panel's entry for the document that is on the page already leaves the page as it is: opened over itself it stood in the
+  panel twice, and could be saved twice. An entry is a copy: the form's edits are not in it until it is kept again.
+- A document's print note and its companions' note are kept with it. A stored document's kept edit is saved before it is issued,
+  printed or sent: the stored figures were used under the ones on the screen.
+- The booked movement's edit: `docs/history/warehouse.md`.
+- Entries kept before this open as they did.
+- Tests: `unit/pending-changes-guard.test.ts`, `unit/form-composables.test.ts`, `unit/kept-preview.test.ts`,
+  `unit/kept-document.test.ts`, `e2e/tests/kept-side-by-side.spec.ts`.
+
+## What is on the screen is what a button acts on (#1808, FR-31.25, 2026-12-29)
+
+- An order opened again from Pending Changes with 3 on the screen over a stored 5 was confirmed, printed or sent at 5, and the
+  3 stayed in the panel. A reopened order did not read its status either: a confirmed one offered Confirm and Delete. Now the
+  stored record is read first and the kept edit goes over it, and every action on it saves the screen first: an invoice's
+  e-mail, payment, notes, deliveries and attachment to a cash sale, an order's Confirm, Send, Convert, Complete, Print,
+  reservations and sheets, a movement's print, bill, invoice and Revert, a count's Complete, an entry's Post, a payroll run's
+  Calculate. A refused save stops the action. Pressed twice, it happens once.
+- Not offered until saved: a stored cash sale's Print and Invoice while its partner is changed, and a payroll run's Approve,
+  whose amounts were calculated for the stored period. An order's Cancel says that the unsaved changes go, and they go from the
+  panel too.
+- A kept edit whose record was changed or issued since opened without a word, and Save wrote the older figures into an issued
+  invoice, stock included. All seventeen forms of a stored record now show both, and write nothing before the person goes on
+  with their own. A change made while the edit is open is found as it is saved. Nothing changed: no word of it.
+- What is typed while a new form fills itself in (a copy, a note from its invoice, an article's receipt) is asked about on
+  leaving. The form is not locked for it: a request that never ends would have kept it shut.
+- Two tabs closed in the same instant keep both entries. The words in bg, de and mk no longer speak of a bell.
+- Tests: `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
+
+## A kept edit sees every field somebody changed (#1815, FR-31.25, 2026-12-29)
+
+- A field the form names differently than the record was compared with nothing: a colleague's discount of the whole document,
+  an asset's useful life, and a journal entry's whole header (document, VAT, payment, links). Each form names them now.
+- "Changed since" where nobody edited: after a payment, and after the person's own save while the computer's clock was behind
+  the server's. The form takes the time from its save's answer. An edit kept before #1808 knows nothing of its record: both
+  are shown, once, and the words say that it is not known.
+- A record that did not load as its kept edit was opened: Retry brings the edit back, and so does pressing it in the panel.
+- A draft movement confirmed while its kept edit was open goes by the booked movement's rule: no bill is offered over it.
+- "Take the payment again" saves the screen first.
+- Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
+
+## Saving a document of some hundred lines no longer freezes the page (#1802, FR-30.31, 2026-12-29)
+
+- Between the click on Save and the request, Vuetify's form asked its fields one by one, and its watcher read all of them
+  after each: 7.7 s for a sales invoice of 300 lines, 41 s for a purchase bill of 300. `checkForm` asks them all at once: 0.1 s
+  and 0.4 s. Nothing of the library is replaced: each field runs its own rules, and the form's state follows by its own watcher.
+- Used by every form with lines: the invoicing documents and the cash sale (`document-form/parts/saving.ts`), both orders, the
+  movement, the count, the journal entry and its dialog. A form of one record keeps `validate()`: its fields are few.
+- Tests: `unit/check-form.test.ts` counts the reads, and compares the two checks' answers on the library as installed.

@@ -159,9 +159,13 @@ inside a receipt. After `no_turn` there is no notice and no *Not now*: LGR Deskt
 one that has its answer installs then. After three that were too slow on this machine no start tries that version, since each cost its
 whole wait.
 
-**A shell opened again while that installer runs** (its turn kept at `installing`, begun by a start, and the version before still
-running) opens neither window nor bridge, by any door, until the installer has ended, 2 minutes from the installer's start at most. Then
-the till opens. Its bridge refuses every command with `till_updating` as long as the installer runs, and the Overview says so.
+**A shell opened again while an installer of LGR's own runs** (one kept as `candidate_` or `last-good_`, of another version than its own)
+leaves at once, before it counts as a start or opens anything (#1752): it runs from the very file the installer has to replace. What
+stays is **the keeper**, a copy of the shell's program under another name, started with each installer. It shows that an update is made,
+presses Retry when the installer could not write the file, and starts a till where none is there 10 seconds after the installer ended.
+**An installer still at work after 2 minutes is ended.** The app's file is then the version before, or the new one with its Windows
+signature proven, or the version before is put back; and the till opens. Where another program holds the file, the keeper tries each
+second for 30 seconds, then tells the person and tries on, every 10 seconds, until a till runs. Its turn's word is decided as ever (section 6): no installer runs.
 
 **After `cloud_at_start`** the shell asks again after 4 hours, or at once on an admin's `desktop:update`: only a start or a newer
 version changes that answer.
@@ -888,9 +892,11 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 - **When a till reports** (#1740): as its presence socket authenticates; at once, and every 15 seconds until it is acknowledged, for a
   word, a verdict or an answer to an administrator; and once, within seconds and with no new connection, when what its last report said
   is no longer so: the window, `updateWait` (it begins, names another version, gets `startInstall`, or ends), `busySecs` as above, and
-  `wayBackTo`. A report that failed goes again after 30 seconds while the socket is up, and with the next connection else. While a turn
+  `wayBackTo`. A report that failed goes again after 30 seconds while the socket is up, and with the next connection else. While they go on
+  failing each waits as long again as they have failed, 5 minutes at most, and a new connection begins at 30 seconds (#1745). While a turn
   is in hand only the window and `busySecs` bring one: `installing` says itself that nothing waits, and a version that did not install
-  after all is said again once the turn is out of hand. Nothing is sent by a timer.
+  after all is said again once the turn is out of hand. Of what the hub has, nothing is sent by a timer. The hub writes all that the latest
+  report says in one write with its number, so an older one that comes or stalls takes nothing back.
 - **A command the bridge refuses while updating:** `{ "type": "fiscal:response:error", "commandId", "error":
   "till_updating" }`. The hub reads `error` as text only, and says this one in words, as the till's update, with no advice
   about the printer's line (#1540).
@@ -993,8 +999,9 @@ again (#1434 mend 3).
 - **At a start nothing is known to have worked "minutes before"** (FR-20.131): the version installed there is held against no
   snapshot, so a bridge that does not come up is `held`, never `failed`. The rollout holds and the shell offers "Go back"; the till does
   not go back by itself.
-- **An installer that hangs for more than 2 minutes** (FR-20.131): the till opened again beside it opens, prints nothing until it is gone,
-  and is closed by it if it goes on after all. A restart of the computer ends it.
+- **An installer that hangs** (FR-20.131, #1752) keeps the till shut for 2 minutes. If then the keeper can neither end it nor start a till, it
+  says so and tries on. What helps where nothing else does: restart the computer and install again (a torn file is not put right by a
+  restart, which ends the keeper too). An installer a person started by hand has no keeper.
 - **A till that misses every start gets no update while new versions come faster than three starts** (FR-20.131): the starts
   that missed are counted for one version, and a newer one begins the count afresh. The third start on one version ends it.
 - **A till whose shell is never heard again after its yes stays refused on its devices** (#1540) until an admin releases

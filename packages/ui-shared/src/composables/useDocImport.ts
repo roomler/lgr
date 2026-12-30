@@ -68,7 +68,7 @@ export interface AnalyzedDoc {
   /** Set by the dialog, from the extraction step. */
   readFrom?: ReadFrom
   /** Without a number where the role does not read documents of that kind (#1551). */
-  duplicate?: { id?: string; number?: string; status?: string; reason: string }
+  duplicate?: { id?: string; number?: string; status?: string; reason: string; /** #1763: deliveries entered by hand that may be this one. */ hand?: unknown[] }
   mapped?: any
   /** A correction books two movements from one document: the second ones (`doc-import/types.ts`). Sent back as read. */
   extraMovements?: unknown[]
@@ -92,6 +92,8 @@ export interface CommitResult {
   error?: string
   /** #1602: booked, and this has to be seen of it: goods at a cost far from their average. */
   warnings?: string[]
+  /** #1763: refused, and these deliveries entered by hand may be this one. */
+  hand?: unknown[]
 }
 
 /** The kinds that move stock: the server's `MOVEMENT_KINDS` (`doc-import/detect.ts`), which this package cannot import. */
@@ -185,9 +187,9 @@ export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFi
 export const opensExpanded = (r: { hasBlocking?: boolean; unmatched?: number; readFrom?: ReadFrom | null }): boolean =>
   !!r.hasBlocking || !!r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown'
 
-/** Opened with the lines in sight: a scan, figures that do not add up, and a line whose cost a person has to confirm or see. */
+/** Opened with the lines in sight: a scan, figures that do not add up, a line whose cost a person has to confirm or see, and a delivery that somebody may have entered by hand (#1763). */
 export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || costToConfirm(d) || costToSee(d))).map(d => d.fileId)
+  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || d.duplicate?.hand?.length || costToConfirm(d) || costToSee(d))).map(d => d.fileId)
 
 /**
  * Filename prefix → the `kind` hint `analyzeOne` falls back to when the content-based detector

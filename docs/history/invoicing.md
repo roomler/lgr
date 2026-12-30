@@ -1616,3 +1616,120 @@ or deleted; a supplier's documents keep working as before.
 - The importer books such a note as a `transfer` out of the warehouse, and an invoice made from a movement's page takes a
   `dispatch` alone: from an imported note the next invoice is the imported one.
 - Tests: `integration/doc-conversion.flow.test.ts`.
+
+## The goods of a bill come in at what it charges, its discounts off (2026-12-29, #1782)
+
+- ⚠ **What bought goods cost is `bill-net-price#netPriceOf(bill)(line)`, never a bill line's `unitPrice`**: the line's own
+  discount, and one of the whole bill (`config/document-discount`, #1784),
+  spread over its lines above zero by their worth. Lines whose prices the total was made with as they stand are net already. Its readers: `receiptCostOf`, `applyLinkedBillPrices`, the supplier facts. It
+  answers undefined where no discount touches the line, and then the price stands to its last digit. ⚠ Ask it with the
+  whole bill, never a part of its lines (`createInvoiceStockMovement`'s `whole`).
+- ⚠ **Never take a discount off an imported line**: the import worked it into the price (`discount: 0`, no `discountTotal`).
+- ⚠ **An edit that only gives or takes back a discount books the goods again** (`discountMoved`, `editBookedMovement`'s
+  `recost`: the movement's own columns read the same). It is told from the bill as it was, not from the movement, so a save
+  that changes nothing moves no average. A bill made from receipts re-costs nothing (D-2).
+- Until this a bill's goods came in at the price before its discount: 10 % off 6.00 came in at 6.00, and the average, the
+  value of the stock and the profit followed. No bill of either live shop had a discount, so nothing stored was changed.
+- **A cent of rounding** between the lines and the net the bill charges goes onto the discounted lines, so the valuation
+  entry is the payable's net to the cent. Without a discount every figure is what it was, to the last digit.
+- **Free goods** (100 % off) come in at 0 in the books too: the entry read a cost of 0 as none and took the price.
+- The bill, its print and the movement's `unitCost` and `totalCost` keep the price before the discount, and what reads
+  those columns (the product ledger, the purchases report) shows it.
+- A discount typed as a line below zero is not told from an advance, and touches no cost.
+- Tests: `integration/bill-discount-cost.flow.test.ts`, `unit/bill-net-price.test.ts`, and an imported bill's in
+  `integration/import-bill-no-price.flow.test.ts`.
+
+## A bill's discounts are shown, kept, printed and booked (2026-12-29, #1784)
+
+- ⚠ **What a document's discounts are is read in one place, `config/document-discount`**: a line's own is its `discount`, one
+  of the whole document is `wholeDiscountOf(doc)`, which has no field of its own (what `discountTotal` holds beyond the
+  lines', where the total takes it). The cost of the goods, the entry, the form, the print and the server's reckoning of a
+  request all ask it. ⚠ Never sum the lines for a document's net or VAT where it has one: the lines are before it, and
+  `total - taxTotal` and `taxTotal` are the document's (`createInvoiceJournalEntry`: from the lines it waited as a draft).
+- ⚠ **A bill without a discount says no word of one**: its request has no `discount`, `discountTotal` or `taxTotal`, and its
+  lines keep the expressions they always had (`discountOnLine`). While it has or had one, the form says them all, 0 too.
+  By that silence the server knows a page loaded before this, whose amounts leave the discount out, and refuses it in
+  words (`leavesDiscountOut`, 409 `discount_left_out`); a body with lines and no total keeps the whole bill's.
+- ⚠ **A discounted bill nobody changed keeps its paper's totals** (`document-payload#keptTotals`): a supplier may charge the
+  VAT before his discount. Changed, it is reckoned: the VAT falls by the VAT of what the discount takes off.
+- ⚠ **A document we issue looks and prints as it did.** The row for a discount of the whole document stands on a bill always,
+  on any other type only while the document has one; the print's rows „Отстъпка" and „Данъчна основа"
+  (`reporting/discount-rows`) stand on a received document with a discount, and on an issued one with a discount of the whole.
+- The supplier's notes take the same: a discount of the whole that they hold is shown and kept. An invoice's copy and its note
+  carry it; a note for a part takes its share (#1789).
+- A line below zero (an advance) bears no discount of the whole bill, and lines whose prices the total was made with as they
+  stand are net already, whatever percent they name (`netPriceOf`, the review of #1782).
+- A booked bill whose exchange rate or currency alone changed books its goods again at the new rate (`document-stock#rateMoved`).
+- Tests: `integration/bill-discount-form.flow.test.ts`, `integration/bill-discount-print.flow.test.ts`,
+  `unit/bill-discount-payload.test.ts`, `unit/bill-net-price.test.ts`, `e2e/tests/bill-discount.spec.ts`.
+
+## A note for a part of a discounted document takes its lines' share (2026-12-29, #1789)
+
+- ⚠ **A credit or debit note's discount of the whole is the share its lines bear of its invoice's**, `document-form/note-discount`,
+  never the invoice's whole: one piece back of a bill of 120.00 with 4.00 off is 6.23, and started at 1.68. The form keeps it at
+  the share while lines are removed or lowered, until the person types an amount: theirs stays (`invoiceDiscount.own`).
+- ⚠ **An invoice's notes of one type share its discount among them**: what the others took is off first, and the one that
+  completes the invoice takes the rest. A void note took nothing; a draft counts only while both fit into the invoice. So
+  the form reads them (`GET /invoices?relatedInvoiceId=`), and only where the invoice has a discount of the whole.
+- A line the invoice does not have, and one below zero, bears none; a note never takes more than its own lines come to. A
+  stored note whose amount is its lines' share follows them on when it is opened again, and a copy of a note starts at its own.
+  In another currency than its invoice's the share is turned by the two documents' rates.
+- The goods of such a note leave at the warehouse's average, which a bill's goods made at the net price; a customer's come back
+  at what they left at. Neither reads the note's price, so the wrong amount never reached the stock, except on a supplier's
+  debit note, whose goods come in at what it charges.
+- **A bill's goods whose re-booking failed after a discount or a rate changed are booked by its next save** (`Invoice.recostDue`):
+  only the log said so. The edit writes the mark with itself, the finished re-booking takes it off; nothing older has one.
+  It books only those whose cost is another: with more of the article sold since than was there beside them, goods booked
+  again at the cost they had moved its average (6.11 to 5.40).
+- An invoice in another currency picked by hand on a blank note set the lines first and its currency after its customer: the
+  share came to another number in between and was taken for the person's amount. A line of text whose words the person changes
+  keeps its share (`invoiceText`, not stored: a stored note whose words were changed keeps its amount, and does not follow its
+  lines when it is opened again). Credited whole, debited whole and credited whole again, each takes the discount.
+- **The contact's ledger shows a line with its part of the document's discount off**, so a document's rows are its total.
+- Beside a line's own discount a last rest of a few cents cannot be told from its rounding (`readDiscounts`), and is not written.
+- Tests: `unit/note-discount.test.ts`, `integration/note-discount.flow.test.ts`, `e2e/tests/bill-discount.spec.ts`.
+
+## A voided bill leaves the average as if it had never been (2026-12-29, #1822)
+
+- Until this the goods of a voided bill left at the average, which the bill itself had made: 100 at 2.00 and a bill of 10 at a
+  misread 30.00, voided, left the 100 at 4.55. A receipt that is reverted was right since #1086, a removed document's since #1602.
+  Documents voided before keep what they left behind: nothing is worked out again.
+
+| What takes a document's goods back | Cost and mark until #1822 | Since |
+|---|---|---|
+| Void of a bill, an order's bill, a debit note (the page, a Files removal) | the average; none | what they came in at; both marked |
+| Void of a customer's credit note | the average; none | what they came back at; both marked |
+| A warehouse taken off a booked bill | what they came in at; both marked | the same, and an empty shelf gets its average back |
+| Edit of a booked bill, its discounts and its rate | what they came in at; the movement is booked again in place | the same, and an empty shelf gets its average back |
+| Void of a sale, of a till day, of a supplier's credit note | what they left at; none | the same |
+| A till's return, and its goods taken out again | what they left at; the second marks both | the same |
+| Removal of a stock document in Files, a new version of it | what they came in at (#1602) | the same |
+| Void of a document made from receipts or notes, or of a quote | moves nothing | the same |
+
+- **Who reads the mark**: the void's entry is the bill's own, swapped, so the two come to nothing also after an edit, whose
+  entry stays as posted (it was valued at the average). The supplier's ledger and prices left a voided bill out already. The
+  pairing of receipts with filed purchases, the question about a delivery entered by hand and the averages of a Files removal
+  now pass over goods that a void took out. The page of either movement links the other, and offers no revert.
+- Tests: `integration/voided-bill-average.flow.test.ts` (random orders against a plain model; `AVERAGE_RUNS=160` runs more).
+
+## Goods that come back on a sale, and what is taken back after its value was sold (2026-12-29, #1826, #1827)
+
+- **A sales line below zero brought its goods back at 0**: 100 at 2.00 and an invoice with a line of -20 left 120 at 1.67, and no entry said so.
+  88 till sales of the two shops have such lines. Now they come back at what they cost, the entry with them, and a void takes them out
+  at the same. A sale booked before that has one beside others is voided at what the others left at: its price was weighed in as a
+  cost, and could bring the rest back at less than nothing.
+- **A bill voided, or a receipt reverted, after most of its goods were sold.** Quantities are of the article; the average, then stock less books:
+
+| 100 at 2.00, then | sold | until now | since |
+|---|---|---|---|
+| a bill of 10 at 30.00 | 50 | 4.55, 254.54 apart | 4.55, equal |
+| a bill of 90 at 0.10 and 10 at 30.00 | 85 | 11.35 | 2.55, equal |
+| the same, the other way round | 85 | 17.22 | 2.55, equal |
+| a bill of 10 at 30.00 (value is left) | 10 | 1.72 | the same |
+| a receipt by hand of 10 at 30.00 on an empty shelf at 2.00, reverted | 0 | 30.00 | 2.00 |
+
+- **A voided bill counted as turnover** in Warehouse operations, Profitability and the daily digest: its goods went out by a dispatch, and
+  every dispatch was a sale. It now comes off the purchases, bills voided earlier among them.
+- **Editing or voiding a booked bill** with 20,000 movements of its article since: 245 and 288 ms before, 40 and 42 since (median, one PC).
+- Nothing is worked out again for documents taken back before. Tests: `integration/goods-back-at-cost.flow.test.ts` (random orders against
+  a plain model; `RANDOM_ORDERS=70 RANDOM_FROM=100` runs others).

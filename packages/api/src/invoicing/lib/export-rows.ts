@@ -112,6 +112,7 @@ export async function toExportRows(invoices: any[], opts: ExportRowOptions = {})
       contactVatNumber: c?.vatNumber || '',
       currency: inv.currency,
       subtotal: inv.subtotal,
+      discountTotal: inv.discountTotal,
       taxTotal: inv.taxTotal,
       total: inv.total,
       amountPaid: inv.amountPaid,
