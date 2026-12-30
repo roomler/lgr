@@ -301,7 +301,7 @@ async function updateRefuses(deviceId: string): Promise<boolean> {
 /**
  * #1845: a bridge's way to its device, every driver's, where a till's shell may refuse a command for its update.
  *
- * LGR Desktop up to 0.1.18 carries no command from the moment it SENDS its second question until it HEARS the answer. The hub's
+ * LGR Desktop 0.1.18 carries no command from the moment it SENDS its second question until it HEARS the answer. The hub's
  * record is free before that, by the answer's way to the till, so a document that had waited for the question was sent into a shell
  * still shut, and its sale stood paid with no receipt. Its refusal (`TILL_SHUT_WORDS`) is the one fact that says so, and it is given
  * before anything reaches the port (`bridge.rs#relay`): the same frame goes out again until the shell takes it.
