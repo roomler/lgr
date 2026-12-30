@@ -335,3 +335,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   must keep its height when its fields come.
 - ⚠ **Code that puts the cursor in another row draws it first** (`drawRow`; `useGridNavigation` does). A browser test scrolls
   to the row (`scrollIntoViewIfNeeded`) before it looks for its field.
+
+## What a line asks goes with the other lines' questions (2026-12-30, FR-30.34, #1833)
+
+- ⚠ **`resolvePrice` and `fetchPriceOptions` gather what is asked in one moment** (`ui-shared/composables/asked-together.ts`). A loop
+  that awaits each line's price before it asks for the next undoes it: put the articles on their lines first, then ask with `Promise.all`.
+- ⚠ **The two `/for-lines` routes read the org's articles themselves** and answer null for another's; their answers pass the same
+  redaction as the ones for one line. A change to `redactResolution` or `redactPriceOptions` goes to both.
