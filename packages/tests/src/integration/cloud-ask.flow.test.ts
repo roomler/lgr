@@ -140,6 +140,10 @@ describe('the way back asked on lgrai.app', () => {
     const [first] = s.asks(ws)
     expect(first).toMatchObject({ kind: 'way-back', from: FROM, to: TO, orgId: s.orgId, reason: 'a wrong total', by: { id: s.admin.id, email: 'admin@cloudsaid.test' } })
     expect((await s.view()).asked).toMatchObject({ from: FROM, heard: null, reason: 'a wrong total' })
+    // Another org's server answers for it: an answer is for the ask of the server that sends it alone.
+    const theirs = await (await shop('cloudtheirs')).link()
+    await handleUplinkMessage(theirs, JSON.stringify({ t: 'server-ask-answer', ask: first.ask, state: 'taken' }))
+    expect((await s.view()).asked).toMatchObject({ ask: first.ask, heard: null })
     // Its answer lost: said again at the next connection, by the same name.
     const again = await s.link()
     expect(s.asks(again).map((m: any) => m.ask)).toEqual([first.ask])
