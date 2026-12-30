@@ -1,9 +1,11 @@
 #!/bin/bash
-# The package on a Mac nobody uses (CI; FR-20.148, B27):
-#   test-install.sh <pkg> <version>
-# Installed and started by nothing, installed again, started as the guide says, upgraded under a server that runs with
-# no update helper beside it, removed with its data kept, started on that data, and removed with it. It changes this
-# Mac: an account, a secret in the System keychain, two LaunchDaemons, fonts.
+# The package on a Mac nobody uses (CI; FR-20.148, B27, B28):
+#   test-install.sh <pkg> <version>          with the update bundle of the same build beside the .pkg
+# In the order of the .deb's and the MSI's own install tests: installed and started by nothing, installed again,
+# started as the guide says, a page of Cyrillic printed and read back, updated by the bundle a server downloads and
+# confirmed, gone back from a broken version by itself. Then what is a package's alone: upgraded under a server that runs
+# with no update helper beside it, removed with its data kept, started on that data, and removed with it. It changes
+# this Mac: an account, a secret in the System keychain, two LaunchDaemons, fonts.
 set -euo pipefail
 pkg=${1:?usage: test-install.sh <pkg> <version>}
 version=${2:?usage: test-install.sh <pkg> <version>}
@@ -12,7 +14,7 @@ root=/opt/lgr-server
 data='/Library/Application Support/LGR'
 daemons=/Library/LaunchDaemons
 job=system/ai.lgrai.server
-next=99.0.0
+updated=99.0.0 broken=99.0.1 next=99.0.2
 work=$(mktemp -d)
 say() { echo; echo "== $(date +%T) $*"; }
 fail() {
@@ -20,6 +22,7 @@ fail() {
   tail -40 /var/log/install.log
   sudo launchctl print $job 2>&1 | head -30 || true
   sudo tail -n 40 "$data"/logs/*.log $root/update/helper.log 2>/dev/null || true
+  sudo cat $root/update/state.json 2>/dev/null || true
   exit 1
 }
 setup() { sudo installer -pkg "$1" -target / || fail "the install of $(basename "$1") failed"; }
@@ -33,6 +36,42 @@ helper_runs() { [[ "$(sudo launchctl print $job.update)" == *'state = running'* 
 helper_rests() { ! helper_runs; }
 awake() { [[ "$(pmset -g assertions)" == *'named: "LGR Server: '* ]]; }
 serves() { sudo lgr-server status --json | jq -e --arg v "$1" '.homeVersion == $v and .api.ok == true and ([.children[]? | select(.state == "running")] | length >= 2)'; }
+state() { sudo jq -e --arg v "$1" "$2" $root/update/state.json; }
+good() { state "$1" '.current == $v and .lastKnownGood == $v and .attempting == null'; }
+helper_is() { [ "$(readlink $root/lkg)" = "versions/$1" ]; }
+gone_back() { [ "$(readlink $root/current)" = "versions/$updated" ] && state "$broken" '.attempting == null and any(.failed[]?; .version == $v)'; }
+limited() { perl -e 'alarm shift; exec @ARGV or die' "$@"; } # <seconds> <command...>: macOS has no `timeout`
+# With what the version that runs carries: its browser in its sandbox, the fonts of the package, its own reader.
+prints() {
+  local words='Фактура № 0000012345 Словом: сто двадесет и три евро' home=$root/current page="$work/page" back faces
+  rm -rf "$page"; mkdir "$page"
+  printf '<!doctype html><meta charset="utf-8"><body style="font-family: DejaVu Sans, sans-serif">%s</body>\n' "$words" > "$page/in.html"
+  limited 90 "$home/chrome/chrome-headless-shell" --use-mock-keychain --no-first-run --user-data-dir="$page/profile" --print-to-pdf="$page/out.pdf" "file://$page/in.html" || fail "the browser of $1 does not print"
+  back=$(FONTCONFIG_FILE="$home/tools/etc/fonts.conf" "$home/tools/bin/pdftotext" "$page/out.pdf" - | perl -0pe 's/[ \t\r\n\f]+/ /g')
+  [[ "$back" == *"$words"* ]] || fail "the page $1 printed does not read back as it was given: $back"
+  faces=$(LC_ALL=C grep -a -o '/FontName */[A-Za-z0-9+-]*' "$page/out.pdf" | sort -u || true)
+  [[ "$faces" == *+DejaVuSans* ]] || fail "the page $1 printed is not in the package's DejaVu Sans: $faces"
+  echo "ok: $1 prints Cyrillic, and it reads back ($faces)"
+}
+# A home as a release of version <v> would be: HOME.json counts every file, and every byte but its own (`install.rs#measure`).
+renamed() { # <home> <v>
+  local files bytes
+  files=$(find -L "$1" -type f | wc -l | tr -d ' ')
+  bytes=$(find -L "$1" -type f ! -path "$1/HOME.json" -print0 | xargs -0 stat -L -f %z | awk '{ s += $1 } END { printf "%.0f", s }')
+  jq --arg v "$2" --argjson f "$files" --argjson b "$bytes" '.version = $v | .files = $f | .bytes = $b' "$1/HOME.json" > "$work/HOME.json"
+  mv "$work/HOME.json" "$1/HOME.json"
+}
+slim() { rm -rf "$1/chrome" "$1/tools" "$1/licences"; } # what the step does not look at
+update_bundle() { # <v> [<a change of its home>]: from the bytes a server downloads, as `out/` holds them
+  local name="lgr-server-$1-aarch64-apple-darwin" top="$work/update-$1"
+  mkdir "$top"
+  cp -Rc "$work/shipped" "$top/$name"
+  [ -z "${2:-}" ] || "$2" "$top/$name"
+  renamed "$top/$name" "$1"
+  COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --options gzip:compression-level=1 -czf "$work/$1.tar.gz" -C "$top" "$name"
+  rm -rf "$top"
+}
+breaks() { slim "$1"; echo "throw new Error('a broken release, on purpose')" > "$1/package/app/server.js"; }
 until_true() { # <seconds> <what> <command...>
   local left=$1 what=$2; shift 2
   while ! "$@" >/dev/null 2>&1; do
@@ -81,6 +120,8 @@ loaded $job && fail "the second install started the server"
 [ "$(id -u _lgrserver)" = "$id" ] || fail "the second install changed the account"
 
 say "started, as the guide says"
+# Seconds for the update helper, as in `linux-test`: the broken version below is failed only by the deadline.
+echo '{ "cleanSecs": 20, "deadlineSecs": 120, "downSecs": 60 }' | sudo tee $root/update/helper.json >/dev/null
 sudo lgr-server service install
 until_true 180 "$version serves" serves "$version"
 disabled && fail "the first start leaves the server disabled at the next boot"
@@ -98,16 +139,48 @@ for _ in $(seq 60); do
 done
 echo "$printed"
 sudo touch "$data/keys/kept"
+said=$(sudo lgr-server backup now) || fail "backup now failed: $said"
+[[ "$said" == *'nothing to back up'* ]] || fail "backup now said: $said"
+
+say "a page of Cyrillic, printed and read back"
+prints "$version"
+
+say "updated by the bundle a server downloads, and confirmed"
+until_true 120 "the helper's first run is over" helper_rests
+shipped="$(basename "$pkg" .pkg)"
+(cd "$(dirname "$pkg")" && shasum -a 256 -c "$shipped.tar.gz.sha256")
+tar -xzf "$(dirname "$pkg")/$shipped.tar.gz" -C "$work"
+mv "$work/$shipped" "$work/shipped"
+before=$(pid)
+update_bundle $updated
+sudo $root/installer/lgr-server update install-bundle "$work/$updated.tar.gz" --start || fail "$updated was not taken"
+until_true 180 "$updated serves" serves $updated
+[ "$(pid)" != "$before" ] || fail "the same process still runs"
+until_true 120 "$updated is confirmed" good $updated
+until_true 30 "the helper is $updated's from now on" helper_is $updated
+state "$version" '.previous == $v' >/dev/null || fail "the version before is not kept"
+for f in lgr-server bin/bun bin/mongod chrome/chrome-headless-shell tools/bin/pdftotext; do
+  codesign --verify --strict "$root/current/$f" || fail "$f came out of the bundle with a broken signature"
+done
+prints $updated
+
+say "a broken version: gone back from by itself"
+# The way back from the version just confirmed stays open for days, and holds the next: closed as a person closes it.
+sudo $root/installer/lgr-server update settle || fail "settling $updated failed"
+update_bundle $broken breaks
+sudo $root/installer/lgr-server update install-bundle "$work/$broken.tar.gz" --start || fail "$broken was not taken"
+until_true 420 "gone back from $broken to $updated" gone_back
+until_true 180 "$updated serves again" serves $updated
+sudo $root/installer/lgr-server update install-bundle "$work/$broken.tar.gz"
+[ "$(readlink $root/current)" = "versions/$updated" ] || fail "the version that failed was switched to again"
+sudo lgr-server update status
 
 say "a newer package under a server that runs, with no helper beside it"
-until_true 120 "the helper's first run is over" helper_rests
+until_true 180 "the helper rests" helper_rests
 before=$(pid)
-cp -Rc "$root/versions/$version" "$work/home"
-rm -rf "$work/home/chrome" "$work/home/tools" "$work/home/licences"
-files=$(find "$work/home" -type f | wc -l | tr -d ' ')
-bytes=$(find "$work/home" -type f ! -path "$work/home/HOME.json" -print0 | xargs -0 stat -f %z | awk '{ s += $1 } END { printf "%.0f", s }')
-jq --arg v $next --argjson f "$files" --argjson b "$bytes" '.version = $v | .files = $f | .bytes = $b' "$work/home/HOME.json" > "$work/HOME.json"
-mv "$work/HOME.json" "$work/home/HOME.json"
+mv "$work/shipped" "$work/home"
+slim "$work/home"
+renamed "$work/home" $next
 "$here/build-pkg.sh" --home "$work/home" --version $next --out "$work/out" >/dev/null
 setup "$work/out/lgr-server-$next-aarch64-apple-darwin.pkg"
 [ "$(readlink $root/current)" = "versions/$next" ] || fail "current points at $(readlink $root/current)"

@@ -416,6 +416,9 @@ window, rollback from disk. Global's side (plan step P1-8a):
   (`SERVER_RELEASE_VERSION`; prereleases count, since the promotion is the gate) and, per target, its
   bundle with the `.sig`, the `.asc` and the sha256 inline. A target missing any of them is left out,
   and with none the answer is 204 (`node/server-release.service.ts`).
+  - **A Mac** (FR-20.149) names its platform in its `User-Agent`, `lgr-server/<version> (macos-arm64)`, and is offered its own build
+    alone. Every other server names none, and is answered the same bytes whether the release has a Mac's build or not. A Mac whose
+    release has none is answered with the version and no target, so that its status says so and not "up to date".
   - **Promoting is a commit to lgr-deploy**, never an edit on the cluster (2026-12-03, first used for
     0.1.14). Its *Promote a server release* workflow, or `scripts/promote-server-release.sh` there by
     hand, reads the release the way this service does, then downloads each bundle and checks its
@@ -962,7 +965,10 @@ the two faces the documents print in. Its script lets the supervisor do the rest
 the LaunchDaemons. Every program in it is signed with the publisher's Developer ID, Bun and `mongod` with their vendors', and Apple
 notarises the package.
 
-Not there yet: lgrai.app's offer of an update to a Mac and the lane that takes one (B28), the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
+lgrai.app offers it an update as it does the other two (FR-20.149): see *The offer* above. The release workflow tries each package on two
+Macs, the oldest macOS GitHub has for Apple silicon and the newest: installed, printed with, updated, gone back from, removed.
+
+Not there yet: the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
 
 ## Licences (FR-20.55)
 

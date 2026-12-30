@@ -69,6 +69,10 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
   linux=false` looks at the installer certificate on a Linux, and prints nothing of it.
 - ⚠ A page may leave Helvetica, Times or Courier out, and a Mac's own Helvetica made tesseract read a number as two. `tools/etc/fonts.conf`
   gives Liberation for them, from the home. Try a change of it on a Linux first (`FONTCONFIG_FILE=… pdftoppm`).
+- ⚠ `macos-test` is two Macs, and the jobs of a matrix share their outputs: each says `success` under a name of its own (`oldest`, `newest`),
+  and `sign` asks for both. A new macOS on GitHub's runners is a change of its `include` and of the guide's sentence, which a test compares.
+- ⚠ **lgrai.app knows a Mac by its `User-Agent` alone** (`https.rs#agent`, `server-release.service.ts#askerOf`): change both together. What
+  another platform is answered never changes for a Mac's sake, and a release without its build is told to it (`updates.rs#without_ours`).
 - Every file of a home is readable by all (`check-pkg.sh`): installed it is root's, and the service is another user.
 - A bump of the PDF tools is a bump of both locks (`pdf-tools.lock.json`, `pdf-tools-macos.lock.json`), then
   `bun scripts/fetch-pdf-tools.ts --update-lock --target macos-arm64`.

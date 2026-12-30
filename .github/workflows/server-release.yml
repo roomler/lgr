@@ -1277,9 +1277,13 @@ jobs:
           if [ "$OFF" = true ]; then
             run=false
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            # A question that gets no answer starts the Mac.
-            n="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$marker" -q '[.artifacts[] | select(.expired | not)] | length' || echo 0)"
-            if [ "${n:-0}" -gt 0 ]; then run=false; echo "This macOS package was already built and installed: $marker" >> "$GITHUB_STEP_SUMMARY"; fi
+            # Seen by each Mac of `macos-test`. A question that gets no answer starts them.
+            seen=true
+            for mac in oldest newest; do
+              n="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$marker-$mac" -q '[.artifacts[] | select(.expired | not)] | length' || echo 0)"
+              [ "${n:-0}" -gt 0 ] || seen=false
+            done
+            if [ "$seen" = true ]; then run=false; echo "This macOS package was already built and installed: $marker" >> "$GITHUB_STEP_SUMMARY"; fi
           fi
           { echo "run=$run"; echo "marker=$marker"; } >> "$GITHUB_OUTPUT"
           echo "build the macOS package: $run ($marker)"
@@ -1415,17 +1419,27 @@ jobs:
           export TESSDATA_PREFIX="$LGR_PDF_TOOLS_DIR/share/tessdata" FONTCONFIG_FILE="$LGR_PDF_TOOLS_DIR/etc/fonts.conf"
           cd packages/tests && bun test src/integration/local-extract.flow.test.ts
 
-  # The bytes `macos` made, on a Mac that built and signed nothing: accepted by its own assessment when
-  # they are signed, then installed, started, upgraded and removed. No environment, so no secret.
+  # The bytes `macos` made, on two Macs that built and signed nothing, the oldest macOS GitHub has for Apple silicon and
+  # the newest: accepted by each one's own assessment when they are signed, then installed, started, printed with,
+  # updated, taken back from a broken version and removed. No environment, so no secret. ⚠ The floor, macOS 13, has no
+  # hosted Mac: the build holds it (`MACOSX_DEPLOYMENT_TARGET`, `lib/macho.ts`). The guide names the two versions.
   macos-test:
     needs: [package, macos-wanted, macos]
     # Also after a reader that read wrong, once there is a package: one run of the Macs answers for both.
     if: ${{ !cancelled() && needs.macos.outputs.made == 'success' }}
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { is: oldest, os: macos-15 }
+          - { is: newest, os: macos-26 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     continue-on-error: ${{ github.event_name != 'pull_request' }}
     outputs:
-      installed: ${{ steps.installed.outcome }}
+      # ⚠ One name a Mac: the jobs of a matrix share their outputs, and of one name the last to end would answer for both.
+      oldest: ${{ steps.passed.outputs.oldest }}
+      newest: ${{ steps.passed.outputs.newest }}
     permissions:
       contents: read
     env:
@@ -1452,19 +1466,22 @@ jobs:
         run: |
           df -h /System/Volumes/Data
           if [ "$(df -Pg /System/Volumes/Data | awk 'NR == 2 { print $4 }')" -lt 30 ]; then
-            sudo rm -rf /Library/Developer/CoreSimulator /Applications/Xcode*.app /usr/local/share/dotnet
+            sudo rm -rf /Library/Developer/CoreSimulator /Applications/Xcode*.app /usr/local/share/dotnet || true # a mounted simulator stays
             df -h /System/Volumes/Data
           fi
-      - id: installed
-        name: Install, start, upgrade and remove it
-        run: packages/server/packaging/macos/test-install.sh "out/lgr-server-$VERSION-aarch64-apple-darwin.pkg" "$VERSION"
+      - name: Install, print, update, roll back, upgrade and remove it
+        run: |
+          sw_vers
+          packages/server/packaging/macos/test-install.sh "out/lgr-server-$VERSION-aarch64-apple-darwin.pkg" "$VERSION"
+      - id: passed
+        run: echo "${{ matrix.is }}=success" >> "$GITHUB_OUTPUT"
       - name: Leave a marker that this package was built and installed
         if: needs.macos.outputs.read == 'success'
         run: echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/marker.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: needs.macos.outputs.read == 'success'
         with:
-          name: ${{ needs.macos-wanted.outputs.marker }}
+          name: ${{ needs.macos-wanted.outputs.marker }}-${{ matrix.is }}
           path: ${{ runner.temp }}/marker.txt
           retention-days: 30
           overwrite: true
@@ -1492,7 +1509,7 @@ jobs:
       attestations: write
     env:
       # The macOS package and its bundle, or neither.
-      MACOS: ${{ needs.macos.outputs.read == 'success' && needs.macos-test.outputs.installed == 'success' && 1 || 0 }}
+      MACOS: ${{ needs.macos.outputs.read == 'success' && needs.macos-test.outputs.oldest == 'success' && needs.macos-test.outputs.newest == 'success' && 1 || 0 }}
     steps:
       - name: What goes without its macOS package
         if: env.MACOS == '0'

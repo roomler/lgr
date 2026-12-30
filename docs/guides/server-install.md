@@ -18,7 +18,7 @@ on GHCR too).
 
 ## What the machine needs (FR-20.13)
 
-- **A Mac:** macOS 13 or later on Apple silicon (M1 and later), set up [to run all day](#a-mac-that-is-the-shops-server). There is no
+- **A Mac:** macOS 13 or later on Apple silicon (M1 and later; each release is tried on macOS 15 and 26, and built for 13), set up [to run all day](#a-mac-that-is-the-shops-server). There is no
   package for an Intel Mac.
 - **CPU:** x86-64 with **AVX**, or ARMv8.2-A (every Apple silicon Mac has it): MongoDB 5.0 and later will not start without it. Old
   Celeron and Atom shop PCs, and the Raspberry Pi 4, do not have it.
@@ -207,9 +207,14 @@ changes no setting of the Mac for that, so there is nothing to put back when it 
 
 ### Updates on a Mac
 
-**A Mac's server does not update itself yet**, registered with lgrai.app or not, and nothing tells you that a new version is out. Look at
-the releases, download the newer `.pkg` and install it as the first one. It leaves the running server alone: the new version runs from
-the service's next start. When it suits the shop:
+**A server registered with lgrai.app updates itself at night**, [as on Windows and Linux](#versions-and-updates), to a release that
+carries a build for a Mac. Releases up to 0.1.18 carry none. The first one that does is installed by hand, with its `.pkg`, and from
+then on the server takes the later ones itself. When a newer release has no build for a Mac, `sudo lgr-server status` and lgrai.app's
+Servers page say so, and the server stays on its version.
+
+**By hand**, and always so for a server that is not registered, which is not told that a new version is out: look at the releases,
+download the newer `.pkg` and install it as the first one. It leaves the running server alone: the new version runs from the service's
+next start. When it suits the shop:
 `sudo launchctl kill SIGTERM system/ai.lgrai.server` (launchd starts it again at once). The update helper waits for that start,
 watches it, and goes back to the version before if it does not run.
 
@@ -482,7 +487,7 @@ The packages install a version beside the others and point the service at it (FR
 - The helper's log is `update/helper.log` under the install, on both systems
   (`/opt/lgr-server/update/helper.log` on Linux). `journalctl -u lgr-server-update` shows only
   when systemd started and stopped it.
-- **Automatic updates** (a server registered with lgrai.app, on Windows or Linux; [not yet on a Mac](#updates-on-a-mac)): every night between 22:00 and 06:00,
+- **Automatic updates** (a server registered with lgrai.app; on a Mac [from the first release that carries a build for it](#updates-on-a-mac)): every night between 22:00 and 06:00,
   when no till has a session open and no receipt is printing, the server installs the version
   lgrai.app offers it, after checking both signatures against the keys it carries. In
   `config/api.env`:
@@ -499,7 +504,7 @@ The packages install a version beside the others and point the service at it (FR
   `update/last-attempt.json`, and its whole story `update/helper.log`. It tries again an hour later
   in the window, or the next night. A failing update does not hold the
   [night's restart for libraries](#security-updates-on-ubuntu-and-debian).
-- **By hand** (a server with no internet; on a Mac, [the package](#updates-on-a-mac)): download the bundle and its `.sig` (and on Linux its
+- **By hand** (a server with no internet; on a Mac, [the package](#updates-on-a-mac) does it too): download the bundle and its `.sig` (and on Linux and a Mac its
   `.asc`) from the release, then as an administrator or root:
   ```
   lgr-server update apply lgr-server-<v>-x86_64-unknown-linux-gnu.tar.gz --sig <...>.tar.gz.sig --asc <...>.tar.gz.asc
