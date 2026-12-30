@@ -150,6 +150,7 @@ describe('the scripts of the .pkg', () => {
   it('remove the data, the account and the node key\'s secret only when they are asked to', () => {
     const script = does('uninstall.sh')
     const purge = script.indexOf('if [ "$purge" = 1 ]; then')
+    expect(purge).toBeGreaterThan(-1)
     for (const gone of ['rm -rf "$DATA"', 'security delete-generic-password -s "$LABEL.node-key"', 'dscl . -delete "/Users/$USER_NAME"']) {
       expect(script.split(gone).length, gone).toBe(2)
       expect(script.indexOf(gone), gone).toBeGreaterThan(purge)
