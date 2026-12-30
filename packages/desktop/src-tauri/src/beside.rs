@@ -60,7 +60,7 @@ pub fn offered(state: &UpdateState, running: &str, kept: Option<&str>) -> Option
 /// ⚠ Never a question for rights: `Command` is `CreateProcess`, which fails where `ShellExecute` would ask.
 pub fn start(kept: &Path, program_data: Option<PathBuf>, own: impl Iterator<Item = std::ffi::OsString>, warn: impl Fn(&str)) -> Result<(), String> {
     // ⚠ First: an X from before this block writes none, and the next installer would keep the version that failed.
-    let said = program_data.ok_or("no ProgramData".to_string()).and_then(|d| crate::till_object::in_use::say(&d, kept).map_err(|e| e.to_string()));
+    let said = program_data.ok_or("no ProgramData".to_string()).and_then(|d| crate::till_object::in_use::say(&d, kept, &installed(kept)).map_err(|e| e.to_string()));
     if let Err(e) = said {
         warn(&format!("the next installer cannot be told which version works here: {e}"));
     }
@@ -102,29 +102,6 @@ pub fn login_line(here: &Path) -> String {
 /// Whether this process runs from `previous\`.
 pub fn runs_kept() -> bool {
     cfg!(windows) && std::env::current_exe().is_ok_and(|p| installed(&p) != p)
-}
-
-/// In the plugin's place while this process runs from `previous\`.
-#[cfg(windows)]
-pub fn enable_login(name: &str) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_BINARY, REG_SZ};
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let line = wide(&login_line(&std::env::current_exe().map_err(|e| e.to_string())?));
-    let on = [2u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let set = |key: &str, kind: u32, data: *const std::ffi::c_void, len: usize| {
-        // SAFETY: both names end in NUL, and `data` is `len` bytes that outlive the call.
-        match unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), kind, data, len as u32) } {
-            0 => Ok(()),
-            e => Err(format!("error {e}")),
-        }
-    };
-    set(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", REG_SZ, line.as_ptr().cast(), line.len() * 2)?;
-    // What the Task Manager's switch says of it.
-    set(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", REG_BINARY, on.as_ptr().cast(), on.len())
-}
-#[cfg(not(windows))]
-pub fn enable_login(_: &str) -> Result<(), String> {
-    Ok(())
 }
 
 #[cfg(test)]

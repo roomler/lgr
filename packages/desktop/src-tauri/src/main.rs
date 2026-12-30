@@ -33,6 +33,7 @@ mod keystore;
 mod presence;
 mod repoint;
 mod proxy;
+mod login_item;
 mod logs;
 mod paths;
 mod settings;
@@ -250,7 +251,7 @@ fn save_settings(app: AppHandle, incoming: settings::Settings) -> Result<setting
     let mgr = app.autolaunch();
     let result = match s.autostart {
         // ⚠ Never the plugin's there: it names the program that runs.
-        true if beside::runs_kept() => beside::enable_login(&app.package_info().name),
+        true if beside::runs_kept() => login_item::enable(&app.package_info().name),
         true => mgr.enable().map_err(|e| e.to_string()),
         false => mgr.disable().map_err(|e| e.to_string()),
     };
@@ -2839,6 +2840,8 @@ fn main() {
             follow_ca_rotations(&handle);
 
             build_tray(&handle)?;
+            // FR-14.7: the uninstaller of the per-user build takes the entry with it.
+            login_item::restore(&handle);
 
             // A deep link that launched the app (Windows and Linux deliver it as an argument).
             if let Some(link) = std::env::args().find(|a| a.starts_with("lgr://")) {

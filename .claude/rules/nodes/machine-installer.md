@@ -4,6 +4,7 @@ paths:
   - "packages/desktop/src-tauri/src/till_object.rs"
   - "packages/desktop/src-tauri/src/outside.rs"
   - "packages/desktop/src-tauri/src/beside.rs"
+  - "packages/desktop/src-tauri/src/login_item.rs"
   - "packages/desktop/src-tauri/tauri.conf.json"
   - ".github/workflows/desktop-installer.yml"
   - ".github/workflows/desktop-msi.yml"
@@ -28,7 +29,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   an administrator's neither, and is refused with the way to do it (`ask.rs#could_not_ask`; read, not seen: a runner has no double click). A first install asks nobody and takes a double click.
 - ⚠ **What a cut of the power needs is flushed before X is removed** (`keep.rs#on_disk`, `RegFlushKey`), and Y's file right after it is there
   (`KeepWhole`). A file may still have its name and hold zeros: what counts as a program is asked of `keep.rs#is_program`, and in the line for
-  the next sign-in of `findstr`, never of the name alone. The runner ends `msiexec`, which loses
+  the next sign-in of `findstr`, never of the name alone (it sees the beginning: a file whose end alone is zeros starts nothing there, and Y run
+  again, or a double click in `previous\`, mends that till). The runner ends `msiexec`, which loses
   nothing that was written, so no test there goes red without it. The unit tests see the calls.
 - ⚠ **Every MSI build needs the DLL first** (`cargo build --release` in `packages/desktop/installer`, static CRT), and the release signs it BEFORE the
   bundler takes it in. `desktop-msi.yml` builds that MSI unsigned around the real shell: read it after a change of the shell's end.
@@ -60,7 +62,11 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
 - ⚠ **Never start `previous\` from a shell that runs**: an X from before B59 waits for nobody, hands over to that shell and ends. The shell starts
   itself again, and its start guard does it (`beside.rs`).
 - ⚠ **`current_exe()` may be `previous\`**: whatever is written down for a later start (the login item) takes `outside::installed` of it.
+- ⚠ **The per-user build's uninstaller takes the sign-in entry with it and leaves `settings.json`**, so a start writes the entry its settings ask for
+  where it is missing (`login_item.rs`). Never over Windows' own switch (`StartupApproved`, which outlives the entry) or a policy, and never that
+  switch itself: only a save of the settings does. What cannot be read counts as switched off. A debug build writes none.
 - ⚠ **Whoever starts the version in `previous\` writes `in_use.rs`'s file first**, an X from before this block too, which writes none itself: else
-  the next installer keeps the version that failed in its place.
+  the next installer keeps the version that failed in its place. It names two lengths, the kept file's and that of the installed one that failed:
+  it is of that failure alone, and a later version that fails is said anew.
 - ⚠ **`previous\` is changed one file at a time, never by renaming the folder**: a till that went back runs X from there.
 - ⚠ **Never run `test-installers.ps1` without `-BuildOnly` on a PC**: it installs and removes LGR Desktop for real. It refuses outside a CI runner.

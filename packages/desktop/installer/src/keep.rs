@@ -182,38 +182,72 @@ mod tests {
         let data = t.0.join("data");
         let kept = t.0.join(FOLDER).join(PROGRAM);
         let next = |version: &str, failed: bool| {
-            let did = super::keep(&t.installed(version), &t.0, version, |p| in_use::says(&data, p), on_disk).unwrap();
+            let installed = t.installed(version);
+            let did = super::keep(&installed, &t.0, version, |p| in_use::says(&data, p, &installed), on_disk).unwrap();
             if failed { undo(&t.0).map(|_| ()) } else { commit(&t.0) }.unwrap();
             did
         };
         assert_eq!(next("X, which works", false), Did::Kept);
-        // Y failed here, and the till runs X from previous\. Z comes, fails too, comes again, and so does the next one.
-        in_use::say(&data, &kept).unwrap();
-        for (version, failed) in [("Y", true), ("Y", false), ("Z", false)] {
+        // Y failed here, and the till runs X from previous\. Z's install fails, then goes through. Z fails too, and the
+        // till goes back again: the same with the next one.
+        in_use::say(&data, &kept, &t.installed("Y")).unwrap();
+        for (version, failed) in [("Y", true), ("Y", false)] {
             assert_eq!(next(version, failed), Did::Stays);
             assert_eq!(t.previous(), only("X, which works"));
         }
+        in_use::say(&data, &kept, &t.installed("Z, too")).unwrap();
+        assert_eq!(next("Z, too", false), Did::Stays);
+        assert_eq!(t.previous(), only("X, which works"));
         // The installed one is proven: it is kept from the next on.
+        in_use::say(&data, &kept, &t.installed("V is good")).unwrap();
         in_use::over(&data).unwrap();
         in_use::over(&data).unwrap();
-        assert_eq!(next("Z is good", false), Did::Kept);
-        assert_eq!(t.previous(), only("Z is good"));
+        assert_eq!(next("V is good", false), Did::Kept);
+        assert_eq!(t.previous(), only("V is good"));
+    }
+
+    /// The word is of the installed version that failed, not of every one after it.
+    #[test]
+    fn a_word_left_over_holds_no_later_version_back() {
+        let t = Till::new("left-over");
+        let data = t.0.join("data");
+        let kept = t.0.join(FOLDER).join(PROGRAM);
+        let next = |version: &str| {
+            let installed = t.installed(version);
+            let did = super::keep(&installed, &t.0, version, |p| in_use::says(&data, p, &installed), on_disk).unwrap();
+            commit(&t.0).unwrap();
+            did
+        };
+        assert_eq!(next("X"), Did::Kept);
+        in_use::say(&data, &kept, &t.installed("Y failed")).unwrap();
+        assert_eq!(next("Y failed"), Did::Stays);
+        assert_eq!(next("Z is another one"), Did::Kept);
+        assert_eq!(t.previous(), only("Z is another one"));
+        // After an install that was cut off there is no installed one, and that is said too.
+        fs::remove_file(t.0.join(PROGRAM)).unwrap();
+        in_use::say(&data, &kept, &t.0.join(PROGRAM)).unwrap();
+        assert!(in_use::says(&data, &kept, &t.0.join(PROGRAM)));
+        assert!(!in_use::says(&data, &kept, &t.installed("V")));
     }
 
     #[test]
     fn a_word_of_another_file_or_one_that_cannot_be_read_keeps_nothing() {
         let t = Till::new("stale");
         let kept = t.installed("X");
-        assert!(!in_use::says(&t.0, &kept));
-        in_use::say(&t.0, &kept).unwrap();
-        assert!(in_use::says(&t.0, &kept));
+        let failed = t.0.join("failed.exe");
+        fs::write(&failed, "Y").unwrap();
+        assert!(!in_use::says(&t.0, &kept, &failed));
+        in_use::say(&t.0, &kept, &failed).unwrap();
+        assert!(in_use::says(&t.0, &kept, &failed));
         t.installed("another version");
-        assert!(!in_use::says(&t.0, &kept));
-        for text in ["", "one", "1111111111111111111111111111111"] {
+        assert!(!in_use::says(&t.0, &kept, &failed));
+        t.installed("X");
+        // The last is right, and longer than any two lengths.
+        for text in ["", "3", "one 1", "3 1 1", "1 3", &format!("3 1{}", " ".repeat(40))] {
             fs::write(t.0.join("LGR Desktop").join("runs-previous"), text).unwrap();
-            assert!(!in_use::says(&t.0, &kept), "{text}");
+            assert!(!in_use::says(&t.0, &kept, &failed), "{text}");
         }
-        assert!(in_use::say(&t.0, &t.0.join("none")).is_err());
+        assert!(in_use::say(&t.0, &t.0.join("none"), &failed).is_err());
     }
 
     /// The folder is the shell's, and the installer reads one file in it.
@@ -223,17 +257,17 @@ mod tests {
         let t = Till::new("link");
         let kept = t.installed("X");
         let (there, here) = (t.0.join("elsewhere"), t.0.join("data"));
-        in_use::say(&there, &kept).unwrap();
-        assert!(in_use::says(&there, &kept));
+        in_use::say(&there, &kept, &kept).unwrap();
+        assert!(in_use::says(&there, &kept, &kept));
         fs::create_dir_all(&here).unwrap();
         let link = here.join("LGR Desktop");
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(there.join("LGR Desktop")).output().unwrap();
         assert!(made.status.success(), "{made:?}");
-        assert_eq!(fs::read_to_string(link.join("runs-previous")).unwrap(), "3", "the link leads there");
-        assert!(!in_use::says(&here, &kept));
+        assert_eq!(fs::read_to_string(link.join("runs-previous")).unwrap(), "3 3", "the link leads there");
+        assert!(!in_use::says(&here, &kept, &kept));
         fs::remove_dir(&link).unwrap();
         fs::create_dir_all(link.join("runs-previous")).unwrap();
-        assert!(!in_use::says(&here, &kept), "a folder in its place");
+        assert!(!in_use::says(&here, &kept, &kept), "a folder in its place");
         assert!(in_use::open(Path::new(r"\\.\NUL")).is_err(), "no file of a disk");
     }
 
@@ -396,7 +430,7 @@ mod tests {
         use windows_sys::Win32::System::{Ioctl::FSCTL_REQUEST_OPLOCK_LEVEL_1, Threading::CreateEventW, IO::{DeviceIoControl, OVERLAPPED}};
         let t = Till::new("held");
         let kept = t.installed("X");
-        in_use::say(&t.0, &kept).unwrap();
+        in_use::say(&t.0, &kept, &kept).unwrap();
         const OVERLAPPED_FILE: u32 = 0x4000_0000;
         let held = fs::File::options().read(true).custom_flags(OVERLAPPED_FILE).open(t.0.join("LGR Desktop").join("runs-previous")).unwrap();
         let mut over: OVERLAPPED = unsafe { std::mem::zeroed() };
@@ -406,11 +440,11 @@ mod tests {
         assert_eq!((asked, io::Error::last_os_error().raw_os_error()), (0, Some(997)), "it is held");
         let (said, says) = std::sync::mpsc::channel();
         let data = t.0.clone();
-        std::thread::spawn(move || said.send(in_use::says(&data, &kept)));
+        std::thread::spawn(move || said.send(in_use::says(&data, &kept, &kept)));
         let answer = says.recv_timeout(std::time::Duration::from_secs(5));
         drop(held);
         assert_eq!(answer, Ok(false), "it is read as nothing, at once");
-        assert!(in_use::says(&t.0, &t.0.join(PROGRAM)), "and is read once it is free");
+        assert!(in_use::says(&t.0, &t.0.join(PROGRAM), &t.0.join(PROGRAM)), "and is read once it is free");
     }
 
     #[test]

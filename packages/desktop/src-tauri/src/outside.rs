@@ -297,8 +297,9 @@ mod here {
         let (Some(data), Ok(program)) = (in_use::program_data(), std::env::current_exe()) else { return };
         let running = app.package_info().version.to_string();
         let state = update::load_state(app);
-        let done = if installed(&program) != program {
-            if in_use::says(&data, &program) { Ok(()) } else { in_use::say(&data, &program) }
+        let on_disk = installed(&program);
+        let done = if on_disk != program {
+            if in_use::says(&data, &program, &on_disk) { Ok(()) } else { in_use::say(&data, &program, &on_disk) }
         } else if update::same_version(&state.last_known_good, &running) && !state.on_trial(&running) {
             in_use::over(&data)
         } else {

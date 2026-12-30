@@ -206,7 +206,7 @@ pub extern "system" fn KeepPrevious(install: MSIHANDLE) -> u32 {
         drop(asking);
         // ⚠ A folder it cannot be written for is no reason to refuse the install.
         let net = net::arm(to).map_or_else(|e| format!(", and NO till starts by itself after a cut: {e}"), |()| ", with the line for a cut on the disk".into());
-        let runs = |kept: &Path| in_use::program_data().is_some_and(|dir| in_use::says(&dir, kept));
+        let runs = |kept: &Path| in_use::program_data().is_some_and(|dir| in_use::says(&dir, kept, Path::new(from)));
         match keep::keep(Path::new(from), to, by, runs, keep::on_disk) {
             Ok(keep::Did::Kept) => Ok(format!("kept {from}{net}")),
             Ok(keep::Did::Nothing) => Ok(format!("nothing to keep, no {from}")),
