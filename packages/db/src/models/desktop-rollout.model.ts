@@ -150,6 +150,8 @@ export interface IRolloutYes {
   at: Date
   /** It ends here by itself. */
   until: Date
+  /** The shell's number of the question it answers: a copy of an earlier one ends nothing (row 90). */
+  seq?: number
 }
 
 /**
@@ -364,6 +366,7 @@ const yesSchema = new Schema<IRolloutYes>(
     deviceIds: { type: [String], default: [] },
     at: { type: Date, required: true },
     until: { type: Date, required: true },
+    seq: Number,
   },
   { _id: false },
 )

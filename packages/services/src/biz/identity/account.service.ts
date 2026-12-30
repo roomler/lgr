@@ -139,21 +139,26 @@ export async function changeOwnName(identityId: unknown, input: OwnName): Promis
   const name = { firstName: input.firstName.trim(), middleName: (input.middleName ?? '').trim(), lastName: input.lastName.trim() }
   if (!name.firstName || !name.lastName) throw new IdentityError('name_required')
 
-  const identity = await Identity.findById(identityId).exec()
-  if (!identity) return null
   type Named = Partial<Record<(typeof NAME_FIELDS)[number], string | null>>
   const changedIn = (row: Named) => NAME_FIELDS.filter(f => (row[f] || '') !== name[f])
   const set = { firstName: name.firstName, lastName: name.lastName, ...(name.middleName ? { middleName: name.middleName } : {}) }
   const update = name.middleName ? { $set: set } : { $set: set, $unset: { middleName: 1 } }
 
+  // #1835: the person and their memberships at one moment, so that an admin's save beside it leaves both with one name.
   // Through the model, so `updatedAt` moves and the identity feed carries the name to the masters.
-  if (changedIn(identity).length) await Identity.updateOne({ _id: identityId }, update).exec()
   // FR-20.5: only the memberships of orgs whose home is here; a master takes its copies from the
   // identity feed. Unscoped, the write guard would refuse the fan-out after the identity changed.
   const scope = { identityId, ...(await homeScope()) }
-  const members = await User.find(scope, { orgId: 1, operatorCode: 1, firstName: 1, middleName: 1, lastName: 1 }).lean().exec()
-  const renamed = members.filter(m => changedIn(m).length)
-  if (renamed.length) await User.updateMany({ ...scope, _id: { $in: renamed.map(m => m._id) } }, update).exec()
+  const renamed = await inTransaction(async session => {
+    const identity = await Identity.findById(identityId).session(session).exec()
+    if (!identity) return null
+    if (changedIn(identity).length) await Identity.updateOne({ _id: identityId }, update, { session }).exec()
+    const members = await User.find(scope, { orgId: 1, operatorCode: 1, firstName: 1, middleName: 1, lastName: 1 }).session(session).lean().exec()
+    const others = members.filter(m => changedIn(m).length)
+    if (others.length) await User.updateMany({ ...scope, _id: { $in: others.map(m => m._id) } }, update, { session }).exec()
+    return others
+  })
+  if (!renamed) return null
   for (const m of renamed) {
     await recordAuditEntry({
       orgId: String(m.orgId),

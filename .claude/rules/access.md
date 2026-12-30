@@ -61,6 +61,13 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   role is written inside it (`planAdminIdentityEdit().write`, `writeRoleChange`), and what cannot be undone (a session
   forgotten, a mail, the trail) waits for the commit.
 
+- ⚠ **Whatever takes an active Administrator away asks `role.service#assertNotLastAdministrator` inside its own transaction** (#1835):
+  another role, switched off, deleted, and any new way. It writes the Administrator role's row (`adminChanges`), so two at once
+  meet there. Asked before the transaction alone, each still sees the other, and the organisation is left with none.
+
+- ⚠ **What switches a member off or on is told from the row read inside the transaction**, and a field the form sends back as it
+  was read is not written (`unchangedPersonFields`, #1835): else a save under way puts back a name the person changed meanwhile. A form that stood open still does.
+
 ## Adding someone who already has an account (owner, 2026-12-13)
 
 - `POST /org/:orgId/user/add-existing { email, roleId? }` (`account.service#addExistingMember`, the Users page's

@@ -1,6 +1,7 @@
 import { DesktopRollout, POSSession } from 'db/models'
 import { hubScope } from 'db/home/home'
 import { installBegan, turnFree } from './till-turn.service'
+import { yesInstalls } from './till-yes-end'
 
 const ms = (d: Date | string | number | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
 
@@ -44,7 +45,9 @@ export async function tillTurnForGate(now = Date.now()): Promise<{ held: boolean
     for (const y of r.yeses ?? []) {
       if (ms(y.until) <= now) continue
       held = true
-      latest = Math.max(latest, ms(y.at))
+      // FR-20 B59: before its `installing` none has begun: the yes ends by itself within 2 minutes, or its install does begin.
+      if (yesInstalls(y)) latest = Math.max(latest, ms(y.at))
+      else notBegun = true
     }
   }
   if (!held || notBegun) return { held, installSince: null, installSecsAgo: null }
