@@ -22,7 +22,7 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
 - ⚠ **INSTALLDIR comes from the registry of the ACCOUNT that installs** (Tauri's template), so `SameFolder` sets it to where X is, before the folders
   are settled. An X outside Program Files, or a first install there, is refused in words with nothing changed.
 - ⚠ **An immediate action has the rights of whoever started the installer**, and Windows asks for more only later. So a double click cannot ask a shell,
-  an administrator's neither, and is refused with the way to do it (`ask.rs#could_not_ask`). A first install asks nobody and takes a double click.
+  an administrator's neither, and is refused with the way to do it (`ask.rs#could_not_ask`; read, not seen: a runner has no double click). A first install asks nobody and takes a double click.
 - ⚠ **What a cut of the power needs is flushed before X is removed** (`keep.rs#on_disk`, `RegFlushKey`): the runner ends `msiexec`, which loses
   nothing that was written, so no test there goes red without it. The unit tests see the calls.
 - ⚠ **Every MSI build needs the DLL first** (`cargo build --release` in `packages/desktop/installer`, static CRT), and the release signs it BEFORE the
@@ -45,9 +45,9 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   must leave a till that runs. An installer this shell only missed (`Missed`) restarts nothing.
 - ⚠ **Files are changed or the till sells, never both, and one word decides it**: the installer's `begins` against the shell's `take_back`. A new
   action that changes anything comes after `KeepPrevious`, which says `begins` first. A word that cannot be read counts as files that change.
-- ⚠ **`ask::BEGINS` and `ask::CHANGES` are measured** (`test-installers.ps1`, "on a slow PC": 7 s to the first change and 7 s of
-  changes with 40 MB under four times the work the runner has cores for; 1 s each when idle). The first may be too short, never too long; after the
-  second a person is only told, and the till stays shut.
+- ⚠ **`ask::BEGINS` and `ask::CHANGES` are measured** (`test-installers.ps1`, "on a slow PC": 7 s to the first change and 21 s of
+  changes with 40 MB under four times the work the runner has cores for; 1 s and up to 9 s when idle, 8 of them the registry's flush).
+  The first may be too short, never too long; after the second a person is only told, and the till stays shut.
 - ⚠ **Windows goes on with an install that was cut off, with the properties it had**: `WIX_UPGRADE_DETECTED` stands again, so the shell is asked again.
   Y's own file may be there by then: with a kept program beside an `.old` or a `.first`, X is kept already and nothing is copied.
 - ⚠ **`undo` changes nothing while no program is installed**: the kept one is all that till has, and its line for the next sign-in stays too.
