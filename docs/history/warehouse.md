@@ -916,3 +916,16 @@ holder's search read every document whatever its status.
 - „Запази контрагента" names the revision too. Cancel of an edit shows the stored figures: it left the typed ones, read-only.
 - Kept before this, an entry says no revision: the movement's last edit, when it is later than the entry, tells.
 - Tests: `unit/kept-movement.test.ts`, `e2e/tests/kept-side-by-side.spec.ts`.
+
+## A movement asks for the stock of all its lines at once (#1833, FR-30.32, 2026-12-30)
+
+- Each line of the movement form sent its own request for its „Наличност": 100 for 100 lines, 10 to 17 s until the last figure,
+  70 s at 200 lines, and again for another warehouse. Several articles ticked in the product dialog went one after another.
+- `GET /warehouse/stock-level/for-lines?warehouseId=&productIds=` answers the levels of up to 200 articles in one warehouse
+  (quantity, available, and the average cost for a role that sees costs); a longer document asks in pieces and is filled once.
+  0.3 s at 100 lines, 0.6 s at 200. The list and `/by-products` answer what they did.
+- ⚠ **A line takes only the answer to the last question asked about it** (`inventory/composables/useLineStock.ts`): the form's
+  warehouse and the line's article are compared again when the answer comes. A picked line whose question was overtaken by
+  another warehouse is filled from that one's answer.
+- The other forms were counted too: none asks for stock by line (the table: FR-30, §11).
+- Tests: `unit/line-stock.test.ts`, `integration/stock-for-lines.flow.test.ts`, `e2e/tests/movement-line-stock.spec.ts`.
