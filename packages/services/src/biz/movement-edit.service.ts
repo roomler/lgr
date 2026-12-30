@@ -12,9 +12,11 @@
  *   another movement moved, one another document holds (an invoice, a bill, a till sale, a Files import, a production
  *   order), and an article costed in layers. Also one booked from an imported document (its `notes` carry the import's
  *   marker, which is also what keeps that import from booking it twice), one whose journal entry is posted or owed
- *   (revert it instead: the entry would have to be undone too), a change of warehouse on a correction that came with an
+ *   (revert it instead: the entry would have to be undone too) but a receipt, a change of warehouse on a correction that came with an
  *   inventory count, and an edit that would take a level below zero (or further below), unless the organization allows
  *   negative stock.
+ * - **A receipt's entry follows** (#1841, `postings/movement-correction`): an entry for the difference, in the edit's own
+ *   transaction, by hand as for a bill. Refused where neither the entry's day nor today is open; and by hand its day stays.
  * - **A count follows.** A correction's inventory count is made to say what the correction now says.
  * - **Its prices are taken again** (owner, 2026-12-10: `movement-prices.service`), in the edit's own write: each line
  *   holds its article's prices of now, and `pricesAt` / `pricesFrom: 'edit'` move only when a line's figures did (or
@@ -38,7 +40,10 @@ import { claimedAsRead, endedHolderRefusal, finishReleaseOf, movementHolder, typ
 import { articlePrices, priceTakeChanges, pricesAtEdit } from './movement-prices.service.js'
 import { atTheAverage, mirrorLines, type ReversalShape } from './movement-revert.service.js'
 import { belowZeroQuestion, movementComingIn } from './price-below-zero.js'
+import { bookCorrection, receiptBooksOf, shelfWorth } from './postings/movement-correction.js'
 import { postingKeyOf } from './postings/posting-rules.js'
+import { localDayOf } from './local-day.js'
+import { orgTimeZone } from './org-day.js'
 import { inTransaction } from './transaction.js'
 import { bookLines } from './warehouse.service.js'
 
@@ -50,6 +55,9 @@ export type MovementEditRefusalCode =
   | 'edit_referenced'
   | 'edit_imported'
   | 'edit_posted'
+  | 'edit_entry_day'
+  | 'edit_entry_closed'
+  | 'edit_entry_accounts'
   | 'edit_layered_costing'
   | 'edit_count_warehouse'
   | 'edit_short_stock'
@@ -111,8 +119,8 @@ export interface BookedMovementEditOptions {
   keepCosts?: boolean
   /**
    * #1365: the id of the document that booked this movement, re-booking it to follow an edit of its own lines
-   * (`document/document-stock.ts`). It may change what it holds, so its holding is no refusal; and its journal entry
-   * stays as posted, as the document's own does after an edit (`invoicing.md`, Draft+Issued Invoice Numbering).
+   * (`document/document-stock.ts`). It may change what it holds, so its holding is no refusal; and the journal entry of
+   * a dispatch or a return stays as posted, as the document's own does after an edit (`invoicing.md`, Draft+Issued Invoice Numbering).
    */
   forDocument?: string
   /** #1782: with `forDocument`, what the goods cost moved (a discount of their bill) though the lines read the same: booked again. */
@@ -195,8 +203,8 @@ async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry
   }
   // Its entry posted, or still owed (queued, failed): only a job that ran and posted nothing leaves nothing to undo.
   // Transfers and corrections never have one (`posting-rules#postsEvent`, `VALUED_MOVEMENT_TYPES`). The document's own
-  // re-booking is not refused: its entry stays as posted, as the document's does.
-  if (itsDocument) return null
+  // re-booking is not refused: its entry stays as posted, as the document's does. A receipt's is corrected (#1841).
+  if (itsDocument || m.type === 'receipt') return null
   const job: any = await PostingJob.findOne(
     { orgId, postingKey: postingKeyOf({ event: 'stock.movement.confirmed', movementId: String(m.id) }) }, { state: 1, journalEntryId: 1 }, { session },
   ).lean().exec()
@@ -367,6 +375,18 @@ export async function editBookedMovement(
       if (below) throw new MovementEditError(409, below.code, below.message, { movementNumber, belowZero: below.belowZero })
     }
 
+    // #1841: what the books hold of received goods follows the edit, or the edit is refused before anything is booked.
+    const found = restock || edit.date ? await receiptBooksOf(orgId, edit.date ? { ...original, date: new Date(edit.date) } : original, session) : null
+    if (found && 'refusal' in found && restock) throw new MovementEditError(409, found.refusal.code, found.refusal.message, found.refusal.params)
+    // Its entry stands on its day, whether a difference could be booked or not; goods without one may move.
+    if (found && ('refusal' in found || found.entry || found.owed) && edit.date) {
+      const zone = await orgTimeZone(orgId), day = localDayOf(original.date, zone)
+      if (localDayOf(new Date(edit.date), zone) !== day) {
+        throw new MovementEditError(409, 'edit_entry_day', `${movementNumber} has its journal entry of ${day}: its date stays. To receive it on another day, revert it.`, { movementNumber, day })
+      }
+    }
+    const books = found && !('refusal' in found) ? found : null
+
     if (original.inventoryCountId && sidesChanged) {
       const count: any = await InventoryCount.findOne({ _id: original.inventoryCountId, orgId }, { countNumber: 1 }, { session }).lean().exec()
       const countNumber = String(count?.countNumber ?? '')
@@ -375,6 +395,7 @@ export async function editBookedMovement(
 
     let booked: Awaited<ReturnType<typeof bookLines>> | null = null
     let before = new Map<string, number>()
+    let shelfMoved = 0
     if (restock) {
       const productIds = [...new Set([...original.lines, ...lines].map(l => String(l.productId)))]
       // Layers would have to be put back one by one, at their own costs: only the average is (all organizations are WAC).
@@ -387,6 +408,7 @@ export async function editBookedMovement(
 
       const warehouseIds = [...new Set([original.fromWarehouseId, original.toWarehouseId, from, to].filter(Boolean).map(String))]
       before = await levelsOf(orgId, warehouseIds, productIds, session)
+      const worth = books ? await shelfWorth(orgId, warehouseIds, productIds, session) : 0
 
       // The old lines back: what `bookLines` booked, inverted. The warehouses whose stock they moved swap sides and the
       // lines go back at the costs they moved at (`mirrorLines`, `reversalOf` set for `restoreAverage`). For a movement
@@ -415,6 +437,7 @@ export async function editBookedMovement(
         booked.lines = keepFound(booked.lines, original)
         await taken.settle({ lines: booked.lines })
       }
+      if (books) shelfMoved = await shelfWorth(orgId, warehouseIds, productIds, session) - worth
 
       if (!mayGoNegative) {
         const after = await levelsOf(orgId, warehouseIds, productIds, session)
@@ -476,11 +499,13 @@ export async function editBookedMovement(
     if (!saved) throw new MovementEditError(409, 'movement_changed', `${movementNumber} was changed a moment ago: open it again`, { movementNumber })
 
     const countId = booked && original.inventoryCountId ? await followCount(orgId, original, lines, before, session) : null
-    return { original, saved, countId, repriced: taken.changed ? taken.repriced : null }
+    const entered = booked && books ? await bookCorrection(orgId, books, original, saved, shelfMoved, userId, session) : null
+    return { original, saved, countId, entered, repriced: taken.changed ? taken.repriced : null }
   })
   if (!done) return null
 
-  const { original, saved, countId, repriced } = done
+  const { original, saved, countId, entered, repriced } = done
+  entered?.()
   // Prices taken again: when and on what, before and after, and how many lines changed (never the figures).
   const prices = repriced === null ? [] : priceTakeChanges(original, saved, repriced)
   createAuditEntry({

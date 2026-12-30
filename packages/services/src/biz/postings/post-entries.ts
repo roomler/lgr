@@ -19,10 +19,12 @@ import {
   createMovementReversalEntry,
   createMovementValuationEntry,
   createPOSSessionJournalEntry,
+  createReversalEntry,
 } from '../auto-journal.service.js'
 import { loadPosRows } from '../cash-register/pos-union.js'
 import { postingKeyOf, postingSettingsOf } from './posting-rules.js'
-import { worthMoreThan } from '../average-history.js'
+import { linesWorth, worthMoreThan } from '../average-history.js'
+import { correctedBeyond, correctionsOf } from './movement-correction.js'
 import type { IStockMovement } from 'dal/entities'
 
 /** The entry that already holds this posting key, if any. */
@@ -259,14 +261,25 @@ async function postMovementReversal(payload: { orgId: string; postingKey?: strin
   const r = getRepos()
   const originalId = String(reversal.reversalOf)
   const original = await r.stockMovements.findByIdInOrg(originalId, payload.orgId, { select: ['journalEntryId', 'toWarehouseId', 'lines'] })
-  const more = original ? worthMoreThan(original, reversal) : 0
+  // #1841: less what the shelf had not taken of its corrections. Goods below zero in value count the other way round.
+  const beyond = original ? await correctedBeyond(payload.orgId, originalId) : 0
+  const more = original ? worthMoreThan(original, reversal) - beyond * (linesWorth(original) < 0 ? -1 : 1) : 0
   const postingKey = postingKeyOf({ event: 'stock.movement.confirmed', movementId: originalId })
   // #1827: the two come to nothing only where the goods left at what they came in at. Else the original's is made first.
-  const entryId = original?.journalEntryId ?? await postedAs(payload.orgId, postingKey)
+  const own = original?.journalEntryId ?? await postedAs(payload.orgId, postingKey)
+  const corrections = own ? await correctionsOf(payload.orgId, String(own)) : []
+  const entryId = own
     ?? (Math.abs(more) >= 0.005 ? await postMovementValuation({ orgId: payload.orgId, movementId: originalId, postingKey }) : null)
   if (!entryId) return null
   const entry = await r.journalEntries.findByIdInOrg(String(entryId), payload.orgId)
   if (!entry) return null
+  // #1841: each of its corrections is undone by a reversal of its own, before the entry's, whose key says all is done.
+  for (const correction of corrections) {
+    await createReversalEntry(payload.orgId, correction, {
+      date: reversal.date ?? new Date(), description: `Reversal of ${correction.entryNumber}: ${reversal.movementNumber}`,
+      sourceModule: 'warehouse', sourceId: reversal.id, createdBy: reversal.createdBy,
+    }, r, { postingKey: `${postingKeyOf({ event: 'stock.movement.confirmed', movementId: reversal.id })}:${correction.id}` })
+  }
   const je = await createMovementReversalEntry(payload.orgId, { ...reversal, more }, entry, r, { postingKey: payload.postingKey })
   if (!je) return null
   createAuditEntry({

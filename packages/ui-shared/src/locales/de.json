@@ -1160,7 +1160,7 @@
           "period_closed": "{count} automatischer Buchungssatz wartet als Entwurf: seine Buchungsperiode ist abgeschlossen. Buchen Sie ihn, sobald sie wieder offen ist, oder datieren Sie ihn in eine offene. | {count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
           "unbalanced": "{count} automatischer Buchungssatz wartet als Entwurf: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn. | {count} automatische Buchungssätze warten als Entwürfe: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn.",
           "ready": "{count} automatischer Buchungssatz wurde berichtigt und kann gebucht werden. | {count} automatische Buchungssätze wurden berichtigt und können gebucht werden.",
-          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
+          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert oder berichtigt einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert oder berichtigt einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
         },
         "show": "Anzeigen",
         "hide": "Ausblenden",
@@ -1199,7 +1199,7 @@
           "ready": "Berichtigt und bereit zum Buchen.",
           "correctLines": "Die Zeilen des Belegs ergeben nicht seinen Gesamtbetrag: prüfen Sie den Beleg, berichtigen Sie die Zeilen dieses Buchungssatzes und buchen Sie ihn.",
           "voidOriginal": "Er storniert {entry}, der auch nicht ausgeglichen ist: stornieren Sie stattdessen diesen.",
-          "original_held": "Er storniert {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen."
+          "original_held": "Er storniert oder berichtigt {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen."
         }
       }
     },
@@ -4578,6 +4578,9 @@
       "edit_referenced": "{movementNumber} gehört zu {document}: Ändern Sie es dort, mit seinem Beleg.",
       "edit_imported": "{movementNumber} wurde aus dem importierten Beleg {document} gebucht: Korrigieren Sie ihn an der Quelle.",
       "edit_posted": "{movementNumber} hat seine Journalbuchung: Nehmen Sie es stattdessen zurück, das nimmt auch die Buchung zurück.",
+      "edit_entry_day": "{movementNumber} hat seine Journalbuchung vom {day}: Das Datum bleibt. Um den Eingang an einem anderen Tag zu buchen, nehmen Sie ihn zurück.",
+      "edit_entry_closed": "{movementNumber} hat seine Journalbuchung vom {day}. Die Bücher dieses Tages und von heute sind geschlossen, daher kann die Differenz nicht gebucht werden: Öffnen Sie zuerst eine der beiden Perioden. Es wurde nichts geändert.",
+      "edit_entry_accounts": "{movementNumber} hat seine Journalbuchung {entryNumber}, und es sind keine Bestandskonten festgelegt, auf die die Differenz gebucht werden kann: Legen Sie sie zuerst in den Buchhaltungseinstellungen fest. Es wurde nichts geändert.",
       "edit_layered_costing": "„{product}“ ({sku}) wird nach {method} bewertet: Eine Bearbeitung stellt nur einen Durchschnittspreis wieder her. Nichts wurde geändert.",
       "edit_count_warehouse": "{movementNumber} ist mit der Inventur {countNumber} entstanden: Sein Lager bleibt, wie es ist.",
       "cost_unknown": "Die Kosten von „{product}“ ({sku}) sind nicht bekannt, daher wurde nichts gespeichert. Bitten Sie jemanden, dessen Rolle Kosten sieht, den Einkaufspreis oder diese Bewegung einzugeben.",

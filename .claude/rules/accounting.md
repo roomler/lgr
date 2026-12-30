@@ -33,6 +33,7 @@ Why each one exists, and what was built around it: [`docs/history/accounting.md`
 | Part | What is in it | Loads with |
 |---|---|---|
 | [`accounting/books-home.md`](accounting/books-home.md) | a split whose home is no store: a store's share kept by the home, the books taken out of a store, the switch and the way back; payroll in the split's home, and what a books org's test copy leaves out | the payroll import, `org-clone/policy.ts`, `link-books`, `books-out`, `books-proof`, `books-held` |
+| [`accounting/stock-entries.md`](accounting/stock-entries.md) | the stock entry of received goods, corrected with them (#1841) | the movement's edit and revert, `postings/` |
 
 ## Personal data is sealed (FR-25 §3.12)
 

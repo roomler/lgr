@@ -176,13 +176,26 @@ export class ReversalStandsError extends JournalEntryRefusedError {
 export const RETIRED = 'retired:'
 
 /**
+ * #1841: the posting key of an entry that corrects a receipt's stock entry, before the entry's id and the movement's revision
+ * (`postings/movement-correction.ts`).
+ */
+export const CORRECTED = 'corrected:'
+
+/**
  * #1467: the reversals of an entry, by each link a reversal carries: `reverses` (#1467, on every reversal
  * `createReversalEntry` makes), `heldBack.originalId` (one held for a held original before #1467) and the key of a
- * withdrawn payment's (`retired:<id>`). Each branch names the org, so each reads its own index.
+ * withdrawn payment's (`retired:<id>`). Each branch names the org, so each reads its own index. #1841: and the entries that
+ * correct it, which go the way it goes too. ⚠ They are not told by `reversedIdOf`: each stands in the books beside it.
  */
 const reversalsOf = (orgId: string, originalId: string): Filter<IJournalEntry> => ({
-  $or: [{ orgId, reverses: originalId }, { orgId, 'heldBack.originalId': originalId }, { orgId, postingKey: `${RETIRED}${originalId}` }],
-})
+  $or: [{ orgId, reverses: originalId }, { orgId, 'heldBack.originalId': originalId }, { orgId, postingKey: `${RETIRED}${originalId}` },
+    { orgId, ...correctionsFor(originalId) }],
+} as Filter<IJournalEntry>)
+/** The entries that correct this one. */
+export const correctionsFor = (id: string): Record<string, unknown> => ({ postingKey: { $regex: `^${CORRECTED}${id}:` } })
+const corrects = (entry: Pick<IJournalEntry, 'postingKey'>): boolean => String(entry.postingKey ?? '').startsWith(CORRECTED)
+/** The id of the entry this one corrects, or undefined when it is no correction. */
+const correctedIdOf = (entry: Pick<IJournalEntry, 'postingKey'>): string | undefined => corrects(entry) ? entry.postingKey!.slice(CORRECTED.length).split(':')[0] : undefined
 /**
  * #1465: the reversals held for an entry, which go the way it goes (#1467: of either kind, `original_held` or a withdrawn
  * payment's held `period_closed`). A draft deleted or voided, or an entry voided, is out of the books for good, and its
@@ -195,6 +208,8 @@ const VOIDED: Partial<IJournalEntry> = { status: 'voided' }
 /** The id of the entry a reversal reverses, by whichever link it carries (`reversalsOf`), or undefined when it is none. */
 export function reversedIdOf(entry: Pick<IJournalEntry, 'reverses' | 'heldBack' | 'postingKey'>): string | undefined {
   const key = String(entry.postingKey ?? '')
+  // #1841: a correction held with its entry names it as a held reversal does, and is none.
+  if (corrects(entry)) return undefined
   const id = entry.reverses ?? entry.heldBack?.originalId ?? (key.startsWith(RETIRED) ? key.slice(RETIRED.length) : undefined)
   return id ? String(id) : undefined
 }
@@ -218,14 +233,17 @@ async function unpostBalancesIn(entry: IJournalEntry, session: ClientSession, r:
  * posted ones voided.
  */
 async function reversalsGoWithIn(entry: IJournalEntry, session: ClientSession, r: RepositoryRegistry): Promise<IJournalEntry[]> {
+  // #1841: an entry that corrects this one may be undone by a reversal of its own, which goes with it.
+  const corrections = await r.journalEntries.findMany({ orgId: entry.orgId, status: { $ne: 'voided' }, ...correctionsFor(entry.id) } as Filter<IJournalEntry>, undefined, { session })
   await r.journalEntries.updateMany(heldFor(entry.orgId, entry.id), VOIDED, { session })
   const posted = await r.journalEntries.findMany({ status: 'posted', ...reversalsOf(entry.orgId, entry.id) }, undefined, { session })
   for (const reversal of posted) {
     const closed = await closedPeriodReason(entry.orgId, reversal.date, r)
-    if (closed) throw new PeriodClosedError(`${entry.entryNumber} is undone by its reversal ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: ${closed}`)
+    if (closed) throw new PeriodClosedError(`${entry.entryNumber} is ${corrects(reversal) ? 'corrected by' : 'undone by its reversal'} ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: ${closed}`)
     const voided = await r.journalEntries.updateInOrg(reversal.id, entry.orgId, VOIDED, { status: 'posted' }, { session })
     if (voided) await unpostBalancesIn(reversal, session, r)
   }
+  for (const correction of corrections) posted.push(...await reversalsGoWithIn(correction, session, r))
   return posted
 }
 
@@ -274,10 +292,12 @@ export async function deleteDraftEntry(orgId: string, entryId: string, repos?: R
     }
     const posted = await r.journalEntries.findOne({ status: 'posted', ...reversalsOf(orgId, entryId) }, { session })
     if (posted) {
+      if (corrects(posted)) throw new ReversalStandsError(`${entry.entryNumber} is corrected by ${posted.entryNumber}, which is posted: post ${entry.entryNumber} too, or void ${posted.entryNumber} first.`)
       throw new ReversalStandsError(`${entry.entryNumber} is undone by its reversal ${posted.entryNumber}, which is posted: post ${entry.entryNumber}, which ${posted.entryNumber} then undoes, or void ${posted.entryNumber} first.`)
     }
+    const corrections = await r.journalEntries.findMany({ orgId, status: 'draft', ...correctionsFor(entryId) } as Filter<IJournalEntry>, undefined, { session })
     const deleted = await r.journalEntries.deleteInOrg(entryId, orgId, { status: 'draft' }, { session })
-    if (deleted) await r.journalEntries.deleteMany(heldFor(orgId, entryId), { session })
+    if (deleted) for (const id of [entryId, ...corrections.map(c => c.id)]) await r.journalEntries.deleteMany(heldFor(orgId, id), { session })
     return deleted
   })
 }
@@ -378,29 +398,30 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
   if (closed) throw new PeriodClosedError(closed)
   // #1459: a reversal held for its original waits until the original is posted. #1467 mend: any reversal, by any link
   // (`reversedIdOf`), held or a plain draft: posted first, it undid in the books what was not in them (a receipt's
-  // inventory reverted, then the original deleted: −10).
-  const originalId = reversedIdOf(entry)
+  // inventory reverted, then the original deleted: −10). #1841: and a correction, which changes what is not in them yet.
+  const originalId = reversedIdOf(entry) ?? correctedIdOf(entry)
   if (originalId) {
+    const does = corrects(entry) ? 'corrects' : 'reverses'
     const original = await r.journalEntries.findByIdInOrg(originalId, entry.orgId)
     if (original?.status !== 'posted') {
       const name = original?.entryNumber ?? 'an entry'
       throw new OriginalHeldError(original?.status === 'voided'
-        ? `This entry reverses ${name}, which is voided: there is nothing in the books for it to undo.`
-        : `This entry reverses ${name}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
+        ? `This entry ${does} ${name}, which is voided: there is nothing in the books for it to ${corrects(entry) ? 'correct' : 'undo'}.`
+        : `This entry ${does} ${name}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
     }
     // #1465: and after it. The original, a draft until now, may have been dated again; days in the org's zone, as the
     // reports read both.
     const zone = zoneOrBulgarian((await r.orgs.findById(entry.orgId))?.settings?.timezone)
     const [its, theirs] = [localDayOf(entry.date, zone), localDayOf(original.date, zone)]
     if (theirs > its) {
-      throw new ReversalBeforeOriginalError(`This entry reverses ${original.entryNumber}, dated ${theirs}, after this entry's ${its}: date this entry ${theirs} or later, then post it.`)
+      throw new ReversalBeforeOriginalError(`This entry ${does} ${original.entryNumber}, dated ${theirs}, after this entry's ${its}: date this entry ${theirs} or later, then post it.`)
     }
   }
 
   // Claimed before the balances move: of two posts at once, one moves them and the other is refused. An automatic
   // posting held as a draft (`heldBack`) is held no more. #1467: a reversal held for its original before `reverses` was
   // written keeps the link `heldBack` held, so its original's void still sees it posted.
-  const original = entry.heldBack?.code === 'original_held' && !entry.reverses ? entry.heldBack.originalId : undefined
+  const original = entry.heldBack?.code === 'original_held' && !entry.reverses && !corrects(entry) ? entry.heldBack.originalId : undefined
   const updated = await r.journalEntries.updateInOrg(entryId, entry.orgId, {
     status: 'posted',
     postedBy: userId,
@@ -434,7 +455,7 @@ export async function voidJournalEntry(entryId: string, repos?: RepositoryRegist
   if (closed) {
     const reversal = await r.journalEntries.findOne({ status: 'posted', ...reversalsOf(entry.orgId, entry.id) })
     throw new PeriodClosedError(reversal
-      ? `${entry.entryNumber} and its reversal ${reversal.entryNumber}, which goes with it, are voided together, and ${entry.entryNumber}'s books are closed: ${closed}`
+      ? `${entry.entryNumber} and ${corrects(reversal) ? 'its correction' : 'its reversal'} ${reversal.entryNumber}, which goes with it, are voided together, and ${entry.entryNumber}'s books are closed: ${closed}`
       : closed)
   }
 

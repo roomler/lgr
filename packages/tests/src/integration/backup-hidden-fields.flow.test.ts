@@ -52,7 +52,8 @@ describe('a backup and what no read shows', () => {
     const hidden = Object.fromEntries(tenantCollections().map(name => [name, bundledHiddenPaths(name)] as const).filter(([, paths]) => paths.length))
     // ⚠ A secret must not come in here: keep its model out of a bundle (`bundleExclusion`).
     // A bill's `recostDue` (#1789) goes with it: the stock beside it in the bundle still waits for that re-booking.
-    expect(hidden).toEqual({ DocFile: ['committedContactId'], Invoice: ['lines.unitCost', 'recostDue'] })
+    // A receipt's `correctedBeyond` (#1841) too: without it a void after the restore takes too much out of the books.
+    expect(hidden).toEqual({ DocFile: ['committedContactId'], Invoice: ['lines.unitCost', 'recostDue'], StockMovement: ['correctedBeyond'] })
   })
 
   it('a restore in Replace leaves the cost of each line, and the supplier a file was booked with', async () => {

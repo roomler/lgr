@@ -228,7 +228,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 ## Editing a booked movement (2026-12-08)
 
 `PUT /:id` on a completed movement (`services/biz/movement-edit.service.ts`) changes it in place and books it again
-under its own number: no mirror document, no event, no journal entry. The audit row (`update`, its lines as
+under its own number: no mirror document, no event, and no journal entry but a receipt's correction (#1841, `accounting/stock-entries.md`). The audit row (`update`, its lines as
 `SKU qty @ cost`) is the history.
 
 - ⚠ **The undo is the inverse of what `bookLines` booked, never of what the type says**: the TRACKED sides
@@ -246,7 +246,8 @@ under its own number: no mirror document, no event, no journal entry. The audit 
 - ⚠ **What it refuses, and why**: held by a document (`movementHolderOf`, the revert's list), except by the document that
   booked it re-booking it to follow its own edit (`forDocument`, #1365: `invoicing/stock-links.md`); an import's marker in
   `notes` (`stokrazp:` …: the import's idempotency key, and the books pair receipts by it); a journal entry posted or
-  owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back); layered
+  owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back), but a receipt's,
+  which is corrected and whose day then stays (`edit_entry_day`, #1841); layered
   costing; a reversal, a reverted movement, `recordOnly`; no lines (revert instead); a count-linked correction's
   warehouse. Transfers and corrections never have a posting job (`VALUED_MOVEMENT_TYPES`).
 - ⚠ **Its date stays in its number's year** (#1406, `invoicing/numbering.md`): the PUT refuses a date in another year
