@@ -233,7 +233,7 @@ that follows, a word of its status that the block "The restart that follows" add
 leaves the version unconfirmed until that restart, and a supervisor that does not know it would
 make the night's restart in place and bring the version before's API back under a pointer that
 names the new one. Under a supervisor that does not say the word, the helper switches by a restart,
-as today (row 86).
+as today (row 86). The word is `restartThatFollows: true` at the top of its status (`updates.rs#RESTART_THAT_FOLLOWS`).
 
 **Turned down:**
 - **Passing the listening socket from the old service's process to the new one.** On Linux the
@@ -620,6 +620,11 @@ for that version. The supervisor's answer to the helper's ask of the gate (`upda
 gates. The block "The helper switches by handover, and goes back by it" builds the two gates (its
 step 4), after "The turn", which builds the question of a till that holds the turn in today's gate
 (row 95).
+
+Built (FR-20.137): the two gates, the wake, and the kind in the update state (`updates.rs#Gates`, `#wake_gate`,
+`helper.rs#choose`). The supervisor has the second gate only once it says that it knows the restart that follows, so
+until that block there is today's gate alone. One shut for too little memory wakes nobody: the restart's gate does, and the
+helper that is then woken writes the version as a restart.
 
 FR-20.20 says an update installs "never while a POS session is open", and that a switch is "a
 pointer change and a service restart". A handover keeps both for the restart and changes both for

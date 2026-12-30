@@ -1,0 +1,30 @@
+---
+paths:
+  - "packages/server/src/{updates,helper,install,night_restart}.rs"
+  - "packages/server/release.json"
+  - "packages/tests/src/unit/supervisor-api-talk.test.ts"
+---
+
+# Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: A switch by a handover or by a restart
+
+Part of [`nodes.md`](../nodes.md), the rule of its area: how the helper chooses the kind of a switch, the two gates and the wake (FR-20.137, B53)
+Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md), "The kind of a switch, and a gate for each".
+
+- ⚠ **A handover is chosen only under a supervisor whose status says `restartThatFollows: true`** (`updates.rs#RESTART_THAT_FOLLOWS`,
+  asked by `helper.rs#choose`, first and at every look). Without that restart the version is never confirmed, and no newer one
+  installs. B54 adds the word with the restart, in one change, and turns round the test that says no supervisor has it.
+- ⚠ **Without the word nothing is written and nothing is new**: one gate, the wake at it, `update-gate`'s answer and the update
+  state's bytes as they were. A new question of a gate, or a new field of the state, stands behind the word too.
+- ⚠ **`gate` in the supervisor's answer is the restart's for good**, and the handover's is `handover`: a helper from before it reads
+  `gate` and restarts at it. Never put the two into one.
+- ⚠ **A kind is asked its own gate and no other** (`helper.rs#gate_of_its_kind`, `updates.rs#wake_gate`): a version chosen for a restart and
+  switched at the handover's gate would restart the server under an open till.
+- ⚠ **Memory is the last question of the handover's gate.** Refused for it, the version is written as a restart: a refusal said before
+  the other answers would turn a version into a restart because a till was printing.
+- ⚠ **A restart, once written, stays the version's kind.** The supervisor wakes for that gate alone, so a kind that changed at each
+  look would wake for one gate and ask the other.
+- ⚠ **`UpdateState.preparing` holds no list of words** (`handover: bool`): a word an older helper does not know makes the whole state
+  unreadable to it, and that helper is the one that goes back.
+- ⚠ **`oldestSupervisor` and `oldestApi` are set by hand** (`packages/server/release.json`), each raised only by a change that an older one
+  does not understand. `unit/supervisor-api-talk.test.ts` fails when what the two say to each other changes, and says what to ask.
+  Too new costs a restart; too old, a handover that fails in a shop.

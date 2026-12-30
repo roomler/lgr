@@ -1250,16 +1250,8 @@ impl Supervisor {
         if slot.hands_over() {
             return Err("a handover runs".into());
         }
-        let pid = self.children.lock().unwrap().iter().find_map(|k| {
-            let s = k.status.lock().unwrap();
-            (s.name == API_CHILD && s.state == State::Running).then_some(s.pid).flatten()
-        });
         let attempt = |why: String| (crate::standby::Fault::Attempt, why);
-        let started = pid.ok_or_else(|| attempt("the API does not run".into())).and_then(|pid| {
-            let (free, api) = memory(pid);
-            crate::standby::enough_memory(free, api).map_err(attempt)?;
-            crate::standby::Handle::start(plan, limits)
-        });
+        let started = self.room_beside(memory).map_err(attempt).and_then(|()| crate::standby::Handle::start(plan, limits));
         match started {
             Ok(handle) => {
                 (slot.handle, slot.refused) = (Some(handle), None);
@@ -1271,6 +1263,22 @@ impl Supervisor {
                 Err(why)
             }
         }
+    }
+
+    /// Whether the memory lets another version's API start beside the one that runs, and if not why.
+    fn room_beside(&self, memory: impl Fn(u32) -> (Option<u64>, Option<u64>)) -> Result<(), String> {
+        let pid = self.children.lock().unwrap().iter().find_map(|k| {
+            let s = k.status.lock().unwrap();
+            (s.name == API_CHILD && s.state == State::Running).then_some(s.pid).flatten()
+        });
+        let (free, api) = memory(pid.ok_or("the API does not run")?);
+        crate::standby::enough_memory(free, api)
+    }
+
+    /// FR-20.137: what the handover's gate asks of this machine, or `None` while this supervisor does not say that it
+    /// knows the restart that follows: there is one gate then, today's. Read from its own status, which the helper reads too.
+    pub fn second_api(&self) -> Option<Result<(), String>> {
+        (self.status()[crate::updates::RESTART_THAT_FOLLOWS] == true).then(|| self.room_beside(|pid| (crate::preflight::free_ram(), crate::preflight::used_by(pid))))
     }
 
     /// FR-20.127: [`Supervisor::start_standby`] for a handover: none begins while a move of an organization is in work.
@@ -1461,11 +1469,11 @@ impl Supervisor {
                         // A network call (a node token) and the API's status: off this loop too.
                         Request::UpdateContext => {
                             let updates = self.updates.lock().unwrap().clone();
-                            let api = self.api_control();
+                            let (api, second) = (self.api_control(), self.second_api());
                             match updates {
                                 Some(u) => {
                                     tokio::spawn(async move {
-                                        let _ = reply.send(u.context(api).await);
+                                        let _ = reply.send(u.context(api, second).await);
                                     });
                                 }
                                 None => { let _ = reply.send(Response::error("this server takes no updates until it is registered and started")); }
@@ -1475,11 +1483,11 @@ impl Supervisor {
                         // seconds: off this loop as well.
                         Request::UpdateGate => {
                             let updates = self.updates.lock().unwrap().clone();
-                            let api = self.api_control();
+                            let (api, second) = (self.api_control(), self.second_api());
                             match updates {
                                 Some(u) => {
                                     tokio::spawn(async move {
-                                        let _ = reply.send(u.gate_answer(api).await);
+                                        let _ = reply.send(u.gate_answer(api, second).await);
                                     });
                                 }
                                 None => { let _ = reply.send(Response::error("this server takes no updates until it is registered and started")); }
