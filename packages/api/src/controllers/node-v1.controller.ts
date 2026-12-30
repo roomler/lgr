@@ -11,7 +11,7 @@ import { documentJob, startDocumentJob } from 'services/biz/relay/documents-rela
 import { relayVatLookup } from 'services/biz/relay/vat-relay.service'
 import { proposeInvite, revokeInvite } from 'services/biz/relay/invite-relay.service'
 import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-join.service'
-import { ServerReleaseError, offeredTo, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
+import { ServerReleaseError, askerOf, offeredTo, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
 import { OnpremCredentialError, cloudSealStatement, credentialChangesFor, receiveCredentials } from 'services/biz/identity/onprem-credentials.service'
@@ -182,12 +182,14 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    * which a human promotes): per target its update bundle, with the minisign and GPG signatures and
    * the digest beside it. 204: nothing offered. ⚠ Not a trust boundary: the master checks every byte
    * against keys built into its own package, and never takes a version older than its own.
+   * FR-20.149: a Mac is offered its own build alone, and no other server hears of it.
    */
   .get('/server-release', async ({ set, status, request }: any) => {
     const version = config.serverRelease.version
     try {
       // FR-20.126 (B47): a release that needs a desktop app, only to a master that reads that line.
-      const offer = version && offeredTo(request.headers.get('user-agent')) ? await serverReleaseOffer(version) : null
+      const agent = request.headers.get('user-agent')
+      const offer = version && offeredTo(agent) ? await serverReleaseOffer(version, { asker: askerOf(agent) }) : null
       if (offer) return offer
       set.status = 204
       return ''
