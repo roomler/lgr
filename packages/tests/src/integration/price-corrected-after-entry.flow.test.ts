@@ -337,6 +337,16 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
       expect(await seen(z)).toEqual([250, 250, 'd50'])
       await clean()
 
+      // Entries are posted by themselves here, but this one was a draft a person took out: it comes back as one.
+      const h = await shop({ stock: 100 })
+      const k = await receive(h, kind, [[10, 30]])
+      await settle(h)
+      await JournalEntry.updateOne({ orgId: h.org._id, sourceId: k.id }, { $set: { status: 'draft' } })
+      await drop(h)
+      ok(await k.correct([10, 3]))
+      expect(await seen(h)).toEqual([230, 230, 'd30'])
+      await clean()
+
       // Deleted and never corrected: voided, as before.
       const n = await shop({ stock: 100, autoPost: false })
       const g = await receive(n, kind, [[10, 30]])
@@ -414,6 +424,9 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
       if (held) await JournalEntry.updateMany({ orgId: w.org._id }, { $set: { heldBack: { code: 'period_closed', reason: 'x', at: new Date() } } })
       ok(await r.correct([10, 3]))
       const [first, second] = (await entries(w)).map(e => String(e._id))
+      // A draft of its own: taken out alone, its entry stays.
+      ok(await r.correct([10, 4]))
+      expect(await deleteDraftEntry(w.orgId, String((await entries(w))[2]._id))).toBe(true)
       const early: any = await captureRejection(postJournalEntry(second!, String(w.user._id)))
       expect([early?.code, early?.message]).toEqual(['original_held', expect.stringContaining('This entry corrects ')])
       await postJournalEntry(first!, String(w.user._id))
@@ -429,16 +442,16 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
 
   it('⚠ in any order of receipts, corrections, sales and voids, the account follows the shelf', async () => {
     let seed = 1841
-    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
-    // D1: every other time one article on two lines, each at its own price.
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    // Every other time one article on two lines, each at its own price: with part sold, the second finds what never was.
     const split = (q: number, price: number): Array<[number, number]> => {
       const first = q > 1 && rnd(2) ? 1 + rnd(q - 1) : 0
       return first ? [[first, (1 + rnd(3000)) / 100], [q - first, price]] : [[q, price]]
     }
-    for (let run = 0; run < 4; run++) {
-      const w = await shop({ stock: 50 })
+    for (let run = 0; run < 6; run++) {
+      const stock = run % 2 ? 50 : 0, w = await shop({ stock })
       const live: Array<Awaited<ReturnType<typeof receive>> & { q: number }> = []
-      let held = 50
+      let held = stock
       for (let step = 0; step < 22; step++) {
         const what = rnd(10), price = (1 + rnd(3000)) / 100
         if (what < 3 || !live.length) {
