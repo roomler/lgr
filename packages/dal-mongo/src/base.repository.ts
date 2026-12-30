@@ -252,6 +252,8 @@ export class MongoRepository<T extends BaseEntity> implements IBatchRepository<T
       const { orgId: _o, _id: _i, ...rest } = (data ?? {}) as any
       // A removed field is never set in the same write (Mongo refuses the conflict), and never a structural one.
       const unset = (opts.unset ?? []).filter(k => k && !k.startsWith('$') && !['orgId', '_id', 'id'].includes(k))
+      // #1832: active again, so the day it was switched off goes, on every list. A caller that says that day itself decides.
+      if (rest.isActive === true && !('deactivatedAt' in rest) && !unset.includes('deactivatedAt') && this.model.schema.path('deactivatedAt')) unset.push('deactivatedAt')
       for (const k of unset) delete rest[k]
       const mongoData: Record<string, unknown> = { $set: toDocument(rest) }
       if (unset.length) mongoData.$unset = Object.fromEntries(unset.map(k => [k, 1]))

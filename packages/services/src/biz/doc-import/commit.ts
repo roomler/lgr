@@ -6,6 +6,7 @@
  * one failed and why. That was the single biggest gap in the old batch importer, which
  * collected per-item errors into an array nothing ever read.
  */
+import { errorWords } from '../duplicate-words.js'
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { seesCosts } from 'config/access'
 import { grantOf } from '../access/evaluate.js'
@@ -316,7 +317,7 @@ export async function commitDocuments(
       const run = (hold?: Hold) => commitOne(orgId, by, target, item, costs, async (session) => { await hold?.(session); await alsoHeld?.(session) })
       out.push(key ? await withImportClaim(orgId, key, run) : await run())
     } catch (e: any) {
-      out.push({ fileId: items[i].fileId, ok: false, ...(e instanceof ImportBusyError ? { code: e.code } : {}), error: String(e?.message || e) })
+      out.push({ fileId: items[i].fileId, ok: false, ...(e instanceof ImportBusyError ? { code: e.code } : {}), error: errorWords(e) })
     }
   }
   await onProgress?.(items.length, items.length, 'Commit complete')

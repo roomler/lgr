@@ -1,3 +1,4 @@
+import { errorWords } from '../duplicate-words.js'
 import { stornoDeliveriesOfDocument } from '../deliveries/delivery.service.js'
 import { DocFile, Invoice, StockMovement, Product, StockLevel } from 'db/models'
 import { getRepos } from '../../context.js'
@@ -410,7 +411,7 @@ export async function deleteDocFiles(
         })
       })
     } catch (e: any) {
-      warnings.push(e instanceof DocFileBusyError || e instanceof DocClaimLostError ? e.message : `${planned.docNumber}: ${String(e?.message || e)}`)
+      warnings.push(e instanceof DocFileBusyError || e instanceof DocClaimLostError ? e.message : `${planned.docNumber}: ${errorWords(e)}`)
     } finally {
       onProgress?.(++done, plans.length, planned.docNumber)
     }

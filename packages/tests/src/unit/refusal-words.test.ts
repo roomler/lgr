@@ -72,6 +72,15 @@ describe('the words of a refusal that could not check', () => {
     expect(proxy).toContain(`json(StatusCode::BAD_GATEWAY, "${SHOP_SERVER_SILENT}"`)
   })
 
+  it('a duplicate of a list with no words of its own: the fields when they are known, in each language (#1832)', () => {
+    for (const cat of Object.values(LANGUAGES)) {
+      const named = refusalWords({ ...wordsOf(cat), t: (key, more) => `${at(cat, key)}|${more?.fields ?? ''}` }, 'duplicate_record', { fields: ['startDate', 'number'] })
+      expect([named, refusalWords(wordsOf(cat), 'duplicate_record', { fields: [] }), refusalWords(wordsOf(cat), 'duplicate_record')])
+        .toEqual([`${cat.common.duplicateRecordOf}|startDate, number`, cat.common.duplicateRecord, cat.common.duplicateRecord])
+    }
+    expect(new Set(Object.values(LANGUAGES).map(cat => cat.common.duplicateRecordOf)).size).toBe(4)
+  })
+
   it('a code it does not know keeps the server\'s sentence', () => {
     expect(refusalWords(wordsOf(en), 'whatever')).toBeNull()
     // #1805: a list with no page has no word in the menu: the server's sentence stands.

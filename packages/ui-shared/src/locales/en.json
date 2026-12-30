@@ -594,6 +594,8 @@
     "tillUpdating": "This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.",
     "tillUpdateWaits": "This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",
+    "duplicateRecord": "Not saved: another record already has the same value.",
+    "duplicateRecordOf": "Not saved: another record already has the same value ({fields}).",
     "nameTaken": {
       "other": "\"{value}\" is already used by another record in {list}. Choose another one.",
       "deleted": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one.",
@@ -7999,6 +8001,7 @@
     "changes": "{n} to change",
     "tiersFollow": "In {n} articles the price slots that follow the purchase price move with it, as in the product form.",
     "newCategories": "Categories it creates ({n}):",
+    "deletedCategories": "Deleted categories the articles go into; they stay deleted ({n}):",
     "unknownColumns": "Columns it does not read: {list}",
     "field": {
       "quantity": "Quantity per warehouse"

@@ -1,3 +1,4 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia, t } from 'elysia'
 import { join } from 'node:path'
 import { mkdir, rename, stat } from 'node:fs/promises'
@@ -502,7 +503,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
           }
           await completeJob(String(task.id), outcome as any)
         } catch (e: any) {
-          await failJob(String(task.id), e?.message || 'the backup failed')
+          await failJob(String(task.id), e ? errorWords(e) : 'the backup failed')
         }
       })()
 
@@ -649,7 +650,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email }, { bounded: !sysAdminHere(user, orgId) })
         return forViewer(run, user, orgId)
       } catch (e: any) {
-        return status(422, { ...(IN_LINE.includes(e?.code) ? { code: e.code } : {}), message: 'The bundle could not be inspected', detail: e?.message })
+        return status(422, { ...(IN_LINE.includes(e?.code) ? { code: e.code } : {}), message: 'The bundle could not be inspected', detail: e && errorWords(e) })
       }
     },
     {
@@ -701,7 +702,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         return status(422, {
           ...(['restore_running', 'restore_way_back_failed', 'restore_files_no_room', 'restore_safety_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code, room: e.room } : {}),
           message: 'The restore did not complete',
-          detail: e?.message,
+          detail: e && errorWords(e),
           restoreRunId: e?.restoreRunId,
           rolledBack: e?.rolledBack,
           rollbackDetail: e?.rollbackDetail,

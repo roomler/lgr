@@ -193,7 +193,7 @@ async function eachLimited<T>(items: readonly T[], limit: number, fn: (item: T) 
 }
 
 /** The org's category of this name (case and spaces around it ignored): an active one first, then one of that exact spelling. */
-function categoryIndex(rows: { id: string; name: string; isActive?: boolean }[]): Map<string, { id: string; name: string }> {
+function categoryIndex(rows: { id: string; name: string; isActive?: boolean }[]): Map<string, { id: string; name: string; active: boolean }> {
   const out = new Map<string, { id: string; name: string; active: boolean }>()
   for (const c of rows) {
     const k = lower(c.name)
@@ -202,7 +202,7 @@ function categoryIndex(rows: { id: string; name: string; isActive?: boolean }[])
     const active = c.isActive !== false
     if (!had || (active && !had.active)) out.set(k, { id: String(c.id), name: String(c.name), active })
   }
-  return new Map([...out].map(([k, v]) => [k, { id: v.id, name: v.name }]))
+  return out
 }
 
 export interface ProductImportRunOptions {
@@ -326,10 +326,11 @@ export async function importProducts(
   }
   const categories = reads.has('category')
     ? categoryIndex(await r.productCategories.findMany({ orgId }, {}, { select: ['name', 'isActive'] }))
-    : new Map<string, { id: string; name: string }>()
+    : new Map<string, { id: string; name: string; active: boolean }>()
   const types = typeWords()
   const language = heading.language
   const newCategories = new Map<string, string>()
+  const deletedCategories = new Set<string>()
 
   const plans: ArticlePlan[] = []
   for (const m of matches) {
@@ -370,6 +371,8 @@ export async function importProducts(
             plan.set.category = cat.name
             plan.set.categoryId = cat.id
             plan.changed.add('category')
+            // #1832: as before, the article goes into it and it stays deleted; the person is told before they apply.
+            if (!cat.active) deletedCategories.add(cat.name)
           }
         } else if (!access.createCategories) {
           problem('category', 'category_not_allowed', name)
@@ -514,6 +517,7 @@ export async function importProducts(
     tiersFollowPurchase: plans.filter((p) => p.followersMoved).length,
     newCategories: [...newCategories.values()],
     mayCreateCategories: access.createCategories,
+    deletedCategories: [...deletedCategories],
     stock: {
       columns: ['stock', 'stockByWarehouse'].filter((c) => heading.columns.has(c)),
       warehouseId: stockWarehouseId,
