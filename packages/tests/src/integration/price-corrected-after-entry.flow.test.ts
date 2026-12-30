@@ -266,6 +266,9 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
     expect([await account(w), await shelf(w)]).toEqual([440, 440])
     ok(await w.call('PUT', `/invoices/${id}`, { ...header([ln(w, 10, 20)]), currency: 'USD', exchangeRate: 0.8 }))
     expect([await account(w), await shelf(w)]).toEqual([360, 360])
+    const half = { lines: [ln(w, 10, 20, { discount: 50, taxAmount: 20, lineTotal: 120 })], subtotal: 200, discountTotal: 100, taxTotal: 20, total: 120 }
+    ok(await w.call('PUT', `/invoices/${id}`, { ...half, currency: 'USD', exchangeRate: 0.8 }))
+    expect([await account(w), await shelf(w)]).toEqual([280, 280])
   })
 
   it('by hand: the day of an entry stays, and other movements with an entry are refused as before', async () => {
