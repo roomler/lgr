@@ -567,8 +567,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
         reason: t.Optional(t.String()),
         // Purchase bills only: inline product-master updates applied atomically with the edit.
         productUpdates: t.Optional(t.Array(AnObject)),
-        // #1841: the answer to 409 `price_below_zero`; never written.
-        takeBelowZero: t.Optional(t.Boolean()),
+        takeBelowZero: t.Optional(t.Boolean()), // #1841: the answer to 409 `price_below_zero`; never written.
       }),
     },
   )
@@ -660,9 +659,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     // question, whose link writes the supplier a bill lacks (FR-22.31a), so „receive anyway" ends here.
     const noParty = partyRefusal(invoice)
     if (noParty) return status(422, noParty)
-    // #1841: after what refuses it, so that a bill asked about is one that books.
     const below = body?.takeBelowZero ? null : await billBelowZero(orgId, invoice)
-    if (below) return status(409, below)
+    if (below) return status(409, below) // #1841: after what refuses it, so that a bill asked about is one that books.
 
     const draftNumber = (invoice as any).invoiceNumber
     /**

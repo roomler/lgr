@@ -236,6 +236,7 @@ import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
+import { askedBelowZero } from 'ui-shared/composables/price-below-zero'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
@@ -384,7 +385,8 @@ function commitBody(item: any): Record<string, unknown> | undefined {
 async function commit(item: any) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, commitBody(item))
+    const book = (take?: object) => runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, take ? { ...commitBody(item), ...take } : commitBody(item))
+    const [data] = await askedBelowZero([await book()], () => item.docFileId, async () => [await book({ takeBelowZero: true })])
     if (data && data.ok === false) { showError(refusedText(data, t) || t('common.operationFailed')); return }
     item.status = 'committed'
     analysisDialog.value = false

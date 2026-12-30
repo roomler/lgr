@@ -170,6 +170,8 @@
     "./components/DateField.vue": "./src/components/DateField.vue",
     "./components/ConfirmDialogHost.vue": "./src/components/ConfirmDialogHost.vue",
     "./composables/confirm": "./src/composables/confirm.ts",
+    "./composables/price-below-zero": "./src/composables/price-below-zero.ts",
+    "./components/PriceBelowZeroQuestion.vue": "./src/components/PriceBelowZeroQuestion.vue",
     "./components/DecimalField": "./src/components/DecimalField.vue",
     "./components/DecimalField.vue": "./src/components/DecimalField.vue",
     "./composables/price-precision": "./src/composables/price-precision.ts",

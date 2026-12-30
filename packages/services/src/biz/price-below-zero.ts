@@ -19,7 +19,7 @@ export const PRICE_BELOW_ZERO = 'price_below_zero'
 /** Goods as they come in: `price` is what one piece costs, in `currency` (none: the organization's). */
 export interface ComingIn { productId?: unknown; name?: string; quantity: number; price: number }
 /** One line of the question. `price` is left out for a role that sees no costs. */
-export interface BelowZeroLine { productId?: string; product: string; sku: string; quantity: number; price?: number; currency?: string }
+export interface BelowZeroLine { productId?: string; product: string; sku: string; unit?: string; quantity: number; price?: number; currency?: string }
 export interface BelowZeroQuestion { code: typeof PRICE_BELOW_ZERO; message: string; belowZero: BelowZeroLine[] }
 
 const isBelow = (l: ComingIn) => l.quantity > 0 && l.price < 0
@@ -33,11 +33,11 @@ export async function belowZeroQuestion(
   const asked = lines.filter(l => isBelow(l) && !stood.has(keyOf(l)))
   if (!asked.length) return null
   const ids = asked.map(l => l.productId).filter(Boolean).map(String)
-  const articles = new Map((await Product.find({ _id: { $in: ids }, orgId }, { name: 1, sku: 1, trackInventory: 1 }).lean<any[]>().exec()).map(p => [String(p._id), p]))
+  const articles = new Map((await Product.find({ _id: { $in: ids }, orgId }, { name: 1, sku: 1, unit: 1, trackInventory: 1 }).lean<any[]>().exec()).map(p => [String(p._id), p]))
   const belowZero = asked.filter(l => articles.get(String(l.productId))?.trackInventory !== false).map((l): BelowZeroLine => {
     const p = articles.get(String(l.productId))
     return {
-      ...(l.productId ? { productId: String(l.productId) } : {}), product: String(p?.name ?? l.name ?? ''), sku: String(p?.sku ?? ''), quantity: l.quantity,
+      ...(l.productId ? { productId: String(l.productId) } : {}), product: String(p?.name ?? l.name ?? ''), sku: String(p?.sku ?? ''), ...(p?.unit ? { unit: String(p.unit) } : {}), quantity: l.quantity,
       ...(showsPrices ? { price: l.price, ...(currency ? { currency } : {}) } : {}),
     }
   })

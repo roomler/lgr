@@ -206,7 +206,8 @@ export const REFUSED_KEYS = REFUSED
  * An import's answer for one document: the refusal in the reader's language under the document's number, with a word that
  * its direction was a guess (#1556), else its own text, each sentence of it the table knows in the reader's language.
  */
-export function refusedText(r: { refused?: string; reference?: string; guessed?: boolean; error?: string }, t: (key: string, params: Record<string, string>) => string): string {
+export function refusedText(r: { refused?: string; code?: string; reference?: string; guessed?: boolean; error?: string }, t: (key: string, params: Record<string, string>) => string): string {
+  if (r.code === 'price_below_zero') return t('warehouse.refusals.price_below_zero', {})
   if (!r.refused || !REFUSED.includes(r.refused)) return (r.error ?? '').split('; ').map(s => warningText(s, t)).join('; ')
   return `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`, {})}${r.guessed ? `. ${t('docImport.refusedGuess', {})}` : ''}`
 }

@@ -1,3 +1,4 @@
+import { askingBelowZero } from 'ui-shared/composables/price-below-zero'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type Done, type ListPage } from './org-path'
 
@@ -263,7 +264,7 @@ export async function createDocument(body: DocumentBody, headers: Headers): Prom
 }
 
 export async function updateDocument(id: string, body: Partial<DocumentBody>): Promise<{ invoice: InvoiceDocument }> {
-  const { data } = await httpClient.put(orgPath(`${BASE}/${id}`), body)
+  const { data } = await askingBelowZero(take => httpClient.put(orgPath(`${BASE}/${id}`), { ...body, ...take }))
   return data
 }
 
@@ -278,7 +279,10 @@ export async function deleteDocument(id: string): Promise<Done> {
  * 409 `receipt_overlap` put (FR-22.31c); a bill with no overlap is sent no body.
  */
 export async function receiveBill(id: string, body?: { acknowledgeOverlap: true }): Promise<{ invoice: InvoiceDocument }> {
-  const { data } = body ? await httpClient.post(orgPath(`${BASE}/${id}/receive`), body) : await httpClient.post(orgPath(`${BASE}/${id}/receive`))
+  const { data } = await askingBelowZero((take) => {
+    const says = { ...body, ...take }
+    return Object.keys(says).length ? httpClient.post(orgPath(`${BASE}/${id}/receive`), says) : httpClient.post(orgPath(`${BASE}/${id}/receive`))
+  })
   return data
 }
 

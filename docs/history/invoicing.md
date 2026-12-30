@@ -1733,3 +1733,17 @@ or deleted; a supplier's documents keep working as before.
 - **Editing or voiding a booked bill** with 20,000 movements of its article since: 245 and 288 ms before, 40 and 42 since (median, one PC).
 - Nothing is worked out again for documents taken back before. Tests: `integration/goods-back-at-cost.flow.test.ts` (random orders against
   a plain model; `RANDOM_ORDERS=70 RANDOM_FROM=100` runs others).
+
+## Goods at a price below zero are asked about before they come in (2026-12-30, #1841)
+
+A shop entered 3,200 pieces at a price below zero, a slip of a sign, and sold 1,000 at a cost below zero before anybody saw it.
+
+- **The question** (`services/biz/price-below-zero.ts`): "3,200 pcs at -0.95: the stock would then be worth less than nothing. Is that
+  right?", with the article. 409 `price_below_zero`; the same request with `takeBelowZero: true` goes on. Nothing is refused for good.
+- **Where**: a bill received or issued, a received bill corrected, a movement confirmed or edited, an import from a paper (the dialog,
+  its drafts, the bills' drafts, Files), and the API without a page. An import asks before it makes anything, for all its documents at once.
+- **Not asked**: a line without stock, a line below zero by its quantity, goods sold, a bill made from receipts, and an edit of a bill
+  whose line stood so. A goods receipt typed by hand never took such a price, and a new version of a paper in Files reads none.
+- **Page**: `ui-shared/composables/price-below-zero`, `PriceBelowZeroQuestion.vue`, once in `App.vue`. A role that sees no costs is asked
+  about the goods without the price.
+- Tests: `integration/price-below-zero.flow.test.ts` (each door), `unit/price-below-zero.test.ts`, `e2e/price-below-zero.spec.ts`.

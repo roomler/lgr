@@ -1,3 +1,4 @@
+import { askingBelowZero } from 'ui-shared/composables/price-below-zero'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type ListPage } from './org-path'
 
@@ -170,7 +171,7 @@ export async function createReceiptWithUpdate(body: ReceiptWithUpdateBody, heade
 
 /** Edits a draft; a booked movement is refused (400). */
 export async function updateMovement(id: string, body: MovementUpdateBody): Promise<{ stockMovement: StockMovement }> {
-  const { data } = await httpClient.put(orgPath(`${BASE}/${id}`), body)
+  const { data } = await askingBelowZero(take => httpClient.put(orgPath(`${BASE}/${id}`), { ...body, ...take }))
   return data
 }
 
@@ -179,7 +180,7 @@ export async function updateMovement(id: string, body: MovementUpdateBody): Prom
  * Only the UI asks for it; imports and skills that confirm through the API stay count-free.
  */
 export async function confirmMovement(id: string, body: { createCount?: boolean; anotherDelivery?: boolean }): Promise<{ stockMovement: StockMovement }> {
-  const { data } = await httpClient.post(orgPath(`${BASE}/${id}/confirm`), body)
+  const { data } = await askingBelowZero(take => httpClient.post(orgPath(`${BASE}/${id}/confirm`), { ...body, ...take }))
   return data
 }
 

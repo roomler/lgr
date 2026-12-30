@@ -1,3 +1,4 @@
+import { askingBelowZero } from 'ui-shared/composables/price-below-zero'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { orgPath } from './org-path'
 import {
@@ -35,7 +36,7 @@ export function createIssueTransfers(proposals: any[]): Promise<string[]> {
  * again answers that issue, never a second number or dispatch (#155).
  */
 export function sendDocumentIssue(id: string, body: { pendingTransferIds?: string[]; acknowledgeOverlap?: boolean }, headers: Record<string, string>): Promise<any> {
-  return sendIssue(httpClient, orgPath(), id, body, headers)
+  return askingBelowZero(take => sendIssue(httpClient, orgPath(), id, { ...body, ...take }, headers))
 }
 
 /** FR-22.62: links draft invoice `id` to stock notes, or says how its lines differ from what they delivered. */

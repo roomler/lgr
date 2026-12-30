@@ -4495,6 +4495,14 @@
       "finished_product": "Finished product"
     },
     "reference": "Reference",
+    "belowZero": {
+      "title": "A price below zero",
+      "line": "{quantity} at {price}",
+      "lineNoPrice": "{quantity} at a price below zero",
+      "text": "The stock would then be worth less than nothing. Is that right?",
+      "yes": "Yes, the price is right",
+      "no": "No, I will correct it"
+    },
     "paperBooked": {
       "draft": "This draft",
       "differs": "The goods are not the same. Check before you delete the draft: what is deleted does not come back.",
@@ -4572,6 +4580,7 @@
       "edit_short_stock": "„{product}“ ({sku}): {warehouse} holds {available}, and the edit would take {needed} away. Nothing was changed.",
       "edit_no_lines": "{movementNumber} would move nothing: revert it instead.",
       "movement_changed": "{movementNumber} was changed since you opened it: open it again.",
+      "price_below_zero": "Nothing came into stock: the goods have a price below zero. Correct the price, or say that it is right.",
       "delivery_booked": "Nothing was booked: a delivery with this number is booked from Files already. Confirm again and say whether it is the same one.",
       "no_cost_layer": "„{product}“ ({sku}) has no cost layer in {warehouse}, so it cannot be booked out at a cost. Nothing was booked.",
       "insufficient_cost_layers": "The cost layers of „{product}“ ({sku}) in {warehouse} hold {available}, and {needed} is to be booked out. Nothing was booked.",

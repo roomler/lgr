@@ -6,6 +6,7 @@
  * one failed and why. That was the single biggest gap in the old batch importer, which
  * collected per-item errors into an array nothing ever read.
  */
+import type { IInvoice } from 'dal/entities'
 import { errorWords } from '../duplicate-words.js'
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { seesCosts } from 'config/access'
@@ -170,7 +171,7 @@ async function commitInvoice(
   const conversion = item.options?.adjustStock === false || item.options?.history || named ? null : await findStockNoteConversion(orgId, mapped)
   // #1841: asked before anything is made: a draft left behind would be found as this document when the answer comes.
   const books = item.options?.convert && item.options.adjustStock !== false && !item.options.history && !conversion && !named
-  const below = books && !item.options?.takeBelowZero ? await billBelowZero(orgId, { ...draft, orgId } as any) : null
+  const below = books && !item.options?.takeBelowZero ? await billBelowZero(orgId, { ...draft, orgId } as unknown as IInvoice) : null
   if (below) return { fileId: item.fileId, ...importBelowZero(below) }
   // The draft, what moved its goods, its file and its conversion: all of it or nothing (#1563).
   const { id, conv } = await inTransaction(async (session) => {
