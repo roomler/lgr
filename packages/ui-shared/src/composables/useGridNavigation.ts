@@ -14,10 +14,13 @@ import { productSearchMenuOpen } from './useProductSearchMenu'
  *   - Arrow Left / Right      → previous / next cell, but ONLY when the text caret is already at
  *                               the start / end of the field (otherwise the caret just moves)
  *   - Tab/Enter/Down past the last cell of the last row → append a row and focus it
- *       (only if the last row has content, so blanks never stack)
+ *       (only if the last row has content, so blanks never stack; Tab then leaves the grid)
  *
  * When a Vuetify dropdown is OPEN (`aria-expanded="true"`) we defer entirely, letting the
- * combobox/autocomplete navigate its list and commit on Tab/Enter natively. The non-input action
+ * combobox/autocomplete navigate its list and commit on Tab/Enter natively. Tab off the grid's last
+ * cell is the exception (#1833): the price's list opens as its field takes the cursor, so every Tab
+ * there would go to whatever stands under the grid. The field left keeps what was typed in it and
+ * its list closes, as on any blur. The non-input action
  * buttons (magnify, delete) carry `tabindex="-1"` so native Tab order also lands on cell inputs.
  */
 export function useGridNavigation(opts: { addLine: () => void; getLines: () => any[] }) {
@@ -40,11 +43,14 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
     return true
   }
 
-  async function appendAndFocus(tbody: Element, colIdx: number): Promise<boolean> {
+  function lastHasContent(): boolean {
     const lines = opts.getLines()
     const last = lines[lines.length - 1]
-    const lastHasContent = !!last && (!!last.productId || String(last.description || '').trim() !== '')
-    if (!lastHasContent) return false // let the key leave the grid instead of stacking blank rows
+    return !!last && (!!last.productId || String(last.description || '').trim() !== '')
+  }
+
+  async function appendAndFocus(tbody: Element, colIdx: number): Promise<boolean> {
+    if (!lastHasContent()) return false // no blank row under a blank one
     opts.addLine()
     await nextTick()
     const rows = Array.from(tbody.querySelectorAll(':scope > tr'))
@@ -68,8 +74,6 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
     if (productSearchMenuOpen.value > 0 && ['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(k)) return
     const target = e.target as HTMLInputElement | null
     if (!target || target.tagName !== 'INPUT') return
-    if (target.getAttribute('aria-expanded') === 'true') return // defer to an open dropdown
-
     const td = target.closest('td')
     const tr = td?.closest('tr')
     const tbody = tr?.closest('tbody')
@@ -79,6 +83,9 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
     const inputs = rowInputs(tr)
     const inputIdx = inputs.indexOf(target)
     if (inputIdx === -1) return
+    const offTheEnd = k === 'Tab' && !e.shiftKey && inputIdx === inputs.length - 1 && rowIdx === rows.length - 1
+    if (target.getAttribute('aria-expanded') === 'true' && !offTheEnd) return // defer to an open dropdown
+    if (offTheEnd && !lastHasContent()) return // the browser's own Tab leaves the grid
     const colIdx = Array.from(tr.children).indexOf(td)
 
     // ── Horizontal ──

@@ -337,6 +337,39 @@ describe('useGridNavigation', () => {
     expect(focused.at).toBeNull()
   })
 
+  // #1833: the price's own list, open, kept the Tab, which went to the notes under the grid.
+  it('Tab off the last field makes a line though its list is open; off a last line with nothing in it, it leaves', async () => {
+    const focused = { at: null as [number, number] | null }
+    const g = grid(2, 2, focused)
+    const lines: any[] = [{ productId: 'p' }, { productId: 'p' }]
+    let added = 0
+    const { onGridKeydown } = useGridNavigation({ addLine: () => { added++; lines.push({}); g.addRow() }, getLines: () => lines })
+    const open = (r: number, c: number) => {
+      const cell = g.at(r, c)
+      cell.getAttribute = (n) => (n === 'aria-expanded' ? 'true' : null)
+      return cell
+    }
+    for (const cell of [open(1, 0), open(0, 1)]) {
+      const k = key(cell, 'Tab')
+      await onGridKeydown(k.e)
+      expect(k.prevented()).toBe(false)
+    }
+    const back = key(open(1, 1), 'Tab', true)
+    await onGridKeydown(back.e)
+    expect(back.prevented()).toBe(false)
+    expect([added, focused.at]).toEqual([0, null])
+
+    const k1 = key(open(1, 1), 'Tab')
+    await onGridKeydown(k1.e)
+    expect(k1.prevented()).toBe(true)
+    expect([added, focused.at]).toEqual([1, [2, 0]])
+
+    const k2 = key(g.at(2, 1), 'Tab')
+    await onGridKeydown(k2.e)
+    expect(k2.prevented()).toBe(false)
+    expect([added, focused.at]).toEqual([1, [2, 0]])
+  })
+
   it('Arrow Left / Right leave the field only with the caret at its edge', async () => {
     const focused = { at: null as [number, number] | null }
     const g = grid(1, 2, focused)
