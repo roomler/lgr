@@ -1,0 +1,79 @@
+/**
+ * FR-20.152 (B48): what a server's status page says of the way back to the version before, in each language, as the page
+ * itself puts it together: every code the supervisor, the helper and the API answer has words of its own.
+ */
+import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { wayBackBefore, wayBackSays, wayBackWhy, type WayBack } from '../../../web/src/modules/portal/views/settings/way-back-card'
+
+const REPO = join(import.meta.dir, '../../../..')
+const LANGUAGES = ['en', 'bg', 'de', 'mk'] as const
+
+/** The words of `locale`, as vue-i18n puts them; a key or a value that is missing fails. */
+function wordsOf(locale: string): any {
+  const all = JSON.parse(readFileSync(join(REPO, 'packages/ui-shared/src/locales', `${locale}.json`), 'utf8'))
+  return (key: string, params: Record<string, unknown> = {}) => {
+    const text = key.split('.').reduce((o: any, k) => o?.[k], all)
+    if (typeof text !== 'string') throw new Error(`${locale} has no ${key}`)
+    return text.replace(/\{(\w+)\}/g, (_, name) => {
+      if (params[name] === undefined) throw new Error(`${locale} ${key} misses ${name}`)
+      return String(params[name])
+    })
+  }
+}
+
+const OPEN: WayBack = { from: '0.1.20', to: '0.1.19', by: 'restart', confirmedAt: '2026-12-28T06:00:00Z', refused: null, goingBack: null, asked: null, last: null }
+const ASKED = { from: '0.1.20', to: '0.1.19', askedAt: '2026-12-30T10:00:00Z', by: 'Ivan', reason: 'A wrong total' }
+
+/** The codes written in the sources that answer them. */
+function codes(): string[] {
+  const read = (p: string) => readFileSync(join(REPO, p), 'utf8')
+  const install = read('packages/server/src/install.rs')
+  const backTo = install.slice(install.indexOf('pub fn back_to('), install.indexOf('pub fn going_back_marked('))
+  return [...new Set([
+    ...[...backTo.matchAll(/no\("(\w+)"/g)],
+    ...[...install.matchAll(/NotGoneBack::new\("(\w+)"/g)],
+    ...[...read('packages/server/src/helper.rs').matchAll(/not_gone_back\("(\w+)"|NotGoneBack::new\("(\w+)"/g)],
+    ...[...read('packages/server/src/way_back_page.rs').split('mod tests')[0]!.matchAll(/NotGoneBack::new\("(\w+)"|\{ "(\w+_\w+)" \}/g)],
+    ...[...read('packages/services/src/biz/node/way-back-ask.service.ts').matchAll(/return '(\w+_?\w+)'|WayBackError\(\d+, '(\w+)'/g)],
+  ].map(m => (m[1] ?? m[2])!))]
+}
+
+describe('the way back on the server\'s status page (FR-20.152)', () => {
+  it('has words for every code, in each language', () => {
+    const all = codes()
+    for (const known of ['settled', 'watched', 'under_way', 'other_version', 'in_flight', 'cannot_read', 'not_whole', 'state_missing', 'till_turn', 'updating', 'supervisor_silent', 'elsewhere']) expect(all).toContain(known)
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const unknown = wayBackWhy('no_such_code', t)
+      expect(wayBackWhy(null, t)).toBe(unknown)
+      for (const code of [...all, 'not_made'].filter(c => c !== 'not_known')) expect([code, wayBackWhy(code, t) === unknown]).toEqual([code, false])
+    }
+  })
+
+  it('offers the button only where it can be asked, and says what stands or why not', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      expect(wayBackSays(OPEN, t)).toMatchObject({ can: true, now: '', why: '', came: '' })
+      expect(wayBackSays({ ...OPEN, refused: 'settled', to: null }, t)).toMatchObject({ can: false, why: t('serverStatus.wayBack.why.settled') })
+      const asked = wayBackSays({ ...OPEN, asked: ASKED }, t)
+      expect([asked.can, asked.now.includes('0.1.19'), asked.nowBy.includes('Ivan')]).toEqual([false, true, true])
+      const last = { ...ASKED, at: '2026-12-30T10:01:00Z', code: 'marked' }
+      expect(wayBackSays({ ...OPEN, refused: 'under_way', goingBack: { left: '0.1.20', to: '0.1.19', at: null }, last }, t)).toMatchObject({ can: false, came: '' })
+      const made = wayBackSays({ ...OPEN, last }, t)
+      expect([made.cameBad, made.came.includes('0.1.19')]).toEqual([false, true])
+      expect(wayBackSays({ ...OPEN, last: { ...last, code: 'in_flight' } }, t)).toMatchObject({ can: true, cameBad: true, came: expect.stringContaining(t('serverStatus.wayBack.why.in_flight')) })
+    }
+  })
+
+  it('says how the shop stands still by the way it is made', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      expect(wayBackBefore(OPEN, t)).toContain(t('serverStatus.wayBack.gapRestart'))
+      const handover = wayBackBefore({ ...OPEN, by: 'handover' }, t)
+      expect([handover.includes(t('serverStatus.wayBack.gapHandover')), handover.includes(t('serverStatus.wayBack.gapRestart'))]).toEqual([true, false])
+      expect(handover[0]).toBe(t('serverStatus.wayBack.nothingLost'))
+    }
+  })
+})

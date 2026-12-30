@@ -67,7 +67,7 @@ async function whyNot(sup: any, now: number): Promise<string | null> {
   if (sup.goBack.refused) return String(sup.goBack.refused)
   if (!sup.goBack.from || !sup.goBack.to) return 'not_known'
   if (sup.update?.state === 'installing') return 'updating'
-  const turn = await tillTurnForGate(now).catch(() => null)
+  const turn = await tillTurnForGate(now).catch(() => /* cannot say: not asked over it */ null)
   // The gate of an update waits for a till in its turn too, for 15 minutes from its install.
   if (!turn) return 'not_known'
   if (turn.held && (turn.installSecsAgo === null || turn.installSecsAgo < 15 * 60)) return 'till_turn'
