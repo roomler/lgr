@@ -207,12 +207,15 @@ export async function roomForBackup(orgId: string, ask: RoomAsk): Promise<Backup
         const restBytes = needBytes - written
         const margin = look ? marginBytes : 0
         const nextBytes = look ? Math.max(bytes, Math.min(step, restBytes)) : bytes
-        if (mayTake && await uploadsDisk.free() < floorBytes + margin + nextBytes) {
+        // ⚠ One reading for both questions. What was written just now comes to the disk between two of them: the first said that there is
+        // room, the second that there is none, and the night failed with older ones beside it that would have given way.
+        let freeBytes = await uploadsDisk.free()
+        if (mayTake && freeBytes < floorBytes + margin + nextBytes) {
           const kept = await alone(async () => makeRoom(await giversTo(orgId, ask), orgId, { floorBytes, nextBytes, restBytes, marginBytes: margin }))
           if (kept === 'stuck') mayTake = false
           if (kept !== 'yes') marginBytes = 0
+          freeBytes = await uploadsDisk.free()
         }
-        const freeBytes = await uploadsDisk.free()
         if (freeBytes - bytes < floorBytes) throw new NoRoomError({ needBytes: Math.max(needBytes, written + bytes), freeBytes, floorBytes }, false)
         granted = Math.max(bytes, Math.min(step, freeBytes - floorBytes))
       }
