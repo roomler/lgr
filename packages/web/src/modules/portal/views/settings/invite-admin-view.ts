@@ -45,6 +45,8 @@ export function userFormRefusalKey(e: unknown): string | null {
   if (code === 'credentials_are_theirs') return 'settings.addressProvenHint'
   // #1426: the admin's own address (and a proven admin's own password) is changed on their account page.
   if (code === 'change_on_account') return 'settings.ownAddressHint'
+  // #1835: also who loses to another administrator's change of the same moment.
+  if (code === 'last_administrator') return 'settings.lastAdministrator'
   return null
 }
 

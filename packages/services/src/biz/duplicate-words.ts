@@ -30,6 +30,15 @@ export function duplicateWords(err: unknown): string {
 }
 
 /**
+ * #1835: the same for the row of an import, with what clashed: whoever goes through the rows looks for the record here that
+ * has it. A number, a name or a code; an id is none of a person's words.
+ */
+export function clashWords(err: any): string {
+  const said = duplicateFields(err).map(f => err?.keyValue?.[f]).filter(v => typeof v === 'string' || typeof v === 'number')
+  return `${errorWords(err)}${said.length ? `: ${said.join(', ')}` : ''}`
+}
+
+/**
  * What a list of results, a job or a refusal quotes of an error: its message, a duplicate key in the words above. The whole
  * of a duplicate goes to the log, since the answer no longer says which record it was.
  */

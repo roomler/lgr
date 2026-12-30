@@ -860,3 +860,27 @@ A clock set forward by 20 s or more answered every org route 403 `no_role` for u
 
 - ⚠ **`PUT /user` writes the role, the person and the membership in one transaction** (#1832). Before, a taken user name was
   refused after the address, the name, the password and the role were saved. The whole of #1832: [`platform.md`](platform.md).
+
+## The last Administrator stays, whoever is first (2026-12-30, #1835)
+
+**The requirement (FR-27.8):** an organisation that has an active Administrator **MUST** keep one, whichever ways people are
+taken away at the same moment. Found by the review of #1834: two who demoted, switched off or deleted each other at once were
+both told 200, every time, and nobody was left who could manage the organisation.
+
+- ⚠ **Whatever takes an active Administrator away asks `role.service#assertNotLastAdministrator` inside its own transaction** (#1835):
+  another role, switched off, deleted, and any new way. It writes the Administrator role's row (`adminChanges`), so two at once
+  meet there. Asked before the transaction alone, each still sees the other, and the organisation is left with none.
+  Which of the two is second runs again on what the first left, and is told in words (409 `last_administrator`, four languages).
+  `version` is not that field: it would send every Administrator's tab for its role again. No sign-in, sale or other
+  change of a role writes the row; a sign-in and a change of role take as long as before.
+- **A restore that replaces the people** looks once at its end, on the same row. One that would leave none is undone from its
+  safety copy (`restore_no_administrator`). An organisation that had none before is restored as it was.
+- **A role is deleted in one transaction with the question whether anyone has it.**
+- ⚠ **What switches a member off or on is told from the row read inside the transaction**, and a field the form sends back as it
+  was read is not written (`unchangedPersonFields`, #1835): else a save under way puts back a name the person changed meanwhile. A form that stood open still does.
+  A person's own rename writes the person and their memberships together.
+- **The activation link** of a waiting person who is switched on goes to the address the save left them with. It went to the
+  one before, where it proves nothing.
+- **An organisation that moves away during a request** is said without its id, and a row of an import that clashes says the
+  field and the value (`duplicate-words.ts#clashWords`), not the driver's text. Rows written before keep theirs.
+- Tests: `last-administrator.flow.test.ts`.

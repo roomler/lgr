@@ -700,7 +700,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
         // live data is where it started — but the rollback state has to travel with it, since
         // "it failed" and "it failed and your data is back" are different facts.
         return status(422, {
-          ...(['restore_running', 'restore_way_back_failed', 'restore_files_no_room', 'restore_safety_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code, room: e.room } : {}),
+          ...(['restore_running', 'restore_way_back_failed', 'restore_no_administrator', 'restore_files_no_room', 'restore_safety_no_room', ...IN_LINE].includes(e?.code) ? { code: e.code, room: e.room } : {}),
           message: 'The restore did not complete',
           detail: e && errorWords(e),
           restoreRunId: e?.restoreRunId,

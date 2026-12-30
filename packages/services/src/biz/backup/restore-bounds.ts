@@ -225,9 +225,9 @@ export interface UntrustedAdmits {
   changedRoles: Array<{ id: string; name: string }>
 }
 
-/** A role as it decides what its members may do: every field but the bookkeeping, in the bundle's own representation. */
+/** A role as it decides what its members may do: every field but the bookkeeping (`adminChanges` counts, #1835), in the bundle's own representation. */
 function roleShape(role: any): string {
-  const { createdAt: _c, updatedAt: _u, __v: _v, ...rest } = JSON.parse(JSON.stringify(role ?? {}))
+  const { createdAt: _c, updatedAt: _u, __v: _v, adminChanges: _a, ...rest } = JSON.parse(JSON.stringify(role ?? {}))
   const canonical = (value: any): string => {
     if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null)
     if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
