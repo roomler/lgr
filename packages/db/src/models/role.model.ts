@@ -16,6 +16,10 @@ import { replicate } from '../replication/declare.js'
  *   `needsRelease` were last written before FR-27 P3-5 and are no schema paths since P3-9 (#529). A role from before
  *   may still carry them in the database, read by nothing; migration 0015 writes `legacy` through the driver.
  *
+ * - **`adminChanges`** (#1835): on the Administrator role, how often a person stopped being an active Administrator. Nobody
+ *   reads the number: it is the one row that two such changes both write, so that two at once meet
+ *   (`services/biz/access/role.service.ts#assertNotLastAdministrator`).
+ *
  * Replicated like permission sets (class R).
  */
 export interface IRole extends Document {
@@ -32,6 +36,8 @@ export interface IRole extends Document {
   legacyKey?: string
   /** Bumped on every change of what the role grants: the token's `rv` (FR-27.5). */
   version: number
+  /** #1835: the Administrator role only: written whenever one of its people stops being an active Administrator. */
+  adminChanges?: number
   createdAt: Date
   updatedAt: Date
 }
@@ -48,6 +54,7 @@ const roleSchema = new Schema<IRole>(
     landing: String,
     legacyKey: String,
     version: { type: Number, default: 1 },
+    adminChanges: Number,
   },
   { timestamps: true },
 )

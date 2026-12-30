@@ -19,12 +19,15 @@ if ! getent passwd "$USER" >/dev/null 2>&1; then
   fi
 fi
 
-# The data outlives the package: the database, the keys and the licences. Only the two directories
-# themselves are set here; what the service writes inside them is its own.
-mkdir -p "$DATA/keys"
-chown "$USER:$USER" "$DATA" "$DATA/keys"
+# The data outlives the package: the database, the keys and the licences. Only the data's own directory
+# is set here: all that is in it is the service's. The keys' directory is made where there is none, and
+# by the service's user, as the service would make it.
+mkdir -p "$DATA"
+chown "$USER:$USER" "$DATA"
 chmod 0750 "$DATA"
-chmod 0700 "$DATA/keys"
+if [ ! -e "$DATA/keys" ] && [ ! -L "$DATA/keys" ]; then
+  runuser -u "$USER" -- mkdir -m 0700 "$DATA/keys"
+fi
 
 # The version this package carries, beside the others, and `current` pointed at it: never an older
 # one than runs, never one that failed before.

@@ -450,9 +450,10 @@ describe('an update on a disk that has settled', () => {
     for (let n = 1; n <= 4; n++) await night(s, n)
     const was = s.names()
     d.other = d.free() / U
-    const none = await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, at)
+    const asked = new Date() // After the nights, and one moment for both: midnight may fall between them.
+    const none = await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, asked)
     expect(none).toEqual({ ok: false, reason: "the new version and the backup before it need 3 MB, and less than 1 MB are free on this server's disk, where 1 MB have to stay free for the database: at least 5 MB have to be freed" })
-    expect(await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, new Date())).toEqual(none)
+    expect(await roomForUpdate({ peakBytes: 12 * U, staysBytes: 9 * U }, asked)).toEqual(none)
     expect(s.names()).toEqual(was)
     for (const x of [s, other]) {
       expect(await BackupRun.countDocuments({ orgId: x.id, claimKey: /^pre-update-/ })).toBe(1)

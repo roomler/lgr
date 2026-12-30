@@ -35,6 +35,10 @@
 //!   once that version is on disk, and keeps it for its offer: while a till registered to the server
 //!   and not revoked runs below it (the API's `desktopApps`), the gate is closed by that till, and
 //!   each such window counts toward the alarm, the till named ([`desktop_line`], [`tills_below`]).
+//! - **Two gates** (FR-20.137, row 95), and only under a supervisor that says it knows the restart that follows a
+//!   handover ([`RESTART_THAT_FOLLOWS`]; none does before B54, and there is today's gate alone then): the restart's, and
+//!   the handover's, which asks for no closed till and asks for memory for a second API ([`Gates`]). The helper is
+//!   woken at the gate of the kind it chose for the version, at either before it chose ([`wake_gate`]).
 //! - **The mark of a switch or of a way back** (B47, row 21): while the update state marks an attempt
 //!   this supervisor runs, or a way back a person asked, the supervisor wakes the helper whenever none
 //!   runs, so a helper ended inside a watch takes it up again ([`mark_wake_due`]).
@@ -51,6 +55,8 @@ use std::time::{Duration, Instant};
 
 /// The API's control socket and its secret (`Supervisor::api_control`).
 type ApiControl = Option<(PathBuf, String)>;
+/// `Supervisor::second_api`.
+type SecondApi = Option<std::result::Result<(), String>>;
 
 /// How often the supervisor looks.
 pub const TICK: Duration = Duration::from_secs(5 * 60);
@@ -181,6 +187,61 @@ impl Gate {
     }
 }
 
+/// FR-20.137 (row 86): the word of the supervisor's status that it knows the restart that follows a handover. ⚠ B54 adds
+/// it with that restart, and never before: the helper hands over only under a supervisor that says it.
+pub const RESTART_THAT_FOLLOWS: &str = "restartThatFollows";
+
+/// FR-20.137: both gates, as they are now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gates {
+    pub restart: Gate,
+    /// The handover's; None: this supervisor makes none. `Err`: every question but the last is answered, and there is
+    /// too little memory for a second API, so the version is switched to by a restart (row 4).
+    pub handover: Option<std::result::Result<Gate, String>>,
+}
+
+impl Gates {
+    fn of(f: &GateFacts, second_api: Option<std::result::Result<(), String>>) -> Self {
+        let Some(memory) = second_api else { return Self { restart: gate(f), handover: None } };
+        let handover = match asked(f, false) {
+            Gate::Open => memory.map(|()| Gate::Open),
+            closed => Ok(closed),
+        };
+        // Row 75: a restart's stop would cut a task. No till's doing, so it counts toward no alarm.
+        let restart = match gate(f) {
+            Gate::Open if f.background_tasks > 0 => Gate::closed(format!("{} background task(s) running", f.background_tasks)),
+            restart => restart,
+        };
+        Self { restart, handover: Some(handover) }
+    }
+
+    /// As the helper reads them (`update-context`, `update-gate`): `gate`, the restart's, which a helper from before
+    /// the handover asks, and `handover` where there are two.
+    fn write(&self, answer: &mut serde_json::Value) {
+        answer["gate"] = gate_json(&self.restart);
+        if let Some(h) = &self.handover {
+            answer["handover"] = match h {
+                Ok(gate) => gate_json(gate),
+                Err(why) => serde_json::json!({ "open": false, "reason": why, "tooLittleMemory": true }),
+            };
+        }
+    }
+}
+
+/// FR-20.137 (row 95): the gate the helper is woken at for a version, and that says whether a till kept a window from it:
+/// the one of the kind it chose, either before it chose, and the restart's where memory refuses the handover. With
+/// either, a window is a till's only when a till kept both shut.
+pub fn wake_gate(gates: &Gates, prepared: Option<&install::Preparing>) -> Gate {
+    let Some(Ok(handover)) = &gates.handover else { return gates.restart.clone() };
+    match prepared {
+        Some(p) if p.handover => handover.clone(),
+        Some(_) => gates.restart.clone(),
+        // The restart's asks all that the handover's asks: where both are shut, the handover's answer is true of both.
+        None if gates.restart == Gate::Open => Gate::Open,
+        None => handover.clone(),
+    }
+}
+
 pub struct GateFacts {
     pub auto: bool,
     pub in_window: bool,
@@ -193,6 +254,8 @@ pub struct GateFacts {
     /// B56 (#1287, row 84): whether a till holds its turn, as the API says it (`tillTurn`); None when
     /// it cannot say.
     pub till_turn: Option<TillTurn>,
+    /// The tasks a restart's stop would cut (`night_restart.rs#tasks_counted`). Asked only where there are two gates.
+    pub background_tasks: usize,
 }
 
 /// B56 (#1287, row 84): a till that holds its turn, and how long ago its install began (None: not
@@ -209,6 +272,14 @@ impl TillTurn {
     pub fn holds(&self) -> bool {
         self.held && self.install_secs_ago.is_none_or(|s| s < TILL_TURN_WAIT.as_secs())
     }
+}
+
+/// The API's background tasks that a restart waits for, by the night restart's rule (B44, row 60): one that ran through
+/// the whole window before is left out.
+fn tasks_running(api: &serde_json::Value, local: Option<(time::Date, u32)>, window: (u32, u32)) -> usize {
+    let secs: Vec<u64> = api["backgroundTaskSecs"].as_array().into_iter().flatten().filter_map(|s| s.as_u64()).collect();
+    let open = local.and_then(|(date, minutes)| crate::night_restart::night_of(date, minutes, window)).map_or(0, |(_, open)| open);
+    crate::night_restart::tasks_counted(&secs, open)
 }
 
 /// B56: how long the gate waits for a till in its turn, from that till's install.
@@ -232,7 +303,13 @@ pub struct DesktopNeed {
     pub below: Option<Vec<String>>,
 }
 
+/// Today's gate, the restart's.
 pub fn gate(f: &GateFacts) -> Gate {
+    asked(f, true)
+}
+
+/// The questions both gates ask, and whether a till is open, which the restart's asks alone.
+fn asked(f: &GateFacts, closed_tills: bool) -> Gate {
     if !f.auto {
         return Gate::closed("automatic updates are off (UPDATE_AUTO=off)");
     }
@@ -242,7 +319,7 @@ pub fn gate(f: &GateFacts) -> Gate {
     if let Some(s) = f.network_changed_secs_ago.filter(|&s| s < NETWORK_SETTLE.as_secs()) {
         return Gate::closed(format!("the network changed {} minutes ago", s / 60));
     }
-    match f.pos_open {
+    match if closed_tills { f.pos_open } else { Some(0) } {
         None => return Gate::Closed { reason: "the API cannot say whether a till is open".into(), busy: true },
         Some(n) if n > 0 => return Gate::Closed { reason: format!("{n} POS session(s) open"), busy: true },
         _ => {}
@@ -436,6 +513,29 @@ pub fn apply_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn 
     unmade && s.serving.as_ref().is_none_or(|f| f.pointing.is_none()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY) && pointer().as_deref() == Some(running)
 }
 
+/// FR-20.140 (rows 21 and 52): what a run of the helper that ended early left of a handover or of its way back, woken for a
+/// minute apart as the other marks are. Nothing else would: the version the state names runs, or the attempt is of one that
+/// does not, and a start of the machine meanwhile starts the version the service still names.
+/// - The mark of a handover from the version that runs, not settled.
+/// - The way back made, and the service (`pointer`, asked only then; None, as when it cannot be read, never wakes) still
+///   names the version gone back from. A pointing that failed is [`mark_wake_due_at`]'s, once its wait has passed.
+pub fn handover_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn Fn() -> Option<String>, since_last: Option<Duration>) -> bool {
+    let Some(s) = state.filter(|_| since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)) else { return false };
+    if s.handover_unsettled() {
+        return s.attempting.as_ref().is_some_and(|a| a.from == running);
+    }
+    let made = s.attempting.is_none() && s.current == running && s.serving.as_ref().is_none_or(|f| f.pointing.is_none());
+    let left = |v: String| v != running && (s.has_failed(&v) || s.prepared(&v).is_some());
+    made && (!s.failed.is_empty() || s.preparing.is_some()) && pointer().is_some_and(left)
+}
+
+/// FR-20.140: the version handed over to is watched by this supervisor alone (`supervisor.rs#ApiWatch::watches_alone`), so
+/// its mark wakes no run of the helper, which would find just that, each minute for days. ⚠ Not before the service names the
+/// version, nor while something of the helper's own is not made right: both are a run's to make.
+pub fn left_to_the_supervisor(state: Option<&UpdateState>, running: &str, watches_alone: bool) -> bool {
+    watches_alone && state.is_some_and(|s| s.serving.is_none() && s.going_back.is_none() && s.attempting.as_ref().is_some_and(|a| a.version == running) && s.prepared(running).is_some_and(|p| p.switched))
+}
+
 /// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
 /// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
 /// or the boot nonce: a way back is made and watched with none of them.
@@ -453,7 +553,13 @@ async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own
         let running = serving.version();
         let state = UpdateState::load(&root).ok();
         let since_last = last.map(|t| t.elapsed());
-        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last) {
+        let alone = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
+        if left_to_the_supervisor(state.as_ref(), &running, alone) {
+            tokio::time::sleep(MARK_LOOK).await;
+            continue;
+        }
+        let named = || crate::pointer::service_version(&root);
+        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &named, since_last) || handover_wake_due(state.as_ref(), &running, &named, since_last) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -763,6 +869,8 @@ pub struct Look<'a> {
     /// Unix seconds (`next_try`).
     pub next_try: Option<i64>,
     pub checked_at: &'a str,
+    /// FR-20.137: the kind of switch the helper chose for the candidate.
+    pub prepared: Option<&'a install::Preparing>,
     /// B46: [`way_back_of`].
     pub way_back: &'a serde_json::Value,
 }
@@ -773,6 +881,9 @@ pub fn status_of(l: &Look) -> serde_json::Value {
     let mut v = update_status(l);
     if !l.way_back.is_null() {
         v["wayBack"] = l.way_back.clone();
+    }
+    if let Some(p) = l.prepared {
+        v["switch"] = serde_json::json!({ "by": if p.handover { "handover" } else { "restart" }, "why": p.why, "tries": p.tries });
     }
     v
 }
@@ -952,9 +1063,10 @@ impl Updates {
         Some(Ok(DesktopNeed { release: line.version, need, below }))
     }
 
-    /// The gate as it is now: the clock, the settings, the network, and the API's tills; B47: and the
-    /// desktop app the version to install needs (`candidate`: the offer, when the loop asks).
-    pub async fn gate_now(&self, api: ApiControl, candidate: Option<&str>) -> (Gate, Option<time::Date>) {
+    /// The gates as they are now: the clock, the settings, the network, and the API's tills; B47: and the
+    /// desktop app the version to install needs (`candidate`: the offer, when the loop asks). `second_api`:
+    /// [`Supervisor::second_api`].
+    pub async fn gates_now(&self, api: ApiControl, second_api: SecondApi, candidate: Option<&str>) -> (Gates, Option<time::Date>) {
         let local = local_now();
         let in_window = local.map(|(_, m)| in_window(m, self.settings.window)).unwrap_or(false);
         // The API's own account of its tills; none (not started, no answer in 2 s) is a busy till.
@@ -973,17 +1085,18 @@ impl Updates {
             fiscal_in_flight: api["fiscalInFlight"].as_u64(),
             desktop: self.desktop_need(&api, candidate),
             till_turn: till_turn_from(&api),
+            background_tasks: tasks_running(&api, local, self.settings.window),
         };
-        (gate(&facts), local.and_then(|(d, m)| window_day(d, m, self.settings.window)))
+        (Gates::of(&facts, second_api), local.and_then(|(d, m)| window_day(d, m, self.settings.window)))
     }
 
     /// What the helper asks before it downloads and again before it switches: the gate, where
     /// global is, a node token, and the egress to reach it through.
-    pub async fn context(&self, api: ApiControl) -> crate::ipc::Response {
+    pub async fn context(&self, api: ApiControl, second_api: SecondApi) -> crate::ipc::Response {
         let Some(reg) = crate::register::current(&self.registrar.data) else {
             return crate::ipc::Response::error("this server is not registered with lgrai.app");
         };
-        let (gate, _) = self.gate_now(api, None).await;
+        let (gates, _) = self.gates_now(api, second_api, None).await;
         let token = match crate::node_key::NodeKey::load_or_create(&self.registrar.data) {
             Ok(key) => crate::register::fetch_token(&reg.server, &reg.node_id, &key, &self.registrar.client).await,
             Err(e) => Err(e),
@@ -992,19 +1105,21 @@ impl Updates {
             Ok(t) => t,
             Err(e) => return crate::ipc::Response::error(format!("no node token: {e:#}")),
         };
-        crate::ipc::Response::status(serde_json::json!({
+        let mut answer = serde_json::json!({
             "server": reg.server,
             "token": token,
             "egress": { "port": self.egress.0, "secret": self.egress.1 },
-            "gate": gate_json(&gate),
-        }))
+        });
+        gates.write(&mut answer);
+        crate::ipc::Response::status(answer)
     }
 
-    /// The gate alone (`update-gate`, #1069): what the helper asks right before a switch. No node
+    /// The gates alone (`update-gate`, #1069): what the helper asks right before a switch. No node
     /// token, so no network call: a network that fails after a two-hour backup closes nothing.
-    pub async fn gate_answer(&self, api: ApiControl) -> crate::ipc::Response {
-        let (gate, _) = self.gate_now(api, None).await;
-        crate::ipc::Response::status(serde_json::json!({ "gate": gate_json(&gate) }))
+    pub async fn gate_answer(&self, api: ApiControl, second_api: SecondApi) -> crate::ipc::Response {
+        let mut answer = serde_json::json!({});
+        self.gates_now(api, second_api, None).await.0.write(&mut answer);
+        crate::ipc::Response::status(answer)
     }
 
     fn set(&self, v: serde_json::Value) {
@@ -1081,7 +1196,9 @@ impl Updates {
                 tokio::time::sleep(TICK).await;
                 continue;
             }
-            let (gate, day) = self.gate_now(sup.api_control(), candidate.as_ref().map(|c| c.version.as_str())).await;
+            let (gates, day) = self.gates_now(sup.api_control(), sup.second_api(), candidate.as_ref().map(|c| c.version.as_str())).await;
+            let prepared = self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).zip(candidate.as_ref()).and_then(|(s, c)| s.prepared(&c.version).cloned());
+            let gate = wake_gate(&gates, prepared.as_ref());
             // #1062: a version a package installed, waiting for the service's next start. The helper
             // is not woken for it, nor for anything newer, and no window is counted against the tills.
             // B46: the way back from the version that runs. While it is open the helper is woken once
@@ -1150,6 +1267,7 @@ impl Updates {
                 failure,
                 next_try: next,
                 checked_at: &now,
+                prepared: prepared.as_ref(),
                 way_back: &way_back,
             }));
             tokio::time::sleep(TICK).await;
@@ -1190,7 +1308,7 @@ mod tests {
     }
 
     fn facts() -> GateFacts {
-        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None, till_turn: Some(TillTurn { held: false, install_secs_ago: None }) }
+        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None, till_turn: Some(TillTurn { held: false, install_secs_ago: None }), background_tasks: 0 }
     }
 
     #[test]
@@ -1230,6 +1348,107 @@ mod tests {
         assert_eq!(gate_json(&gate(&GateFacts { pos_open: Some(2), ..facts() })), serde_json::json!({ "open": false, "reason": "2 POS session(s) open" }));
     }
 
+    /// FR-20.137 (row 95): what each gate asks. One gate alone where the supervisor makes no handover, and the answer the
+    /// helper reads is then the one it always was.
+    #[test]
+    fn the_handovers_gate_asks_for_no_closed_till_and_for_memory() {
+        let two = |f: &GateFacts| Gates::of(f, Some(Ok(())));
+        let shut = |g: &Gate| matches!(g, Gate::Closed { .. });
+        let answer = |g: &Gates| {
+            let mut v = serde_json::json!({});
+            g.write(&mut v);
+            v.to_string()
+        };
+        // One gate: a task and too little memory ask nothing, and the answer has one key.
+        let busy = GateFacts { background_tasks: 2, ..facts() };
+        assert_eq!(Gates::of(&busy, None), Gates { restart: Gate::Open, handover: None });
+        assert_eq!(answer(&Gates::of(&busy, None)), r#"{"gate":{"open":true}}"#);
+        assert_eq!(answer(&Gates::of(&GateFacts { pos_open: Some(2), ..facts() }, None)), r#"{"gate":{"open":false,"reason":"2 POS session(s) open"}}"#);
+
+        // Two: a till session and a background task shut the restart's alone.
+        for f in [GateFacts { pos_open: Some(1), ..facts() }, GateFacts { pos_open: None, ..facts() }, GateFacts { background_tasks: 1, ..facts() }] {
+            let g = two(&f);
+            assert!(shut(&g.restart) && g.handover == Some(Ok(Gate::Open)), "{g:?}");
+        }
+        assert!(matches!(two(&GateFacts { background_tasks: 1, ..facts() }).restart, Gate::Closed { busy: false, .. }), "a task is no till");
+        // Every other question shuts both, the memory asked or not.
+        let need = DesktopNeed { release: "2.0.0".into(), need: "0.2.0".into(), below: Some(vec!["till 1".into()]) };
+        for f in [
+            GateFacts { auto: false, ..facts() },
+            GateFacts { in_window: false, ..facts() },
+            GateFacts { network_changed_secs_ago: Some(60), ..facts() },
+            GateFacts { fiscal_in_flight: Some(1), ..facts() },
+            GateFacts { fiscal_in_flight: None, ..facts() },
+            GateFacts { till_turn: None, ..facts() },
+            GateFacts { till_turn: Some(TillTurn { held: true, install_secs_ago: Some(60) }), ..facts() },
+            GateFacts { desktop: Some(Ok(need)), ..facts() },
+        ] {
+            for memory in [Ok(()), Err("too little".to_string())] {
+                let g = Gates::of(&f, Some(memory));
+                assert_eq!(g.handover, Some(Ok(g.restart.clone())));
+                assert!(shut(&g.restart));
+            }
+        }
+        // Memory is asked last, and says so.
+        let small = Gates::of(&GateFacts { pos_open: Some(1), ..facts() }, Some(Err("too little".into())));
+        assert_eq!(answer(&small), r#"{"gate":{"open":false,"reason":"1 POS session(s) open"},"handover":{"open":false,"reason":"too little","tooLittleMemory":true}}"#);
+        assert_eq!(answer(&two(&facts())), r#"{"gate":{"open":true},"handover":{"open":true}}"#);
+    }
+
+    /// FR-20.137 (row 95): the helper is woken at the gate of the kind it chose, at either before it chose; and a window
+    /// counts only when a till kept shut every gate that could wake it.
+    #[test]
+    fn the_helper_is_woken_at_the_gate_of_the_kind_it_chose() {
+        let kind = |handover| install::Preparing { version: "2.0.0".into(), handover, ..Default::default() };
+        let (by_handover, by_restart) = (kind(true), kind(false));
+        let c = candidate("2.0.0");
+        let step = |f: &GateFacts, memory: SecondApi, prepared: Option<&install::Preparing>| match offer_step(Some(&c), &wake_gate(&Gates::of(f, memory), prepared), false, None) {
+            OfferStep::Wake(_) => "wake",
+            OfferStep::Count(_) => "count",
+            OfferStep::Nothing => "-",
+        };
+        let (till, print, task, day) = (GateFacts { pos_open: Some(1), ..facts() }, GateFacts { pos_open: Some(1), fiscal_in_flight: Some(1), ..facts() }, GateFacts { background_tasks: 1, ..facts() }, GateFacts { in_window: false, pos_open: Some(1), ..facts() });
+        let small = || Some(Err("too little".to_string()));
+        for (what, facts, memory, none, handover, restart) in [
+            ("quiet", &facts(), Some(Ok(())), "wake", "wake", "wake"),
+            ("a till open", &till, Some(Ok(())), "wake", "wake", "count"),
+            ("a till prints", &print, Some(Ok(())), "count", "count", "count"),
+            ("a task runs", &task, Some(Ok(())), "wake", "wake", "-"),
+            ("outside the window", &day, Some(Ok(())), "-", "-", "-"),
+            ("a till open, too little memory", &till, small(), "count", "count", "count"),
+            ("quiet, too little memory", &facts(), small(), "wake", "wake", "wake"),
+            ("a task runs, too little memory", &task, small(), "-", "-", "-"),
+            // A supervisor that makes no handover, as every one of today: its one gate, whatever the state holds.
+            ("a till open, one gate", &till, None, "count", "count", "count"),
+            ("a task runs, one gate", &task, None, "wake", "wake", "wake"),
+        ] {
+            let said = [None, Some(&by_handover), Some(&by_restart)].map(|p| step(facts, memory.clone(), p));
+            assert_eq!(said, [none, handover, restart], "{what}");
+        }
+        // The status says the kind only where one was chosen.
+        let (d, open) = (Deferrals::default(), Gate::Open);
+        let refused = install::Preparing { why: "too little".into(), ..kind(false) };
+        assert_eq!(status_of(&Look { prepared: Some(&refused), ..look(Some(&c), &open, &d, None, None) })["switch"], serde_json::json!({ "by": "restart", "why": "too little", "tries": 0 }));
+        assert!(status_of(&look(Some(&c), &open, &d, None, None)).get("switch").is_none());
+    }
+
+    /// Row 60: the restart's gate leaves out a task that ran through the whole window before, as the night's restart does.
+    #[test]
+    fn a_task_that_held_a_whole_window_is_not_counted() {
+        let api = serde_json::json!({ "backgroundTaskSecs": [60, 100_000] });
+        assert_eq!(tasks_running(&api, Some((date(2026, 12, 27), 23 * 60)), Settings::default().window), 1);
+        assert_eq!(tasks_running(&serde_json::Value::Null, None, Settings::default().window), 0);
+    }
+
+    /// FR-20.137 (row 86): no supervisor says yet that it knows the restart that follows a handover, so it has one gate.
+    /// ⚠ B54 turns this round, with that restart in the same change.
+    #[test]
+    fn this_supervisor_does_not_say_that_it_knows_the_restart_that_follows() {
+        let sup = Supervisor::new(Default::default());
+        assert!(sup.status().get(RESTART_THAT_FOLLOWS).is_none());
+        assert_eq!(sup.second_api(), None);
+    }
+
     #[test]
     fn deferrals_count_windows_per_version() {
         let mut d = Deferrals::default();
@@ -1254,7 +1473,7 @@ mod tests {
     }
 
     fn look<'a>(c: Option<&'a Candidate>, gate: &'a Gate, deferrals: &'a Deferrals, failure: Option<&'a LastAttempt>, next_try: Option<i64>) -> Look<'a> {
-        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t", way_back: &serde_json::Value::Null }
+        Look { running: "0.1.912", supto: "1", auto: true, waiting: None, candidate: c, gate, deferrals, failure, next_try, checked_at: "t", prepared: None, way_back: &serde_json::Value::Null }
     }
 
     /// #1062: a version a package installed and the service does not run yet waits, with or without
@@ -1663,7 +1882,7 @@ mod tests {
         assert!(mark_wake_due(Some(&marked), "0.1.17", &me, None), "a way back marked and not made");
         assert!(!mark_wake_due(Some(&marked), "0.1.16", &me, None), "a way back made");
         let open = install::confirmed(&attempt, attempt.attempting.as_ref().unwrap());
-        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None };
+        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let back = open.going_back_marked(mark.clone());
         assert!(mark_wake_due(Some(&back), "0.1.16", &me, None) && mark_wake_due(Some(&back), "0.1.17", &me, None));
         // The status says the way back watched, then the return, loudly, and the count.

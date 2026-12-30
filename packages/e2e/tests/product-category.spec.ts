@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { apiLogin, apiPost, apiGet, type ApiSession } from './helpers/api'
+import { apiDelete, apiLogin, apiPost, apiGet, type ApiSession } from './helpers/api'
 
 /**
  * A product's category is stored twice: `categoryId`, which the form's field edits, and the
@@ -80,4 +80,27 @@ test.describe('Product form: category', () => {
     expect(cleared.category ?? '').toBe('')
     expect(cleared.categoryId ?? null).toBeNull()
   })
+})
+
+test('A category somebody deletes while it stands open stays deleted, until its Active is switched on (#1805)', async ({ page }) => {
+  const s = await apiLogin()
+  const { productCategory } = await (await apiPost(s, '/warehouse/product-category/', { name: `E2E deleted ${Date.now()}` })).json()
+  const id = String(productCategory._id || productCategory.id), path = `/warehouse/product-category/${id}`
+  const saved = async (sortOrder: string) => {
+    await page.getByLabel(/sort order/i).fill(sortOrder)
+    const [answer] = await Promise.all([page.waitForResponse(r => r.request().method() === 'PUT' && r.url().includes(id)), page.getByRole('button', { name: 'Save', exact: true }).first().click()])
+    expect(answer.status()).toBe(200)
+    return (await answer.json()).productCategory
+  }
+  await loginForApp(page)
+  await page.goto(`/inventory/categories/${id}/edit`)
+  await expect(page.getByLabel(/sort order/i)).toHaveValue('0')
+  expect((await apiDelete(s, path)).ok).toBe(true)
+
+  expect(await saved('3')).toMatchObject({ sortOrder: 3, isActive: false })
+  const active = page.getByTestId('category-active').locator('input')
+  await expect(active).not.toBeChecked()
+  expect(await saved('4')).toMatchObject({ sortOrder: 4, isActive: false })
+  await active.click()
+  expect(await saved('5')).toMatchObject({ sortOrder: 5, isActive: true })
 })

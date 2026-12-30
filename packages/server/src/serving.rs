@@ -197,7 +197,7 @@ mod tests {
         let marked = UpdateState { attempting: Some(Attempt { version: "2.0.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() }), ..state("1.0.0", "1.0.0") };
         let failed = UpdateState { failed: vec![Failure { version: "2.0.0".into(), at: 1, reason: "it did not run cleanly".into() }], ..state("1.0.0", "1.0.0") };
         let confirmed = |settled_at| UpdateState { confirmation: Some(Confirmation { version: "2.0.0".into(), at: 1, settled_at, ..Default::default() }), ..state("2.0.0", "2.0.0") };
-        for (what, state, alone) in [("marked", marked, "hold"), ("failed", failed, "try"), ("the mark gone", state("1.0.0", "1.0.0"), "try"), ("confirmed", confirmed(None), "hold")] {
+        for (what, state, alone) in [("marked", marked, "hold"), ("failed", failed, "hold"), ("the mark gone", state("1.0.0", "1.0.0"), "try"), ("confirmed", confirmed(None), "hold")] {
             assert_eq!(start(&after, &state), "hold", "{what}");
             assert_eq!(start(&before, &state), alone, "{what}: with one API, as its state alone says");
         }

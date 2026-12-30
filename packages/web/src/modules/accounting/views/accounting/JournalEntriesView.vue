@@ -300,6 +300,7 @@ import {
 } from 'config/journal-header'
 import { useAppStore } from '../../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { useAccountingStore, type JournalEntry } from '../../store/accounting.store'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
@@ -472,7 +473,7 @@ function payloadOf() {
 }
 
 async function save() {
-  const { valid } = await formRef.value.validate()
+  const { valid } = await checkForm(formRef.value)
   if (!valid) return
   try {
     await store.createJournalEntry(payloadOf())
@@ -485,7 +486,7 @@ async function save() {
 }
 
 async function saveAndPost() {
-  const { valid } = await formRef.value.validate()
+  const { valid } = await checkForm(formRef.value)
   if (!valid) return
   try {
     const entry = await store.createJournalEntry(payloadOf())

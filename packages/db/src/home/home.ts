@@ -96,7 +96,8 @@ export async function isHomeHere(orgId: unknown): Promise<boolean> {
 export class HomeElsewhereError extends Error {
   readonly code = 'org_home_elsewhere'
   constructor(public orgId: string, public info: OrgHomeInfo) {
-    super(`Org ${orgId} is not written here: its home is ${info.home === 'global' ? 'global' : 'another server'}${info.state !== 'active' ? ` (${info.state})` : ''}.`)
+    // #1835: without the org's id, which reached the person; `orgId` has it for the log.
+    super(`This organization is not written here: its home is ${info.home === 'global' ? 'global' : 'another server'}${info.state !== 'active' ? ` (${info.state})` : ''}.`)
     this.name = 'HomeElsewhereError'
   }
 }

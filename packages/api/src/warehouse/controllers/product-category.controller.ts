@@ -60,7 +60,8 @@ export const productCategoryController = new Elysia({ prefix: '/org/:orgId/wareh
       const r = getRepos()
       const existing = await r.productCategories.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Category not found' })
-      const productCategory = await r.productCategories.updateInOrg(id, orgId, body as any)
+      // Active again: the day it was deleted goes with it.
+      const productCategory = await r.productCategories.updateInOrg(id, orgId, body as any, {}, body.isActive ? { unset: ['deactivatedAt'] } : {})
       return { productCategory }
     },
     {

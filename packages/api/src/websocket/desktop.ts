@@ -11,6 +11,7 @@ import {
 import { movedFor, type Moved } from 'services/biz/desktop/repoint.service'
 import { connectionSince, marksOfAnotherVersion, seenNow, takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import { unheardBackAsks } from 'services/biz/desktop/till-turn-back.service'
+import { tillSellsHere } from '../lib/till-receipts.js'
 import { logger } from 'services/logger'
 import { goneWhileAway } from './fiscal-bridge-device.js'
 
@@ -257,6 +258,25 @@ export function handleDesktopOpen(ws: any): void {
   state.set(socketKey(ws), { timer, desktopId: null })
 }
 
+/**
+ * FR-20 B59: the sockets whose shell asked, in its `desktop:auth` (`sells: true`), to be told whether its till sells, and
+ * the last word each was sent. Only a per-machine build asks: its installer looks for the object the shell holds on it.
+ */
+const askedSells = new Set<any>()
+const toldSells = new WeakMap<any, boolean>()
+
+/** Said when the answer changes and when the shell connects. ⚠ An answer that cannot be read is told as "sells". */
+export async function tellSells(ws: any): Promise<void> {
+  const st = state.get(socketKey(ws))
+  if (!st?.desktopId || !st.orgId) return
+  const answer = await tillSellsHere(st.orgId, st.desktopId).catch(() => /* cannot say: it sells */ null)
+  const sells = !answer || answer.sells
+  // Closed, or told the same by a tick beside this one, while it was read.
+  if (!askedSells.has(ws) || toldSells.get(socketKey(ws)) === sells) return
+  toldSells.set(socketKey(ws), sells)
+  send(ws, { type: 'desktop:sells', sells })
+}
+
 export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
   let msg: any
   try {
@@ -314,6 +334,10 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
       // A request made while it was reconnecting, on whichever pod.
       deliverPendingUpdate(ws, desktop.updateRequestedAt, desktop.updateRequestedBy)
       await deliverBackAsk(ws)
+      if (msg.sells === true) {
+        askedSells.add(ws)
+        await tellSells(ws)
+      }
       logger.info({ desktopId: id, orgId: String(desktop.orgId) }, 'Desktop socket authenticated')
     } catch (e: any) {
       // #1222: a row a move's import has not put back yet is no revocation (`goneWhileAway`): it tries again.
@@ -360,6 +384,7 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
 
 /** Returns the row's write, for a test to await; the close event does not wait for it. */
 export function handleDesktopClose(ws: any): Promise<unknown> | undefined {
+  for (const s of askedSells) if (socketKey(s) === socketKey(ws)) askedSells.delete(s)
   const st = state.get(socketKey(ws))
   if (st?.timer) clearTimeout(st.timer)
   state.delete(socketKey(ws))
@@ -386,6 +411,7 @@ export function handleDesktopClose(ws: any): Promise<unknown> | undefined {
  */
 export function tickDesktops(): number {
   let told = 0
+  for (const ws of askedSells) void tellSells(ws)
   const serverTime = new Date().toISOString()
   for (const set of sockets.values()) {
     for (const ws of set) {

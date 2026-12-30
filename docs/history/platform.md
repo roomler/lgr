@@ -64,6 +64,43 @@ limit for silence went from 120 to 150 s, so that a refusal after 120 s of waiti
   by its path (`lib/long-request.ts#LONG_ROUTES`) and waits 250 s for its answer to begin; then 150 s as for any other.
 - "Waits its turn" is said on the upload page alone. A product's save never waits, and is told only that it takes long.
 
+## A refused change saves nothing, and a duplicate says no org's id (2026-12-29, #1832)
+
+**The requirement:** a change that is refused **MUST** save nothing of what it was sent with, also where two save at once, and an answer **MUST NOT**
+show an organisation's id or the driver's text of a duplicate key.
+
+The review of #1805 found what was saved, or shown, when a name is taken. All of it was older than #1805.
+
+- **`PUT /user`** wrote the role, then the person (address, name, password), then the membership. A user name another
+  member holds refused the last one, so the person already signed in with an address nobody was told of. A refused address
+  left the new role behind. All are one transaction now: `role.service#roleChange` / `writeRoleChange` / `roleChanged` and
+  `identity.service#planAdminIdentityEdit` hand their writes to it, and what follows (sessions forgotten, the trail) waits for the commit.
+- **A duplicate key of a model outside `TAKEN_LISTS`** is still a 500, now with `code: 'duplicate_record'` and its fields, in
+  one sentence for the driver's error and the repository's (`services/biz/duplicate-words.ts`). The repository's message
+  named the org (`FiscalYear with orgId=…`), and it does not any more. Jobs and lists of results (Files, the imports) quote an error through `errorWords`.
+- **Two registrations at once** (one invitation and user name, or one organisation address) showed the driver's text to a
+  stranger. The second is told what one who comes later is told, and no unexpected error's text is answered there.
+- **A tag** renamed to one that is there is a 409. A tag named twice on one record, or made by two saves at once, answered
+  500 after the record was saved. A customer order with a new tag was saved and answered 422, since its tag type was in no enum.
+- **Active again**: a warehouse, a workstation, a contact and an article lose the day they were switched off, in the
+  repository's `updateInOrg`, as categories did since #1805.
+- **The Products import** still puts articles into a deleted category of the name in the file, and leaves it deleted. The preview names those categories.
+- Tests: `refused-saves-nothing.flow.test.ts`, `taken-names.flow.test.ts`, `unit/server-error.test.ts`, `unit/refusal-words.test.ts`.
+
+## A name that a deleted row still holds is said in words (2026-12-29, #1805)
+
+**The requirement:** a create or a rename that meets a name, a code or a number another row of the list holds, a deleted one too, **MUST** be refused in
+words which name the value and the list, and **MUST NOT** rename or bring back the row that holds it.
+
+- **Before.** Every such create and rename was a 500. A row is only made inactive by Delete, and keeps its place in the unique index.
+- **Now** a 409, `name_taken` or `name_taken_by_deleted`, in four languages. Sixteen lists (`TAKEN_LISTS`): categories, warehouses, products, devices,
+  employees, accounts, bank accounts, users, price lists, operation types, lots, payment terms, fiscal positions, journals, payment methods, workstations.
+- **All of them tell, none gives the name over**: documents, reports and an older restore name the deleted row. No index changed, no migration.
+- **The way back.** Seven of the lists have a page that makes the row active again, and the words say so. A category had none: its form shows
+  "Active" for a deleted one now. The Users page does not show who was deactivated, so there the words say only to choose another.
+- Not changed: the Products import puts an article in a deleted category of the name it reads; a merging restore counts the refused row as a conflict.
+- `unsaved-after-save.spec` saved a category under one fixed name, and so failed on its second run against a database.
+
 ## Three tests that failed by chance (2026-12-29, #1787)
 
 Each was the test, not the product; each was made to fail on purpose first.

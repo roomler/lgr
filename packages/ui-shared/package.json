@@ -63,6 +63,7 @@
     "./composables/useProductFilter": "./src/composables/useProductFilter.ts",
     "./composables/product-category-names": "./src/composables/product-category-names.ts",
     "./composables/useContactFilter": "./src/composables/useContactFilter.ts",
+    "./composables/check-form": "./src/composables/check-form.ts",
     "./composables/latest-only": "./src/composables/latest-only.ts",
     "./composables/field-search": "./src/composables/field-search.ts",
     "./composables/pick-cursor": "./src/composables/pick-cursor.ts",

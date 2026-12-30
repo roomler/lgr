@@ -371,7 +371,7 @@ import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import LeftOutList from './LeftOutList.vue'
 import { roomLine } from '../admin/backup-room-line'
-import { updateAlarmed, updateLine } from './update-line'
+import { returnFailedLine, updateAlarmed, updateLine } from './update-line'
 import { addressIsWrong, addressLine, restartLine } from './server-lines'
 import { keptCloudLeft, keptCloudRefusal, keptCloudRun, keptCounts, type KeptCloudRun } from './kept-cloud'
 import { oldCopyDocuments, oldCopyLastTry, oldCopyLine, oldCopyNameMatches, oldCopyRefusal, oldCopySent, oldCopyShown, type OldCopy } from './old-copy-card'
@@ -476,7 +476,7 @@ const refused = computed(() => {
 const updateText = computed(() => {
   const u = s.value?.supervisor?.update
   if (!u) return '—'
-  if (u.state === 'deferred' && u.suptoWaiting) return t('serverStatus.updateSuptoWaits', { version: u.available, supto: u.suptoWaiting })
+  if (u.state === 'deferred' && u.suptoWaiting) return [returnFailedLine(u, t), t('serverStatus.updateSuptoWaits', { version: u.available, supto: u.suptoWaiting })].filter(Boolean).join(' · ')
   // FR-20.20, #952: installing, waiting (and its alarm), or failing (and its next try).
   const line = updateLine(u, t)
   if (line) return line

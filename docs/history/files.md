@@ -49,6 +49,17 @@ earlier booking back, or replaced it, **MUST** be named to the person before any
 - **The row of the upload** of a removed document whose file was damaged or gone leaves the place it named: the next paper of that name was opened by it. A
   damaged file goes to the trash as it is, where no other row names it.
 
+## Three small points of the Files review (2026-12-29, #1828)
+
+**The requirement:** a file that lost to a booking which was voided or changed since **MUST** be booked from the review only with "Allow duplicates", that
+tick **MUST** be of one review only, and the look for a removed paper's goods **MUST** answer the same without reading the receipts of Files whole.
+
+- **The review's header box ticks such a file with the rest**, and one press booked it. The page holds it back now, names it with what to tick, and sends the
+  others. The ticks and the question are as they were. The server still books it on a plain request, as `import-removed-and-again.flow` says it must.
+- **"Allow duplicates" stayed ticked** after an import, until the page was loaded again. Each review opens with it off.
+- **`goodsByOther` read every receipt since the paper, and dropped those of Files in the code.** The query leaves them out. For 30 removed papers
+  beside 10 000 receipts of 15 lines with the same article: 24.2 s and 28.1 s before, 1.7 s and 1.2 s after, on a developer's PC.
+
 ## A removal takes the document's own file, and what a stopped server left goes (2026-12-29, #1812)
 
 **The requirement:** a removal **MUST** put the document's own file into the trash, told by the document and its checksum, whatever lies at its path by then.

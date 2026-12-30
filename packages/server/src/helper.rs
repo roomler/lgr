@@ -42,6 +42,8 @@
 //! service created: it is opened at identification level (`ipc.rs`), so the service account, which
 //! may impersonate, can never act as SYSTEM through it.
 
+mod by_handover;
+
 use crate::install::{self, Attempt, Lock, Plan, Root, UpdateState};
 use crate::pointer;
 use anyhow::{Context, Result};
@@ -99,9 +101,11 @@ pub struct Health {
     pub uptime_secs: u64,
     /// How long the API has served, by its own account; `None` while it does not answer.
     pub api_serving_secs: Option<u64>,
-    /// #1062: the version of the home that answers (`homeVersion`). `None` from a supervisor that
-    /// does not say, which is one from before it.
+    /// #1062: the version of the API that serves (`apiVersion`, FR-20.138), which only a handover makes another than
+    /// the home's (`homeVersion`). `None` from a supervisor that does not say, which is one from before it.
     pub version: Option<String>,
+    /// FR-20.138: that API runs under the supervisor of the version before: handed over to, and nothing restarted since.
+    pub handed_over: bool,
     /// B44: what the supervisor counted of its API (`apiWatch`). `None` from a supervisor from
     /// before it, which is watched as before.
     pub api: Option<ApiCounts>,
@@ -121,6 +125,18 @@ pub struct ApiCounts {
     /// its count for: how long ago it was asked, and how long the pause may last
     /// (`stopAskedSecs`, `stopAskedLimitSecs`). `None` with none.
     pub stop_asked: Option<(u64, u64)>,
+    /// FR-20.140: what the supervisor says of the version it handed over to, which it judges by itself. `None` from one that
+    /// does not.
+    pub judged: Option<Judged>,
+}
+
+/// FR-20.140: the supervisor's word on the version it handed over to (`supervisor.rs#ApiWatch::judge`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judged {
+    Watches,
+    /// It has served its clean minutes, and is watched on by the supervisor alone.
+    Clean,
+    Failed(String),
 }
 
 /// B44: whether the status says the version that runs is still under watch (`apiWatch.underWatch`),
@@ -139,6 +155,9 @@ pub enum Verdict {
     /// moved the pointer and restarted nothing. Neither a confirmation nor a failure: the version
     /// watched runs from the service's next start, and is watched then.
     AwaitsRestart { runs: String },
+    /// FR-20.140: handed over to, it has served its clean minutes under the supervisor of the version before, which watches
+    /// it on by itself and wakes a run when it fails. Its confirmation waits for the restart that follows.
+    LeftToTheSupervisor,
 }
 
 /// A duration as a person reads it: whole minutes, or seconds (a tuned watch is shorter than one).
@@ -184,7 +203,20 @@ pub struct Watch {
     /// B47 mend (F2): no confirmation before this many seconds of the watch's clock, however clean the
     /// run: a person's way back is watched through the whole crash window ([`back_numbers`]). 0: none.
     at_least: u64,
+    /// FR-20.138: under the supervisor of the one before, the version handed over to is judged by that supervisor, or has
+    /// served its clean minutes: it is watched on until the whole of it runs (row 80), and the deadline counts from there.
+    waits_there: bool,
+    deadline_from: u64,
+    /// FR-20.140: the version watched was last seen under the supervisor of the one before; when this was last asked, and the
+    /// time that passed while nobody looked ([`LONGEST_GAP`]).
+    under_another: bool,
+    looked_at: u64,
+    slept: u64,
 }
+
+/// FR-20.140: a time between two looks at a version handed over to that is longer than this is one in which the machine
+/// slept, or ran nothing: it counts as this much. A look takes a few seconds, and the next begins a second after it.
+pub const LONGEST_GAP: u64 = 15;
 
 /// B44: the longest stop of the service the watch counts nothing for, the ceiling of every pause for
 /// a stop. Past this the service reads as not running, and a stop that hangs fails the version as
@@ -271,6 +303,11 @@ impl Watch {
             stopping_since: None,
             stop_hint: None,
             at_least: 0,
+            waits_there: false,
+            deadline_from: 0,
+            under_another: false,
+            looked_at: 0,
+            slept: 0,
         }
     }
 
@@ -332,7 +369,18 @@ impl Watch {
     /// too, and a Z of 25 minutes must not run the 20 minutes' deadline out. Bounded as a service's
     /// stop is ([`LONGEST_STOP_SECS`]), and by the supervisor's own pause: a start that never serves
     /// after it, or a stop that hangs, still fails the version.
+    ///
+    /// FR-20.140: and a sleep of the machine under a version handed over to is no time of its own, as the supervisor's watch
+    /// has it (`supervisor.rs#ApiWatch`): else its word, lost in the last look before and the first one after, is an hour lost.
     pub fn step(&mut self, now: u64, observed: pointer::Observed, health: Option<Health>, t: &Tuning) -> Verdict {
+        let gap = now.saturating_sub(std::mem::replace(&mut self.looked_at, now));
+        if self.under_another {
+            self.slept += gap.saturating_sub(LONGEST_GAP);
+        }
+        let now = now - self.slept;
+        if let Some(h) = &health {
+            self.under_another = h.handed_over && h.version.as_deref() == Some(self.expected.as_str());
+        }
         let api_stop_asked = observed.running
             && health
                 .as_ref()
@@ -412,6 +460,16 @@ impl Watch {
                     return Verdict::Wait;
                 }
                 self.elsewhere = None;
+                // ⚠ A supervisor that judges is taken at its word, by its clock (FR-20.140): the API's own `uptimeSecs` may
+                // move with the machine's clock, and this watch's own counts would fail a version the supervisor does not.
+                if let Some(judged) = h.api.as_ref().and_then(|a| a.judged.as_ref()).filter(|_| h.handed_over) {
+                    self.waits_there = true;
+                    return match judged {
+                        Judged::Failed(why) => Verdict::Failed(why.clone()),
+                        Judged::Clean => Verdict::LeftToTheSupervisor,
+                        Judged::Watches => Verdict::Wait,
+                    };
+                }
                 // B44: an API that exits again and again, or does not serve, under a supervisor that
                 // runs fails the version by the same numbers as a service that does.
                 if let Some(a) = &h.api {
@@ -419,9 +477,20 @@ impl Watch {
                         return failed;
                     }
                 }
-                if ran_clean(t, h.uptime_secs, h.api_serving_secs) && now >= self.at_least {
-                    return Verdict::Confirmed;
+                // ⚠ Never confirmed under the supervisor of the version before: its own has not started yet.
+                if h.handed_over {
+                    self.waits_there |= h.api_serving_secs.is_some_and(|s| s >= t.clean_secs);
+                } else {
+                    if std::mem::take(&mut self.waits_there) {
+                        self.deadline_from = now;
+                    }
+                    if ran_clean(t, h.uptime_secs, h.api_serving_secs) && now >= self.at_least {
+                        return Verdict::Confirmed;
+                    }
                 }
+            } else if std::mem::take(&mut self.waits_there) {
+                // Nobody judges it while its supervisor says nothing: the deadline runs from here until it does again.
+                self.deadline_from = now;
             }
         } else {
             // Whatever answers next is another process (#1062).
@@ -435,7 +504,7 @@ impl Watch {
                 return Verdict::Failed(format!("it has not been running for {} seconds", now - since));
             }
         }
-        if now >= t.deadline_secs {
+        if !self.waits_there && now.saturating_sub(self.deadline_from) >= t.deadline_secs {
             return Verdict::Failed(format!("it did not run cleanly for {} within {}", span(t.clean_secs), span(t.deadline_secs)));
         }
         Verdict::Wait
@@ -510,9 +579,15 @@ fn health_from(s: &serde_json::Value) -> Option<Health> {
         exits: u32::try_from(exits).unwrap_or(u32::MAX),
         exit_secs_ago: w["exitSecsAgo"].as_array().into_iter().flatten().filter_map(|a| a.as_u64()).collect(),
         not_serving_secs: w["notServingSecs"].as_u64(),
+        judged: w.get("failed").map(|f| match f.as_str() {
+            Some(why) => Judged::Failed(why.into()),
+            None if w["underWatch"] == false => Judged::Clean,
+            None => Judged::Watches,
+        }),
         stop_asked: w["stopAskedSecs"].as_u64().zip(w["stopAskedLimitSecs"].as_u64()),
     });
-    Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving, version: s["homeVersion"].as_str().map(str::to_string), api: counts })
+    let (api_version, home) = (s["apiVersion"].as_str(), s["homeVersion"].as_str());
+    Some(Health { uptime_secs: s["uptimeSecs"].as_u64()?, api_serving_secs: serving, version: api_version.or(home).map(str::to_string), handed_over: api_version.is_some() && api_version != home, api: counts })
 }
 
 fn watch(t: &Tuning, expected: &str) -> Verdict {
@@ -530,6 +605,11 @@ fn back_numbers(t: &Tuning) -> (Tuning, u64) {
 
 /// [`watch`], confirmed no sooner than `at_least` seconds into it ([`Watch::at_least`]).
 fn watch_at_least(t: &Tuning, expected: &str, at_least: u64) -> Verdict {
+    watch_until(t, expected, at_least, &|| false)
+}
+
+/// And ended with no verdict once `left` says that nothing is watched any more.
+fn watch_until(t: &Tuning, expected: &str, at_least: u64, left: &dyn Fn() -> bool) -> Verdict {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return Verdict::Failed(format!("no runtime to watch with: {e}")),
@@ -537,7 +617,7 @@ fn watch_at_least(t: &Tuning, expected: &str, at_least: u64) -> Verdict {
     let started = Instant::now();
     let mut w = Watch::new(expected).at_least(at_least);
     loop {
-        if STOP.load(Ordering::SeqCst) {
+        if STOP.load(Ordering::SeqCst) || left() {
             return Verdict::Wait;
         }
         let observed = pointer::observe().unwrap_or_default();
@@ -722,8 +802,19 @@ trait World {
     fn unregister(&self) -> Result<()>;
     /// What the running server says its data is compatible with ([`data_compatibility`]).
     fn data_compatibility(&self) -> crate::fcv::Data;
-    /// The supervisor's gate, asked again right before a switch: `Ok` when it is open, else why not.
+    /// The supervisor's gate, asked again right before a switch: `Ok` when it is open, else why not. The restart's.
     fn gate(&self) -> std::result::Result<(), String>;
+    /// FR-20.137: the handover's gate. Asked only under a supervisor that says it knows the restart that follows.
+    fn handover_gate(&self) -> HandoverGate;
+    /// FR-20.137: what the supervisor that runs says of itself, its status; null with no answer within 5 seconds.
+    fn says(&self) -> serde_json::Value;
+    /// FR-20.138: which version's API serves.
+    fn api(&self) -> by_handover::Api;
+    /// The API of `version` stands by beside it, proven; else why not.
+    fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off>;
+    /// The handover to it; None with no answer in the time one may take.
+    fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>>;
+    fn pause(&self, d: Duration);
     /// A backup taken by the running server before a switch ([`backup_now`]).
     fn backup(&self) -> Result<()>;
     /// B44: before a way back by a restart of the service, the wait until the API has no fiscal work
@@ -815,6 +906,25 @@ impl World for Live {
             other => Err(other.map(|c| c.reason).unwrap_or_default()),
         }
     }
+    fn handover_gate(&self) -> HandoverGate {
+        let answered = tokio::runtime::Builder::new_current_thread().enable_all().build().ok().and_then(|rt| gate_answer(&rt));
+        HandoverGate::read(answered.unwrap_or_default().get("handover"))
+    }
+    fn says(&self) -> serde_json::Value {
+        supervisor_status().unwrap_or_default()
+    }
+    fn api(&self) -> by_handover::Api {
+        by_handover::Api::read(supervisor_status().as_ref())
+    }
+    fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off> {
+        by_handover::stand_by_at(&crate::ipc::default_endpoint(), version)
+    }
+    fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>> {
+        by_handover::hand_over_at(&crate::ipc::default_endpoint())
+    }
+    fn pause(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
     fn backup(&self) -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         backup_now(&rt)
@@ -853,11 +963,15 @@ fn supervisor_run_from(status: &serde_json::Value, now: i64) -> Option<install::
     Some(install::SupervisorRun { pid, started: Some(now.saturating_sub(up)) })
 }
 
-/// B47: the API's own status as the supervisor relays it, asked within 5 s, or `None` with no answer.
-fn api_status() -> Option<serde_json::Value> {
+/// The supervisor's status, asked within 5 s, or `None` with no answer.
+fn supervisor_status() -> Option<serde_json::Value> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let answer = rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await }).ok()?.ok()?;
-    Some(answer.status?["api"].clone())
+    rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await }).ok()?.ok()?.status
+}
+
+/// B47: the API's own status as the supervisor relays it ([`supervisor_status`]).
+fn api_status() -> Option<serde_json::Value> {
+    Some(supervisor_status()?["api"].clone())
 }
 
 /// What [`reconcile`] did: whether it moved the service's pointer, and whether it restarted the
@@ -1201,8 +1315,10 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reco
         // once nothing fiscal and no background task is in flight, five minutes at most: this
         // finishes a way back a crash interrupted after the state was marked, a way back by a restart.
         // B47 mend 6 (F1): a try after a pointing that failed is made with no stop.
+        // FR-20.140: nor where the state's version serves already, its pointer all that is missing: a handover in reverse
+        // whose run ended before it moved.
         let running = world.running();
-        let stop = running && moved && failed_before.is_none();
+        let stop = running && moved && failed_before.is_none() && !by_handover::runs_whole(&world.says(), &state.current);
         if stop {
             world.quiet();
         }
@@ -1305,7 +1421,7 @@ fn watch_after_a_way_back(t: &Tuning, version: &str) {
         Verdict::Confirmed => tracing::info!(version = %version, "switched back: the previous version runs"),
         Verdict::Failed(r) => tracing::error!(version = %version, reason = %r, "switched back, and the previous version does not run either"),
         Verdict::AwaitsRestart { runs } => tracing::error!(version = %version, %runs, "switched back, and the service still runs another version"),
-        Verdict::Wait => {}
+        Verdict::Wait | Verdict::LeftToTheSupervisor => {}
     }
 }
 
@@ -1424,6 +1540,44 @@ struct UpdateContext {
     egress: (u16, String),
     open: bool,
     reason: String,
+    /// FR-20.137: the handover's gate; None from a supervisor that has the restart's alone.
+    handover: Option<HandoverGate>,
+}
+
+impl UpdateContext {
+    /// Whether the look goes on, by the gate of the kind chosen for the version (`prepared`), at either while none is
+    /// chosen: `updates.rs#wake_gate`'s rule. Else why not.
+    fn goes_on(&self, prepared: Option<&install::Preparing>) -> std::result::Result<(), String> {
+        match (&self.handover, prepared) {
+            (Some(HandoverGate::Open), None) => Ok(()),
+            (Some(HandoverGate::Open), Some(p)) if p.handover => Ok(()),
+            (Some(HandoverGate::Closed(why)), Some(p)) if p.handover => Err(why.clone()),
+            _ if self.open => Ok(()),
+            _ => Err(self.reason.clone()),
+        }
+    }
+}
+
+/// FR-20.137: what the supervisor answers of the handover's gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HandoverGate {
+    Open,
+    Closed(String),
+    /// Too little memory for a second API: the version is switched to by a restart (row 4).
+    TooLittleMemory(String),
+}
+
+impl HandoverGate {
+    /// ⚠ An answer that is not there, or does not say, is a closed gate.
+    fn read(said: Option<&serde_json::Value>) -> Self {
+        let said = said.unwrap_or(&serde_json::Value::Null);
+        let why = said["reason"].as_str().unwrap_or("the supervisor does not say whether a handover may be made now").to_string();
+        match (said["open"].as_bool(), said["tooLittleMemory"].as_bool()) {
+            (Some(true), _) => HandoverGate::Open,
+            (_, Some(true)) => HandoverGate::TooLittleMemory(why),
+            _ => HandoverGate::Closed(why),
+        }
+    }
 }
 
 fn ask_context(rt: &tokio::runtime::Runtime) -> Option<UpdateContext> {
@@ -1448,6 +1602,7 @@ fn ask_context(rt: &tokio::runtime::Runtime) -> Option<UpdateContext> {
         egress: (s["egress"]["port"].as_u64().and_then(|p| u16::try_from(p).ok())?, s["egress"]["secret"].as_str()?.to_string()),
         open: s["gate"]["open"].as_bool() == Some(true),
         reason: s["gate"]["reason"].as_str().unwrap_or_default().to_string(),
+        handover: s.get("handover").map(|h| HandoverGate::read(Some(h))),
     })
 }
 
@@ -1459,6 +1614,11 @@ fn ask_gate(rt: &tokio::runtime::Runtime) -> Option<std::result::Result<(), Stri
         .ok()?
         .ok()?;
     gate_from(&answer)
+}
+
+/// The whole answer to `update-gate`: both gates, where the supervisor has two.
+fn gate_answer(rt: &tokio::runtime::Runtime) -> Option<serde_json::Value> {
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::UpdateGate)).await }).ok()?.ok()?.status
 }
 
 /// An `update-gate` answer: open, or closed and why. `None` for a refusal, which is what a
@@ -1545,8 +1705,8 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let Some(ctx) = ask_context(&rt) else { return Ok(false) };
-    if !ctx.open {
-        tracing::info!(reason = %ctx.reason, "no update now");
+    if let Err(reason) = ctx.goes_on(None) {
+        tracing::info!(%reason, "no update now");
         return Ok(false);
     }
     use base64::Engine as _;
@@ -1563,6 +1723,11 @@ fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     let offer = offer_from(&body).context("global's offer for this machine is not one this helper takes")?;
     let state = UpdateState::load(root)?;
     if !crate::version::is_upgrade(&state.current, &offer.version) || state.failed.iter().any(|f| f.version == offer.version) {
+        return Ok(false);
+    }
+    // FR-20.137: the kind chosen for it at an earlier look has a gate of its own.
+    if let Err(reason) = ctx.goes_on(state.prepared(&offer.version)) {
+        tracing::info!(version = %offer.version, %reason, "no update now");
         return Ok(false);
     }
     // FR-20.50 (P3-8c): a SUPTO version waits for its declaration. What runs is the current home's
@@ -1686,6 +1851,85 @@ fn after_the_backup(root: &Root, version: &str, decided: &Decided) -> Result<Aft
     Ok(AfterBackup::Holds)
 }
 
+/// FR-20 B52's ruling: how many tries by a handover may fail at one version before it is switched to by a restart.
+const HANDOVER_TRIES: u32 = 3;
+
+/// FR-20.137: the kind of switch to `version`, which is unpacked and verified, by what the supervisor `says` of itself
+/// and by the lines in both releases' signed homes. `None`: a restart as ever, and nothing is written. ⚠ So it is under
+/// every supervisor that does not say it knows the restart that follows (row 86), whatever was chosen before.
+///
+/// A restart, once chosen, stays the version's kind: the supervisor wakes for that gate alone.
+fn choose(root: &Root, state: &UpdateState, version: &str, says: &serde_json::Value) -> Option<install::Preparing> {
+    if says[crate::updates::RESTART_THAT_FOLLOWS] != true {
+        return None;
+    }
+    let before = state.prepared(version).cloned().unwrap_or_else(|| install::Preparing { version: version.into(), handover: true, ..Default::default() });
+    if !before.handover {
+        return Some(before);
+    }
+    Some(match by_restart_only(root, state, version, says, &before) {
+        Some(why) => install::Preparing { handover: false, why, ..before },
+        None => before,
+    })
+}
+
+/// Why `version` is switched to by a restart, or `None`: a handover may be made.
+fn by_restart_only(root: &Root, state: &UpdateState, version: &str, says: &serde_json::Value, before: &install::Preparing) -> Option<String> {
+    if before.tries >= HANDOVER_TRIES {
+        return Some(format!("{} tries by a handover failed, the last: {}", before.tries, before.why));
+    }
+    // The supervisor that would hand over is the state's own version's: its lines are read from that home.
+    let runs = says["homeVersion"].as_str().unwrap_or("none it names");
+    if runs != state.current {
+        return Some(format!("the server's supervisor is version {runs}, not {}", state.current));
+    }
+    let (from, to) = (root.version_dir(&state.current), root.version_dir(version));
+    let lines = match install::ReleaseLines::read(&to) {
+        Ok(lines) => lines,
+        Err(e) => return Some(format!("its release's lines cannot be read ({e:#})")),
+    };
+    let unknown = || lines.unknown_to(&from, version).unwrap_or_else(|e| Some(format!("this server's own home cannot be read ({e:#})")));
+    if let Some(why) = lines.no_standby(version).or_else(unknown) {
+        return Some(why);
+    }
+    // Another database stops and starts, whatever its API can do.
+    let mongod = |home: &Path| install::HomeManifest::read(home).ok().and_then(|m| m.mongod);
+    match (mongod(&from), mongod(&to)) {
+        (Some(a), Some(b)) if a == b => None,
+        (a, b) => {
+            let or = |v: Option<String>| v.unwrap_or("one it does not name".into());
+            Some(format!("its database is mongod {}, and the one that runs {}", or(b), or(a)))
+        }
+    }
+}
+
+/// Writes the kind chosen into the update state, which the supervisor wakes by, unless it stands there already.
+fn write_kind(root: &Root, state: &mut UpdateState, chosen: install::Preparing) -> Result<()> {
+    if state.preparing.as_ref() != Some(&chosen) {
+        tracing::info!(version = %chosen.version, by = if chosen.handover { "handover" } else { "restart" }, why = %chosen.why, "how the version is switched to");
+        state.preparing = Some(chosen);
+        state.save(root)?;
+    }
+    Ok(())
+}
+
+/// The gate of the kind `state` names for `version`, asked under the update lock. A handover refused for memory is
+/// written as a restart (row 4), and the restart's gate is asked in its place.
+fn gate_of_its_kind(root: &Root, state: &mut UpdateState, by_handover: &mut bool, world: &dyn World) -> Result<std::result::Result<(), String>> {
+    if *by_handover {
+        match world.handover_gate() {
+            HandoverGate::Open => return Ok(Ok(())),
+            HandoverGate::Closed(why) => return Ok(Err(why)),
+            HandoverGate::TooLittleMemory(why) => {
+                *by_handover = false;
+                let chosen = state.preparing.clone().unwrap_or_default();
+                write_kind(root, state, install::Preparing { handover: false, why, ..chosen })?;
+            }
+        }
+    }
+    Ok(world.gate())
+}
+
 /// The automatic update's switch to `version`, which is installed and verified.
 ///
 /// ⚠ The update lock covers the decision and the switch, and never the backup between them (#1069).
@@ -1714,12 +1958,15 @@ fn after_the_backup(root: &Root, version: &str, decided: &Decided) -> Result<Aft
 ///    - Another install still holds the lock five minutes after the backup: only `update apply`
 ///      holds it through a backup of its own. It is not waited for ([`Switch::NotNow`]): its switch
 ///      starts the helper again, and that run watches it.
+///    - The gate is the one of the kind of switch chosen for the version (FR-20.137, [`choose`]), both
+///      times, and the kind is written before the state is the one decided on.
 ///    - The gate is the supervisor's alone (`update-gate`): a network that fails after a two-hour
 ///      backup closes nothing.
 fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Switch> {
+    let mut by_handover;
     let decided = {
         let _lock = Lock::take(root, Duration::from_secs(300))?;
-        let state = UpdateState::load(root)?;
+        let mut state = UpdateState::load(root)?;
         let plan = install::plan(&state, version, current_is_whole(root, &state));
         if !matches!(plan, Plan::Attempt { .. }) {
             tracing::info!(version, ?plan, "not switched to");
@@ -1728,8 +1975,13 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         if let Some(why) = crate::fcv::refusal(root, &state.current, version, &|| world.data_compatibility()) {
             anyhow::bail!("not switched to: {why}");
         }
+        let chosen = choose(root, &state, version, &world.says());
+        by_handover = chosen.as_ref().is_some_and(|c| c.handover);
+        if let Some(chosen) = chosen {
+            write_kind(root, &mut state, chosen)?;
+        }
         // The gate again: a till may have opened during the download.
-        if let Err(reason) = world.gate() {
+        if let Err(reason) = gate_of_its_kind(root, &mut state, &mut by_handover, world)? {
             tracing::info!(version, %reason, "installed, and not switched to now: a later chance downloads it again");
             return Ok(Switch::NotNow);
         }
@@ -1737,7 +1989,7 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
     };
     // With the lock let go (#1069).
     let backed_up = world.backup();
-    let Some(_lock) = Lock::take_within(root, AFTER_THE_BACKUP)? else {
+    let Some(lock) = Lock::take_within(root, AFTER_THE_BACKUP)? else {
         tracing::info!(version, "another install has held the update lock since the backup: not switched to now, and its own switch is watched once it is made");
         return Ok(Switch::NotNow);
     };
@@ -1752,17 +2004,20 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
     if let AfterBackup::Lapsed(why) = after {
         anyhow::bail!("not switched to: {why}");
     }
+    let Decided { mut state, plan } = decided;
     // The gate once more: a till may have opened during the backup.
-    if let Err(reason) = world.gate() {
+    if let Err(reason) = gate_of_its_kind(root, &mut state, &mut by_handover, world)? {
         tracing::info!(version, %reason, "backed up, and not switched to now: a later chance downloads it again");
         return Ok(Switch::NotNow);
     }
-    let Decided { state, plan } = decided;
     // B47: the fourth line, said before the switch.
     if let Plan::Attempt { from } = &plan {
         if let Some(word) = no_way_back_word(version, &install::ReleaseLines::read(&root.version_dir(version)).unwrap_or_default(), from) {
             tracing::warn!(version, "{word}");
         }
+    }
+    if by_handover {
+        return by_handover::switch(root, state, &plan, version, world, lock);
     }
     let data = data_dir()?;
     let next = install::apply(&state, version, &plan, "helper");
@@ -1937,7 +2192,29 @@ enum Turn {
 /// it; nothing to watch prunes too.
 fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) -> Result<Turn> {
     let lock = Lock::take(root, Duration::from_secs(300))?;
-    let state = UpdateState::load(root)?;
+    let mut state = UpdateState::load(root)?;
+    // FR-20.138 (rows 16 and 52): a handover this helper's last run did not see to its end. Before `reconcile`, which would
+    // stop the service to point it.
+    if by_handover::between(&state) {
+        if let Err(e) = by_handover::settle_the_mark(root, &state, None, world) {
+            tracing::warn!(error = %format!("{e:#}"), "a handover that was marked was not made: the update begins again at a later chance");
+        }
+        state = UpdateState::load(root)?;
+        // ⚠ The state could not be written (FR-20.140). Taken as it stands, `reconcile` would stop the service under open
+        // tills to point it at the version just called off. The supervisor wakes a run for the mark.
+        if by_handover::between(&state) {
+            anyhow::bail!("the mark of a handover could not be settled: nothing is stopped or pointed for it, and the next run settles it");
+        }
+    }
+    // FR-20.140 (row 56): before `reconcile` too, which would make it by a stop nobody said yes to.
+    if let Some(mark) = state.going_back.clone().filter(install::GoingBack::by_handover) {
+        let made = by_handover::asked_back(root, &state, &mark, world)?;
+        state = UpdateState::load(root)?;
+        if made {
+            prune(root, &state);
+            return Ok(Turn::Done);
+        }
+    }
     let mut made = reconcile(root, &state, world)?;
     let resumed = resumed_watch(&state, made.moved);
     let watches_itself = matches!(resumed, Resumed::Back(_) | Resumed::Return(_));
@@ -2112,6 +2389,10 @@ fn turns(root: &Root) -> Result<()> {
                     let (after, at_least) = back_numbers(&t);
                     let end = return_watch(root, &r, restarted, &Live, &mut |version| watch_at_least(&after, version, at_least), &install::now_secs)?;
                     tracing::info!(?end, version = %r.version, from = %r.from, "the run that took the return up ended");
+                    // FR-20.140 (row 73): a version a package installed while the return was watched: switched to by this run.
+                    if end == ReturnEnd::Replaced && UpdateState::load(root).is_ok_and(|s| s.attempting.is_some()) {
+                        continue;
+                    }
                     if let ReturnEnd::NothingRuns(due) = end {
                         note_retry_end(root, until());
                         if wait_to_retry(due, &install::now_secs, &|| Live.running(), &|| STOP.load(Ordering::SeqCst), &mut std::thread::sleep) {
@@ -2171,7 +2452,10 @@ fn turns(root: &Root) -> Result<()> {
             continue;
         }
         tracing::info!(version = %attempt.version, from = %attempt.from, by = %attempt.by, "watching an update");
-        let verdict = watch(&t, &attempt.version);
+        // FR-20.140 (row 56): a person may go back from a version handed over to while it is watched: this run makes it.
+        let over = UpdateState::load(root).is_ok_and(|s| s.watched_after_a_handover() == Some(&attempt));
+        let left = || over && UpdateState::load(root).is_ok_and(|s| s.attempting.as_ref() != Some(&attempt));
+        let verdict = watch_until(&t, &attempt.version, 0, &left);
         let _lock = Lock::take(root, Duration::from_secs(300))?;
         let state = UpdateState::load(root)?;
         if state.attempting.as_ref() != Some(&attempt) {
@@ -2179,6 +2463,10 @@ fn turns(root: &Root) -> Result<()> {
             continue;
         }
         match verdict {
+            Verdict::LeftToTheSupervisor => {
+                tracing::info!(version = %attempt.version, "handed over to, it ran cleanly: the supervisor watches it on, and wakes this helper when it fails; it is confirmed after the restart that follows");
+                return Ok(());
+            }
             Verdict::Wait => {
                 tracing::info!(version = %attempt.version, "stopped while watching: the next start resumes it");
                 return Ok(());
@@ -2337,6 +2625,14 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     // run watches the version gone back to (W5, `resumed_watch`).
     let next = install::rolled_back(state, attempt, reason);
     next.save(root)?;
+    // FR-20.140: with nothing stopped, where the supervisor that runs is the version before's own.
+    if let Ok(pointed) = by_handover::back(root, &next.current, &attempt.version, world) {
+        let ensured = by_handover::handed_back(root, &attempt.version, pointed, world)?;
+        if let Err(e) = world.point_helper(root, &next.last_known_good) {
+            tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
+        }
+        return Ok((next, ensured));
+    }
     // B44: a way back by a restart waits for fiscal work and background tasks to end, five minutes at
     // most, and not at all when the API gives no answer. Asked right before the stop: a command that
     // begins after the question is the API's stop's to wait for.
@@ -2391,6 +2687,7 @@ enum BackEnd {
 ///   judged, and every later run takes it up ([`return_watch`]). Its restart refused (B47 mend 4,
 ///   finding 3): taken up at once by [`return_watch`], which starts the service when nothing runs, and
 ///   when that is refused too the run waits and tries again ([`BackEnd::ReturnWaits`]).
+/// - FR-20.140: all of it the same where the version left was not confirmed ([`install::Returned::unconfirmed`]).
 fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: &mut dyn FnMut(&str) -> Verdict, now: &dyn Fn() -> i64) -> Result<BackEnd> {
     tracing::info!(left = %mark.left, to = %mark.to, by = %mark.by, "watching the version a person went back to");
     // B47 mend 5 (F2, F5), mend 6: what runs is made sure of before the watch, under the lock while the
@@ -2437,7 +2734,7 @@ fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: 
         return Ok(BackEnd::Replaced);
     }
     match verdict {
-        Verdict::Wait | Verdict::AwaitsRestart { .. } => {
+        Verdict::Wait | Verdict::LeftToTheSupervisor | Verdict::AwaitsRestart { .. } => {
             tracing::warn!(left = %mark.left, to = %mark.to, "the watch of the way back did not end here: its mark stands, and the next run of the helper takes it up");
             Ok(BackEnd::Stands)
         }
@@ -2546,27 +2843,39 @@ fn return_watch(root: &Root, r: &install::Returned, restarted: bool, world: &dyn
         return Ok(ReturnEnd::Replaced);
     }
     let end = match after {
-        Verdict::Wait => ReturnEnd::Stands,
+        Verdict::Wait | Verdict::LeftToTheSupervisor => ReturnEnd::Stands,
         Verdict::AwaitsRestart { runs } => {
             state.return_seen(r.at, &format!("{runs} runs instead")).save(root)?;
             tracing::error!(version = %r.version, %runs, "THE WAY BACK FAILED, and the version returned to does not run yet: another still answers; the next run restarts the service for it");
             ReturnEnd::Stands
         }
         Verdict::Confirmed => {
-            state.return_judged(r.at, Ok(()), now()).save(root)?;
+            let next = state.return_judged(r.at, Ok(()), now());
+            next.save(root)?;
+            helper_of_the_confirmed(root, &state, &next, world);
             tracing::error!(version = %r.version, from = %r.from, "THE WAY BACK FAILED: the server returned to the version left, which runs again with the fault it was left for; a person decides");
             ReturnEnd::Judged(Verdict::Confirmed)
         }
         Verdict::Failed(why) => {
             // B47 mend 5 (F1): with the supervisor that ran it, which runs on (its API restarted with no
             // end): only a start after this one is woken for and watched again.
-            state.return_judged(r.at, Err(why.clone()), now()).return_judged_by(r.at, world.supervisor()).save(root)?;
-            tracing::error!(version = %r.version, from = %r.from, reason = %why, "THE WAY BACK AND THE RETURN BOTH FAILED: no version runs; a person must act at the machine");
+            let next = state.return_judged(r.at, Err(why.clone()), now()).return_judged_by(r.at, world.supervisor());
+            next.save(root)?;
+            tracing::error!(version = %r.version, from = %r.from, reason = %why, "THE WAY BACK AND THE RETURN BOTH FAILED: {}", next.returned.as_ref().map(install::Returned::said).unwrap_or_default());
             ReturnEnd::Judged(Verdict::Failed(why))
         }
     };
     prune(root, &UpdateState::load(root)?);
     Ok(end)
+}
+
+/// FR-20.140: `next` confirmed the version returned to, which was not known good: the helper that runs is its own from here on.
+fn helper_of_the_confirmed(root: &Root, before: &UpdateState, next: &UpdateState, world: &dyn World) {
+    if next.last_known_good != before.last_known_good {
+        if let Err(e) = world.point_helper(root, &next.last_known_good) {
+            tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
+        }
+    }
 }
 
 /// B47 mend 4 (finding 3): a run whose return found nothing running and its restart refused
@@ -2630,8 +2939,9 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
     };
-    let asked = BackAsked { by: &by, reason: &reason, now: install::now_secs(), yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: pointer::helper_can_restart() };
-    let Some((said, handed)) = back_with(&root, &Live, asked)? else {
+    let now = install::now_secs();
+    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: pointer::helper_can_restart() };
+    let Some((said, handed, mark)) = back_with(&root, &Live, asked)? else {
         println!("Not gone back: nothing was changed.");
         return Ok(1);
     };
@@ -2640,14 +2950,77 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
     if handed != Some(HandedOver::TakenUp) {
         return Ok(NOT_TAKEN_UP);
     }
-    if let Some(mark) = UpdateState::load(&root)?.going_back {
-        let ended = |s: &UpdateState| back_ended(s, &mark);
-        let followed = Followed { to: &mark.to, from: &mark.left, ended: &ended };
-        let last = follow(&followed, &mut || seen_here(&root), &mut Wall(Instant::now()), FOLLOW_LIMIT, &mut |line| println!("{line}"));
-        println!("{last}");
+    let mut say = |line: &str| println!("{line}");
+    follow_back(&mark, &mut || seen_here(&root), &mut Wall(Instant::now()), &mut say);
+    // FR-20.140 (row 56): the person is told what held it, and offered the restart, with its gap said before the yes.
+    let state = UpdateState::load(&root)?;
+    let Some(not) = state.back_not_made.as_ref().filter(|n| n.asked_at == now) else { return Ok(0) };
+    let asked = BackAsked { by: &by, reason: &reason, now, yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE, restarts: false };
+    let (code, mark) = after_not_made(&root, &Live, asked, &state, not, yes, &mut say)?;
+    if let Some(mark) = mark {
+        follow_back(&mark, &mut || seen_here(&root), &mut Wall(Instant::now()), &mut say);
     }
-    Ok(0)
+    Ok(code)
 }
+
+/// A person's mark, followed to its end and its last words said. ⚠ By the mark that was written, never by the one that is found: on a
+/// quick machine the helper has ended it before this command looks, and those words are all that says that it is made.
+fn follow_back(mark: &install::GoingBack, look: &mut dyn FnMut() -> Seen, clock: &mut dyn Clock, say: &mut dyn FnMut(&str)) {
+    let ended = |s: &UpdateState| back_ended(s, mark);
+    let last = follow(&Followed { to: &mark.to, from: &mark.left, ended: &ended }, look, clock, FOLLOW_LIMIT, say);
+    say(&last);
+}
+
+/// FR-20.140 (row 56): a person's way back by a handover was not made: what held it is said, and a restart is offered where
+/// [`restart_offered`] says so; nothing is changed otherwise. The command's exit code, and the mark to follow once the helper has taken
+/// it up. `unattended`: a yes given beforehand was to the
+/// handover, and is none to a restart.
+fn after_not_made(root: &Root, world: &dyn World, asked: BackAsked, state: &UpdateState, not: &install::BackNotMade, unattended: bool, say: &mut dyn FnMut(&str)) -> Result<(i32, Option<install::GoingBack>)> {
+    say(&not_made_word(not, &state.current));
+    if !restart_offered(not) {
+        say(&no_restart_word(not, &state.current));
+        return Ok((1, None));
+    }
+    let Some(attempt) = handed_back_from(state, world) else { return Ok((1, None)) };
+    if unattended {
+        say("It can be made by a restart of the service: ask again without --yes to be asked for that.");
+        return Ok((1, None));
+    }
+    let Some((said, handed, mark)) = back_over_with(root, world, asked, state, attempt, true)? else {
+        say("Not gone back: nothing was changed.");
+        return Ok((1, None));
+    };
+    say(&said);
+    Ok(if handed == Some(HandedOver::TakenUp) { (0, Some(mark)) } else { (NOT_TAKEN_UP, None) })
+}
+
+/// FR-20.140 (row 56): whether a restart onto the version before is offered once the handover to it was not made: only where the
+/// version before stood beside the one that serves, proven, and what a restart waits for or may cut was all that held it.
+///
+/// ⚠ A list of what is offered, never of what is not: onto a version that did not start a minute ago, a restart leaves the
+/// shop with no server. So a reason nobody thought of offers nothing, and neither does a move of an organization (its step is
+/// not waited for by a restart) nor a contract step under way (the version before could not read what it leaves).
+fn restart_offered(not: &install::BackNotMade) -> bool {
+    not.proven && !not.held.is_empty() && not.held.iter().all(|h| matches!(h.what.as_str(), "fiscal" | "request" | "answer" | "run" | "task" | "timer" | "event" | "audit" | "control"))
+}
+
+/// And why none is, for the person who asked.
+fn no_restart_word(not: &install::BackNotMade, serves: &str) -> String {
+    if not.proven && !not.held.is_empty() {
+        return "No restart is offered over that.".into();
+    }
+    if by_handover::for_memory(&not.why) {
+        return format!(
+            "So {to} was not tried beside {serves}, and whether it runs is not known: no restart onto it is offered now. There is a way: restart the service by hand ({}), with the tills closed. {serves} is confirmed after five clean minutes (`lgr-server update status` says when). Then ask `lgr-server update back` again: it goes back to {to} by a restart, and returns to {serves} by itself if {to} does not run.",
+            install::RESTART_BY_HAND,
+            to = not.to,
+        );
+    }
+    format!("{} was not proven to run beside {serves}. A restart onto a version that does not run would leave the shop with no server, so none is offered.", not.to)
+}
+
+/// A person's way back, marked: what is said of it, whether a run of the helper took it up (None: its start was refused), and the mark.
+type Marked = (String, Option<HandedOver>, install::GoingBack);
 
 /// What a person reads before the yes: from which version to which, since when it is confirmed, that
 /// nothing is restored and nothing written is lost, and what a till's open page meets (row 82).
@@ -2703,8 +3076,13 @@ fn back_word(state: &UpdateState, to: &str, now: i64, restarts: bool) -> String 
 /// took the mark up (None: its start was refused). Started twice and not taken up, or refused, the
 /// words say that nothing makes it yet and what will: the version left's supervisor while the service
 /// runs it, else a person ([`not_taken_word`]).
-fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<(String, Option<HandedOver>)>> {
+///
+/// FR-20.140 (row 56): from a version handed over to and not confirmed yet, [`back_over_with`].
+fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<Marked>> {
     let state = UpdateState::load(root)?;
+    if let Some(attempt) = handed_back_from(&state, world) {
+        return back_over_with(root, world, asked, &state, attempt, false);
+    }
     let to = state.back_to().map_err(|why| anyhow::anyhow!("not gone back: {why}"))?;
     install::verify_home(&root.version_dir(&to)).with_context(|| format!("not gone back: {to}, the version before, is not whole on disk"))?;
     // B47 mend (N2): a HOME.json that cannot be read refuses, naming the file: its fourth line is unknown.
@@ -2738,7 +3116,8 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
     let left = state.current.clone();
-    let mut next = state.going_back_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None });
+    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None, over: None, by_restart: false };
+    let mut next = state.going_back_marked(mark.clone());
     // B47 mend 7 (F3): what was recorded of the pointing at the version left is over with this mark.
     next.serving = next.serving.and_then(install::ServingFault::decided_again);
     next.save(root)?;
@@ -2757,7 +3136,93 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
         Ok(HandedOver::NotTaken) => format!("Going back from {left} to {to}: marked.\n{}", not_taken_word("nothing makes the way back", None, runs)),
         Err(e) => format!("Going back from {left} to {to}: marked.\n{}", not_taken_word("nothing makes the way back", Some(e), runs)),
     };
-    Ok(Some((said, handed.ok())))
+    Ok(Some((said, handed.ok(), mark)))
+}
+
+/// FR-20.140 (row 56): the attempt a person's way back leaves by the handover in reverse: at a version handed over to, whose
+/// API runs under the supervisor of the version before. After the restart that follows, the way back is a restart's.
+fn handed_back_from(state: &UpdateState, world: &dyn World) -> Option<Attempt> {
+    let attempt = state.watched_after_a_handover()?;
+    let says = world.says();
+    (says["homeVersion"] == attempt.from.as_str() && says["apiVersion"] == attempt.version.as_str()).then(|| attempt.clone())
+}
+
+/// FR-20.140 (row 56): a person's way back from a version handed over to and not confirmed yet. By the handover in reverse,
+/// with nothing stopped; or, `by_restart`, once that was not made and the person was told what held it: a mark as [`back_with`]'s,
+/// which the helper's next turn makes true by the stop and the start (`reconcile`), and watches ([`back_watch`]).
+/// ⚠ The yes is to the one way that was said: a handover that is not made never becomes a restart by itself.
+///
+/// A run of the helper may be watching: only the update lock is waited for, and that run ends its watch for the mark.
+fn back_over_with(root: &Root, world: &dyn World, asked: BackAsked, state: &UpdateState, attempt: Attempt, by_restart: bool) -> Result<Option<Marked>> {
+    let (left, to) = (attempt.version.clone(), attempt.from.clone());
+    install::verify_home(&root.version_dir(&to)).with_context(|| format!("not gone back: {to}, the version before, is not whole on disk"))?;
+    let lines = install::ReleaseLines::read(&root.version_dir(&left)).map_err(|e| anyhow::anyhow!("not gone back: {e:#}, so whether {to} reads what {left} wrote is not known"))?;
+    if let Some(why) = lines.back_refused(&left, &to) {
+        anyhow::bail!("not gone back: {why}");
+    }
+    let how = if by_restart {
+        format!("by a restart of the service: the server is away for that restart. If {to} does not run, the update helper returns to {left} by itself, once, by one more restart")
+    } else {
+        "by a handover: nothing is stopped, and what a till asks for meanwhile waits a few seconds".to_string()
+    };
+    let words = format!(
+        "This goes back from {left}, which an update handed over to and which is not confirmed yet, to {to}, {how}.\n\
+         Nothing is restored, and nothing written since is lost: {to} goes on with the data as {left} left it, and every sale, receipt and document stays.\n\
+         {left} is not installed again by itself afterwards; the next newer release installs as any update."
+    );
+    if !(asked.yes)(&words) {
+        return Ok(None);
+    }
+    let mut unsaid = String::new();
+    if by_restart {
+        // The helper waits for what is in flight, five minutes at most; a person's is called off sooner.
+        let quiet = (asked.wait)();
+        if quiet == Quiet::NoAnswer {
+            // Row 57: no second question, since the yes was to a restart of a server that something holds.
+            unsaid = format!("The server's API does not answer, so nothing was waited for: a sale under way at a till is of unknown outcome. Check it at the till once {to} serves.\n");
+        }
+        if let Quiet::GaveUp { .. } | Quiet::Stopped = quiet {
+            anyhow::bail!("not gone back: a fiscal command or a background task is still in flight after {} seconds of waiting; nothing was changed, ask again once it has ended", PERSON_WAITS.as_secs());
+        }
+    }
+    let lock = Lock::take_within(root, asked.patience)?.context("not gone back: another update is in progress; ask again once it has ended")?;
+    if UpdateState::load(root)? != *state {
+        anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
+    }
+    let mark = install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.into(), reason: asked.reason.into(), ask: None, over: Some(attempt), by_restart };
+    let marked = state.back_from_attempt_marked(mark.clone());
+    marked.save(root)?;
+    drop(lock);
+    tracing::warn!(%left, %to, by = %asked.by, reason = %asked.reason, by_restart, "a person goes back from a version handed over to: marked, and the update helper makes it");
+    let handed = world.hand_over(root, &|| UpdateState::load(root).ok().as_ref() != Some(&marked) || (by_restart && world.service_version(root).as_deref() == Some(to.as_str())));
+    let runs = world.running().then_some(to.as_str());
+    let next = match &handed {
+        Ok(HandedOver::TakenUp) => "The update helper makes it now, as a service of its own: closing this window changes nothing. `lgr-server update status` says how it stands.".to_string(),
+        Ok(HandedOver::NotTaken) => not_taken_word("nothing makes the way back", None, runs),
+        Err(e) => not_taken_word("nothing makes the way back", Some(e), runs),
+    };
+    Ok(Some((format!("Going back from {left} to {to}: marked.\n{unsaid}{next}"), handed.ok(), mark)))
+}
+
+/// FR-20.140 (row 56): why a person's way back by a handover was not made, for the person who asked.
+fn not_made_word(n: &install::BackNotMade, serves: &str) -> String {
+    let what = |h: &install::Held| match h.what.as_str() {
+        "fiscal" => "a receipt is printing (a fiscal command is in flight)".to_string(),
+        "run" | "timer" => format!("a scheduled run is at work ({})", h.name),
+        "task" => format!("a background task is at work ({})", h.name),
+        "request" => format!("a request is at work ({})", h.name),
+        "answer" if h.name.starts_with(|c: char| c.is_ascii_digit()) => format!("the server still sends {}", h.name),
+        "answer" => format!("the server's API did not say what is at work ({})", h.name),
+        "migrations" => "the server's own data steps still run".to_string(),
+        "move" => format!("an organization is moving to another server ({})", h.name),
+        _ => format!("something is at work ({}: {})", h.what, h.name),
+    };
+    let (why, then) = if n.held.is_empty() {
+        (n.why.trim_end_matches('.').to_string(), "")
+    } else {
+        (format!("after a minute of tries {}", n.held.iter().map(what).collect::<Vec<_>>().join(", and ")), " Wait until that has ended, and ask again.")
+    };
+    format!("Not gone back to {} by a handover: {why}. Nothing was stopped, and {serves} serves on.{then}", n.to)
 }
 
 /// B47 mend 7 (F1): what a person's command reads while the update helper makes what it marked:
@@ -2817,7 +3282,9 @@ fn follow(f: &Followed, look: &mut dyn FnMut() -> Seen, clock: &mut dyn Clock, l
                 return format!("The update helper goes on by itself, as said above, with or without this command. {status}");
             }
         }
-        if seen.answering.as_deref() == Some(f.to) && seen.pointer.as_deref() == Some(f.to) {
+        // By a handover the supervisor of `to` answers all along: only the mark's end says that it is made.
+        let over = seen.state.as_ref().and_then(|s| s.going_back.as_ref()).is_some_and(install::GoingBack::by_handover);
+        if !over && seen.answering.as_deref() == Some(f.to) && seen.pointer.as_deref() == Some(f.to) {
             return format!("{} runs. The update helper watches it, and goes back to {} by itself if it does not run. {status}", f.to, f.from);
         }
         if seen.stopping && !stopping_said {
@@ -2825,7 +3292,7 @@ fn follow(f: &Followed, look: &mut dyn FnMut() -> Seen, clock: &mut dyn Clock, l
             stopping_said = true;
             said_at = clock.elapsed();
         }
-        if seen.pointer.as_deref() == Some(f.to) && !pointed_said {
+        if !over && seen.pointer.as_deref() == Some(f.to) && !pointed_said {
             say(&format!("The service is pointed at {}, and starts on it.", f.to));
             pointed_said = true;
             said_at = clock.elapsed();
@@ -2847,6 +3314,10 @@ fn follow(f: &Followed, look: &mut dyn FnMut() -> Seen, clock: &mut dyn Clock, l
 fn back_ended(state: &UpdateState, mark: &install::GoingBack) -> Option<String> {
     if state.going_back.as_ref() == Some(mark) {
         return None;
+    }
+    if mark.by_handover() {
+        let not = state.back_not_made.as_ref().filter(|n| n.asked_at == mark.at);
+        return Some(not.map_or_else(|| format!("The way back is made: {} serves, and nothing was stopped.", mark.to), |_| format!("The way back to {} was not made by a handover.", mark.to)));
     }
     Some(match state.return_live() {
         Some(r) if r.from == mark.to => returned_line(r),
@@ -3067,6 +3538,7 @@ fn return_started_again(root: &Root, world: &dyn World, watch: &mut dyn FnMut(&s
         Verdict::Confirmed => {
             if let Some(next) = state.return_served(&r.version, now()) {
                 next.save(root)?;
+                helper_of_the_confirmed(root, &state, &next, world);
                 tracing::info!(version = %r.version, "the version returned to, started again, ran clean through its watch: the alarm ends");
             }
         }
@@ -3074,7 +3546,7 @@ fn return_started_again(root: &Root, world: &dyn World, watch: &mut dyn FnMut(&s
             state.return_failed_again(r.at, why, now(), world.supervisor().or(Some(run))).save(root)?;
             tracing::error!(version = %r.version, reason = %why, "the version returned to, started again, did not run either: a person must still act at the machine");
         }
-        Verdict::Wait | Verdict::AwaitsRestart { .. } => {}
+        Verdict::Wait | Verdict::LeftToTheSupervisor | Verdict::AwaitsRestart { .. } => {}
     }
     Ok(Some(verdict))
 }
@@ -3840,13 +4312,16 @@ pub fn status(json: bool) -> Result<i32> {
     for f in &state.failed {
         println!("failed         {} ({})", f.version, f.reason);
     }
+    if let Some(p) = &state.preparing {
+        println!("prepared       {}", prepared_line(p));
+    }
     // B46: whether the way back from the version known good is still open.
     if let Some(line) = settled_line(&state) {
         println!("settled        {line}");
     }
     // B47: a way back a person asked, the return, said loudly, and what `update back` would do now.
     if let Some(m) = &state.going_back {
-        println!("going back     from {} to {}, asked by {} ({}): the helper watches {}, and returns to {} if it does not run", m.left, m.to, m.by, m.reason, m.to, m.left);
+        println!("going back     {}", going_back_line(m));
     }
     // B47 mend 3 (F-F, row 73): the return's own verdict; both failed, said so, and that a person must act.
     // B47 mend 4 (finding 2): only a record that has not ended (a later version confirmed, or the
@@ -3870,10 +4345,29 @@ pub fn status(json: bool) -> Result<i32> {
             }
         }
     }
-    println!("update back    {}", back_line(&root, &state));
+    println!("update back    {}", back_line(&root, &state, &Live));
     println!("pointed at     {} (what the service starts; `lgr-server status` says what runs)", service.as_deref().unwrap_or("?"));
     println!("on disk        {}", root.installed().join(", "));
     Ok(0)
+}
+
+/// FR-20.137: `update status`'s line for the version being prepared.
+fn prepared_line(p: &install::Preparing) -> String {
+    match (p.handover, p.why.as_str()) {
+        (true, "") => format!("{}, by a handover: the tills sell on", p.version),
+        (true, why) => format!("{}, by a handover: the tills sell on ({} of {HANDOVER_TRIES} tries failed, the last: {why})", p.version, p.tries),
+        (false, why) => format!("{}, by a restart, with the tills closed ({why})", p.version),
+    }
+}
+
+/// B47: `update status`'s line for a way back under way.
+fn going_back_line(m: &install::GoingBack) -> String {
+    let then = if m.by_handover() {
+        format!("the helper makes it by a handover, with nothing stopped; {} serves on if it is not made", m.left)
+    } else {
+        format!("the helper watches {}, and returns to {} if it does not run", m.to, m.left)
+    };
+    format!("from {} to {}, asked by {} ({}): {then}", m.left, m.to, m.by, m.reason)
 }
 
 /// B47 mend 3 (F-F): `update status`'s line for the return: being made, made, or failed too.
@@ -3886,7 +4380,17 @@ fn returned_line(r: &install::Returned) -> String {
 }
 
 /// B47: what `update back` would do now: the version it goes to, or why there is none.
-fn back_line(root: &Root, state: &UpdateState) -> String {
+///
+/// FR-20.140: by a handover only as long as the command itself would ([`handed_back_from`]): not after the restart that follows.
+fn back_line(root: &Root, state: &UpdateState, world: &dyn World) -> String {
+    if let Some(a) = handed_back_from(state, world) {
+        let not = state.back_not_made.as_ref().map(|n| format!(" ({})", not_made_word(n, &a.version))).unwrap_or_default();
+        return match install::ReleaseLines::read(&root.version_dir(&a.version)).map(|l| l.back_refused(&a.version, &a.from)) {
+            Err(e) => format!("refused: {e:#}"),
+            Ok(Some(why)) => format!("refused: {why}"),
+            Ok(None) => format!("to {}, by a handover until the restart that follows (`lgr-server update back`){not}", a.from),
+        };
+    }
     match state.back_to() {
         Err(why) => format!("no: {why}"),
         // B47 mend (N2): a HOME.json that cannot be read refuses, naming the file.
@@ -4025,6 +4529,12 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
+    mod by_handover_return;
+    mod by_handover_rows;
+    // On macOS no second API starts: its memory is not read there.
+    #[cfg(not(target_os = "macos"))]
+    mod by_handover_pipe;
+
     use super::*;
     use crate::fcv::{Data, Series};
     use pointer::Observed;
@@ -4052,7 +4562,7 @@ mod tests {
     /// Windows: STOP_PENDING, STOPPED with no error, START_PENDING: no crash.
     const WIN_BETWEEN: Observed = Observed { running: false, pid: None, auto_restarts: None, crashed: Some(false), stopping: false, stop_hint: None };
     fn healthy(secs: u64) -> Option<Health> {
-        Some(Health { uptime_secs: secs, api_serving_secs: Some(secs), version: Some(V.into()), api: None })
+        Some(Health { handed_over: false, uptime_secs: secs, api_serving_secs: Some(secs), version: Some(V.into()), api: None })
     }
 
     /// #1062: a package that moved the pointer and restarted nothing. The supervisor that answers is
@@ -4136,7 +4646,7 @@ mod tests {
 
     #[test]
     fn the_version_before_still_answering_neither_confirms_nor_fails_the_one_watched() {
-        let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
+        let before = |now: u64, version: Option<&str>| Some(Health { handed_over: false, uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
         for version in [Some("1.0.0"), None] {
             let mut w = Watch::new(V);
             for now in [0, 1, 10, 29] {
@@ -4194,8 +4704,8 @@ mod tests {
     /// restart) keeps the PID: the version before still, and its time runs on.
     #[test]
     fn the_time_another_version_answers_is_one_processs() {
-        let before = |now: u64, version: Option<&str>| Some(Health { uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
-        let fresh = |version: Option<&str>| Some(Health { uptime_secs: 0, api_serving_secs: None, version: version.map(str::to_string), api: None });
+        let before = |now: u64, version: Option<&str>| Some(Health { handed_over: false, uptime_secs: 86_400 + now, api_serving_secs: Some(86_000 + now), version: version.map(str::to_string), api: None });
+        let fresh = |version: Option<&str>| Some(Health { handed_over: false, uptime_secs: 0, api_serving_secs: None, version: version.map(str::to_string), api: None });
         // Restarted at 10 s, down until 34 s, and the new process answers at 35 s before it says.
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up_linux(10, 0), before(0, Some("1.0.0")), &T), Verdict::Wait);
@@ -4316,8 +4826,8 @@ mod tests {
         assert_eq!(w.step(0, up(10), healthy(1), &T), Verdict::Wait);
         assert_eq!(w.step(200, up(10), healthy(200), &T), Verdict::Wait);
         // The supervisor up for 5 minutes and the API only just restarted: not clean yet.
-        assert_eq!(w.step(310, up(10), Some(Health { uptime_secs: 310, api_serving_secs: Some(20), version: Some(V.into()), api: None }), &T), Verdict::Wait);
-        assert_eq!(w.step(320, up(10), Some(Health { uptime_secs: 320, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Wait);
+        assert_eq!(w.step(310, up(10), Some(Health { handed_over: false, uptime_secs: 310, api_serving_secs: Some(20), version: Some(V.into()), api: None }), &T), Verdict::Wait);
+        assert_eq!(w.step(320, up(10), Some(Health { handed_over: false, uptime_secs: 320, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Wait);
         assert_eq!(w.step(600, up(10), healthy(600), &T), Verdict::Confirmed);
     }
 
@@ -4713,9 +5223,9 @@ mod tests {
         // The supervisor stays up and the API crashes over and over: the PID never changes.
         let mut w = Watch::new(V);
         for at in (0..1200).step_by(30) {
-            assert_eq!(w.step(at, up(7), Some(Health { uptime_secs: at, api_serving_secs: Some(3), version: Some(V.into()), api: None }), &T), Verdict::Wait, "at {at}");
+            assert_eq!(w.step(at, up(7), Some(Health { handed_over: false, uptime_secs: at, api_serving_secs: Some(3), version: Some(V.into()), api: None }), &T), Verdict::Wait, "at {at}");
         }
-        assert!(matches!(w.step(1200, up(7), Some(Health { uptime_secs: 1200, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Failed(r) if r == "it did not run cleanly for 5 minutes within 20 minutes"));
+        assert!(matches!(w.step(1200, up(7), Some(Health { handed_over: false, uptime_secs: 1200, api_serving_secs: None, version: Some(V.into()), api: None }), &T), Verdict::Failed(r) if r == "it did not run cleanly for 5 minutes within 20 minutes"));
         // A tuned watch says seconds, never "0 minutes".
         let short = Tuning { clean_secs: 30, deadline_secs: 180, ..T };
         assert!(matches!(Watch::new(V).step(180, up(7), None, &short), Verdict::Failed(r) if r == "it did not run cleanly for 30 seconds within 3 minutes"));
@@ -4723,11 +5233,11 @@ mod tests {
 
     /// B44: a supervisor that counts its API. `exits` at how many seconds ago, and the time not served.
     fn counted(at: u64, serving: Option<u64>, exits_at: &[u64], not_serving: Option<u64>) -> Option<Health> {
-        Some(Health {
+        Some(Health { handed_over: false,
             uptime_secs: at,
             api_serving_secs: serving,
             version: Some(V.into()),
-            api: Some(ApiCounts { exits: exits_at.len() as u32, exit_secs_ago: exits_at.iter().map(|e| at - e).collect(), not_serving_secs: not_serving, stop_asked: None }),
+            api: Some(ApiCounts { exits: exits_at.len() as u32, exit_secs_ago: exits_at.iter().map(|e| at - e).collect(), not_serving_secs: not_serving, stop_asked: None, judged: None }),
         })
     }
 
@@ -4847,9 +5357,9 @@ mod tests {
     #[test]
     fn exits_before_the_watch_count_by_their_age_and_a_new_supervisor_starts_its_own() {
         let mut w = Watch::new(V);
-        let h = Some(Health { uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None }) });
+        let h = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: Some(5), version: Some(V.into()), api: Some(ApiCounts { exits: 4, exit_secs_ago: vec![800, 700, 300, 20], not_serving_secs: None, stop_asked: None, judged: None }) });
         assert_eq!(w.step(0, up(7), h, &T), Verdict::Wait, "800 and 700 s ago are out of the window: two in it");
-        let h = Some(Health { uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None }) });
+        let h = Some(Health { handed_over: false, uptime_secs: 910, api_serving_secs: Some(1), version: Some(V.into()), api: Some(ApiCounts { exits: 5, exit_secs_ago: vec![810, 710, 310, 30, 3], not_serving_secs: None, stop_asked: None, judged: None }) });
         assert!(matches!(w.step(10, up(7), h, &T), Verdict::Failed(r) if r.contains("exited 3 times")), "the next exit makes three within the window");
 
         // Another PID: the service restarted, a new supervisor whose count starts at 0. Its two exits
@@ -4905,7 +5415,7 @@ mod tests {
     #[test]
     fn the_counts_of_another_version_or_none_change_nothing() {
         let mut w = Watch::new(V);
-        let other = Some(Health { uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None }) });
+        let other = Some(Health { handed_over: false, uptime_secs: 900, api_serving_secs: None, version: Some("1.0.0".into()), api: Some(ApiCounts { exits: 9, exit_secs_ago: vec![1, 2, 3], not_serving_secs: Some(900), stop_asked: None, judged: None }) });
         assert_eq!(w.step(0, up(7), other, &T), Verdict::Wait);
         let mut w = Watch::new(V);
         assert_eq!(w.step(0, up(7), healthy(1), &T), Verdict::Wait);
@@ -4920,7 +5430,7 @@ mod tests {
             "uptimeSecs": 400, "homeVersion": V, "api": { "ok": true, "uptimeSecs": 100 },
             "apiWatch": { "exits": 2, "exitSecsAgo": [300, 120], "served": true, "notServingSecs": null, "underWatch": true, "cleanSecs": 300 },
         });
-        assert_eq!(health_from(&s).and_then(|h| h.api), Some(ApiCounts { exits: 2, exit_secs_ago: vec![300, 120], not_serving_secs: None, stop_asked: None }));
+        assert_eq!(health_from(&s).and_then(|h| h.api), Some(ApiCounts { exits: 2, exit_secs_ago: vec![300, 120], not_serving_secs: None, stop_asked: None, judged: None }));
         assert_eq!(under_watch(&s), Some(true));
         let clean = serde_json::json!({ "apiWatch": { "exits": 0, "exitSecsAgo": [], "notServingSecs": 4, "underWatch": false } });
         assert_eq!(health_from(&serde_json::json!({ "uptimeSecs": 1, "apiWatch": clean["apiWatch"] })).and_then(|h| h.api).and_then(|a| a.not_serving_secs), Some(4));
@@ -4970,7 +5480,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(got, Some(Health { uptime_secs: 400, api_serving_secs: Some(390), version: Some("1.1.0".into()), api: None }));
+        assert_eq!(got, Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: Some(390), version: Some("1.1.0".into()), api: None }));
     }
 
     /// The first 0.1.4 rollback lane: the API's process ran, its control socket never answered (it
@@ -4982,11 +5492,11 @@ mod tests {
             "children": [{ "name": "api", "state": "running", "sinceSecs": 395 }],
             "api": { "error": "connecting to /var/lib/lgr/run/api.sock: Connection refused" },
         });
-        assert_eq!(health_from(&alive_only), Some(Health { uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
+        assert_eq!(health_from(&alive_only), Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
         let stopping = serde_json::json!({ "uptimeSecs": 400, "api": { "ok": false, "stopping": true, "uptimeSecs": 380 } });
-        assert_eq!(health_from(&stopping), Some(Health { uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
+        assert_eq!(health_from(&stopping), Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: None, version: None, api: None }));
         let serving = serde_json::json!({ "uptimeSecs": 400, "api": { "ok": true, "uptimeSecs": 380 } });
-        assert_eq!(health_from(&serving), Some(Health { uptime_secs: 400, api_serving_secs: Some(380), version: None, api: None }));
+        assert_eq!(health_from(&serving), Some(Health { handed_over: false, uptime_secs: 400, api_serving_secs: Some(380), version: None, api: None }));
         // And a watch never confirms the first, however long its process runs.
         let mut w = Watch::new(V);
         for at in (0..1200).step_by(60) {
@@ -5217,6 +5727,18 @@ mod tests {
         /// The gate's answers in turn: the last one stands for every question after it.
         gate: Vec<std::result::Result<(), String>>,
         gates_asked: std::cell::Cell<usize>,
+        /// FR-20.137: the handover's gate, its answers in turn likewise; and the supervisor's status.
+        handover_gate: Vec<HandoverGate>,
+        handover_gates_asked: std::cell::Cell<usize>,
+        says: serde_json::Value,
+        /// FR-20.138: the standby's answer, the handover's, and who serves, in turn, the last one standing.
+        stands: std::result::Result<(), by_handover::Off>,
+        handed: Option<std::result::Result<(), by_handover::Off>>,
+        serves: Vec<by_handover::Api>,
+        looks: std::cell::Cell<usize>,
+        paused: std::cell::Cell<Duration>,
+        /// FR-20.140: a real supervisor's endpoint, asked for all that a handover asks of it.
+        pipe: Option<String>,
         backup: std::result::Result<(), String>,
         /// What the backup does before it answers: nothing, or what a test holds it on, the way a
         /// long backup holds the automatic update.
@@ -5279,6 +5801,9 @@ mod tests {
                 data: Box::new(|| panic!("the data's compatibility version was asked, on a path that is never judged")),
                 gate: vec![Ok(())],
                 gates_asked: Default::default(),
+                handover_gate: vec![HandoverGate::Open],
+                handover_gates_asked: Default::default(),
+                says: serde_json::Value::Null,
                 backup: Ok(()),
                 during_backup: Box::new(|| {}),
                 asked: Default::default(),
@@ -5296,6 +5821,12 @@ mod tests {
                 fail_rule: Default::default(),
                 restart_stops: false,
                 coming_up: false,
+                stands: Ok(()),
+                handed: Some(Ok(())),
+                serves: vec![by_handover::Api::NoAnswer],
+                looks: Default::default(),
+                paused: Default::default(),
+                pipe: None,
                 fail_helper: false,
                 not_taken: false,
                 helper_run: None,
@@ -5371,6 +5902,10 @@ mod tests {
         }
     }
 
+    fn asks(endpoint: &str) -> Option<serde_json::Value> {
+        status_at(&tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(), endpoint)
+    }
+
     impl World for Recorded {
         fn active_hours(&self, first: bool) {
             self.hours.borrow_mut().push(first);
@@ -5382,7 +5917,7 @@ mod tests {
             self.ran.get().unwrap_or(self.running)
         }
         fn answering(&self) -> Option<String> {
-            self.answers.clone()
+            self.pipe.as_ref().map_or_else(|| self.answers.clone(), |at| asks(at)?["apiVersion"].as_str().map(str::to_string))
         }
         fn supervisor(&self) -> Option<install::SupervisorRun> {
             self.supervisor.clone()
@@ -5463,6 +5998,45 @@ mod tests {
             self.note("gate");
             let n = self.gates_asked.replace(self.gates_asked.get() + 1);
             self.gate[n.min(self.gate.len() - 1)].clone()
+        }
+        fn handover_gate(&self) -> HandoverGate {
+            self.note("handover-gate");
+            let n = self.handover_gates_asked.replace(self.handover_gates_asked.get() + 1);
+            self.handover_gate[n.min(self.handover_gate.len() - 1)].clone()
+        }
+        fn says(&self) -> serde_json::Value {
+            self.pipe.as_ref().map_or_else(|| self.says.clone(), |at| asks(at).unwrap_or_default())
+        }
+        fn api(&self) -> by_handover::Api {
+            if let Some(at) = &self.pipe {
+                return by_handover::Api::read(asks(at).as_ref());
+            }
+            let n = self.looks.replace(self.looks.get() + 1);
+            self.serves[n.min(self.serves.len() - 1)].clone()
+        }
+        fn stand_by(&self, version: &str) -> std::result::Result<(), by_handover::Off> {
+            // A person's way back is made by a turn, which holds the lock.
+            let turns = UpdateState::load(&self.root).is_ok_and(|s| s.going_back.is_some());
+            self.noted(format!("stand-by {version}"), if turns { Duration::ZERO } else { LET_GO });
+            if let Some(at) = &self.pipe {
+                return by_handover::stand_by_at(at, version);
+            }
+            self.stands.clone()
+        }
+        fn hand_over_api(&self) -> Option<std::result::Result<(), by_handover::Off>> {
+            self.note("hand-over");
+            if let Some(at) = &self.pipe {
+                return by_handover::hand_over_at(at);
+            }
+            self.handed.clone()
+        }
+        fn pause(&self, d: Duration) {
+            self.paused.set(self.paused.get() + d);
+            if self.pipe.is_some() {
+                // Long enough for a standby called off to have ended before the next try asks: with less, a loaded computer
+                // finds it there and the tries end.
+                std::thread::sleep(d.min(Duration::from_secs(3)));
+            }
         }
         fn backup(&self) -> Result<()> {
             self.noted("backup", LET_GO);
@@ -5619,6 +6193,174 @@ mod tests {
     /// A state in which `version` runs and is known good.
     fn runs(version: &str) -> UpdateState {
         UpdateState { current: version.into(), last_known_good: version.into(), ..Default::default() }
+    }
+
+    /// Two releases of one database that know each other, and the supervisor of the first, which says the word of B54.
+    const PAIR: [Home; 2] = [HOMES[0], HOMES[1]];
+    fn says_the_word() -> serde_json::Value {
+        serde_json::json!({ "homeVersion": "1.0.0", crate::updates::RESTART_THAT_FOLLOWS: true })
+    }
+    /// Sets one line of a home's `HOME.json`; `null` takes it out.
+    fn line(root: &Root, version: &str, key: &str, value: serde_json::Value) {
+        let file = root.version_dir(version).join(install::MANIFEST);
+        let mut home: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        home[key] = value;
+        std::fs::write(file, home.to_string()).unwrap();
+    }
+    fn a_pair() -> (tempfile::TempDir, Root) {
+        let (dir, root) = installed(&PAIR, &runs("1.0.0"));
+        for (version, _, _) in PAIR {
+            line(&root, version, "apiKnowsStandby", true.into());
+            line(&root, version, "oldestSupervisor", "1.0.0".into());
+            line(&root, version, "oldestApi", "1.0.0".into());
+        }
+        (dir, root)
+    }
+    fn prepared(root: &Root) -> Option<install::Preparing> {
+        UpdateState::load(root).unwrap().preparing
+    }
+
+    /// FR-20.137 (row 86): a handover only when the supervisor says the word and every line of both releases allows it.
+    #[test]
+    fn a_handover_is_chosen_only_where_the_supervisor_and_both_releases_allow_it() {
+        let (_dir, root) = a_pair();
+        let kind = |state: &UpdateState, says: serde_json::Value| choose(&root, state, "1.0.1", &says);
+        let handover = install::Preparing { version: "1.0.1".into(), handover: true, ..Default::default() };
+        assert_eq!(kind(&runs("1.0.0"), says_the_word()), Some(handover.clone()));
+
+        // The supervisor: no answer, today's, or a word that is not `true`: nothing is chosen, whatever was before.
+        let was = UpdateState { preparing: Some(handover.clone()), ..runs("1.0.0") };
+        for says in [serde_json::Value::Null, crate::supervisor::Supervisor::new(Default::default()).status(), serde_json::json!({ "homeVersion": "1.0.0", "restartThatFollows": "yes" })] {
+            assert_eq!((kind(&runs("1.0.0"), says.clone()), kind(&was, says)), (None, None));
+        }
+
+        // What was chosen for another version is not this one's; three tries that failed make it a restart; a restart stays one.
+        let tried = |tries| install::Preparing { tries, why: "a till printed".into(), ..handover.clone() };
+        let after = |p: install::Preparing| kind(&UpdateState { preparing: Some(p), ..runs("1.0.0") }, says_the_word()).unwrap();
+        assert_eq!(after(install::Preparing { version: "1.1.0".into(), tries: 3, ..handover.clone() }), handover);
+        assert_eq!(after(tried(2)), tried(2));
+        assert_eq!(after(tried(3)), install::Preparing { handover: false, why: "3 tries by a handover failed, the last: a till printed".into(), ..tried(3) });
+        let restart = install::Preparing { handover: false, why: "too little memory".into(), ..handover.clone() };
+        assert_eq!(after(restart.clone()), restart);
+
+        // Each line, one at a time.
+        let other = serde_json::json!({ "homeVersion": "1.0.1", crate::updates::RESTART_THAT_FOLLOWS: true });
+        assert!(kind(&runs("1.0.0"), other).is_some_and(|p| !p.handover && p.why == "the server's supervisor is version 1.0.1, not 1.0.0"));
+        for (version, key, value, why) in [
+            ("1.0.1", "apiKnowsStandby", serde_json::json!(false), "does not know how to stand by"),
+            ("1.0.1", "apiKnowsStandby", serde_json::Value::Null, "does not know how to stand by"),
+            ("1.0.1", "oldestSupervisor", serde_json::json!("1.0.1"), "runs under a supervisor of 1.0.1 at the oldest"),
+            ("1.0.1", "oldestSupervisor", serde_json::Value::Null, "runs under a supervisor of none it names"),
+            ("1.0.0", "oldestApi", serde_json::json!("1.0.2"), "starts an API of 1.0.2 at the oldest"),
+            ("1.0.0", "oldestApi", serde_json::Value::Null, "starts an API of none it names"),
+            ("1.0.1", "mongod", serde_json::json!("7.0.31"), "its database is mongod 7.0.31, and the one that runs 7.0.30"),
+            ("1.0.1", "mongod", serde_json::Value::Null, "its database is mongod one it does not name"),
+            ("1.0.1", "oldestApi", serde_json::json!(7), "its release's lines cannot be read"),
+        ] {
+            let (_dir, root) = a_pair();
+            line(&root, version, key, value);
+            let chosen = choose(&root, &runs("1.0.0"), "1.0.1", &says_the_word()).unwrap();
+            assert!(!chosen.handover && chosen.why.contains(why), "{version} {key}: {chosen:?}");
+        }
+    }
+
+    /// FR-20.137: under every supervisor of today the switch is a restart as before it: the same calls in the same order,
+    /// and the same bytes in the update state, though both releases' lines allow a handover.
+    #[test]
+    fn under_a_supervisor_of_today_the_switch_is_the_restart_it_was() {
+        for (says, left) in [(serde_json::Value::Null, false), (crate::supervisor::Supervisor::new(Default::default()).status(), false), (crate::supervisor::Supervisor::new(Default::default()).status(), true)] {
+            let (_dir, root) = a_pair();
+            if left {
+                // A handover chosen under a newer supervisor, which a person's way back left (row 86).
+                UpdateState { preparing: Some(install::Preparing { version: "1.0.1".into(), handover: true, ..Default::default() }), ..runs("1.0.0") }.save(&root).unwrap();
+            }
+            let world = Recorded { says, ..Recorded::on(&root) };
+            assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::Made);
+            assert_eq!(world.asked(), ["gate", "backup", "gate", "state: 1.0.1 watched, back to 1.0.0", "stop", "point-service 1.0.1", "point-helper 1.0.0", "restart"]);
+            let text = std::fs::read_to_string(root.state_file()).unwrap();
+            assert!(!text.contains("preparing"), "{text}");
+        }
+    }
+
+    /// FR-20.137 (rows 4 and 95): the kind is written before a gate is asked, only its own gate is asked, and a switch by a
+    /// handover stops nothing. A restart is never made at the handover's gate.
+    #[test]
+    fn each_kind_of_switch_asks_its_own_gate_alone() {
+        let closed = |why: &str| HandoverGate::Closed(why.into());
+        let small = || HandoverGate::TooLittleMemory("too little memory for a second API".into());
+        let at = |root: &Root, handover: Vec<HandoverGate>, gate: &[std::result::Result<(), &str>]| Recorded { says: says_the_word(), handover_gate: handover, ..Recorded::on(root).gate_says(gate) };
+        let restarted = ["state: 1.0.1 watched, back to 1.0.0", "stop", "point-service 1.0.1", "point-helper 1.0.0", "restart"];
+        let till = [Err("1 POS session(s) open")];
+
+        // A till is open, which shuts the restart's gate. The handover's is asked, and its three tries fail here.
+        let (_dir, root) = a_pair();
+        for tries in 1..=3 {
+            let world = Recorded { stands: Err(by_handover::Off { why: "it exited".into(), ..Default::default() }), ..at(&root, vec![HandoverGate::Open], &till) };
+            assert!(switch_to_offered(&root, "1.0.1", &world).is_err());
+            assert_eq!(world.asked().into_iter().filter(|a| !a.starts_with("state:")).collect::<Vec<_>>(), ["handover-gate", "backup", "handover-gate", "stand-by 1.0.1"]);
+            assert_eq!(prepared(&root).map(|p| (p.handover, p.tries)), Some((true, tries)));
+        }
+        // The fourth look: a restart, at the restart's gate, which the till keeps shut; then open.
+        let world = at(&root, vec![HandoverGate::Open], &till);
+        assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::NotNow);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "gate"], "written first, then its own gate");
+        assert!(prepared(&root).is_some_and(|p| !p.handover && p.why.starts_with("3 tries")));
+        let world = at(&root, vec![HandoverGate::Open], &[Ok(())]);
+        assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::Made);
+        assert_eq!(world.asked()[..3], ["gate", "backup", "gate"]);
+        assert_eq!(world.asked()[3..], restarted);
+        assert_eq!(prepared(&root), None, "switched to: nothing is prepared any more");
+
+        // The handover's gate shut: not now, and it stays a handover.
+        let (_dir, root) = a_pair();
+        let world = at(&root, vec![closed("a fiscal command is in flight")], &[Ok(())]);
+        assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), Switch::NotNow);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "handover-gate"]);
+        assert_eq!(prepared(&root).map(|p| p.handover), Some(true));
+
+        // Refused for memory: written as a restart, and the restart's gate decides, before the backup and after it.
+        for (answers, gate, made, asked) in [
+            (vec![small()], vec![Err("1 POS session(s) open")], Switch::NotNow, vec!["handover-gate", "gate"]),
+            (vec![small()], vec![Ok(())], Switch::Made, vec!["handover-gate", "gate", "backup", "gate"]),
+            (vec![HandoverGate::Open, small()], vec![Err("1 POS session(s) open")], Switch::NotNow, vec!["handover-gate", "backup", "handover-gate", "gate"]),
+            (vec![HandoverGate::Open, small()], vec![Ok(())], Switch::Made, vec!["handover-gate", "backup", "handover-gate", "gate"]),
+        ] {
+            let (_dir, root) = a_pair();
+            let world = at(&root, answers, &gate);
+            assert_eq!(switch_to_offered(&root, "1.0.1", &world).unwrap(), made);
+            assert_eq!(world.asked().into_iter().filter(|a| a.ends_with("gate") || a == "backup").collect::<Vec<_>>(), asked);
+            assert_eq!(world.asked().iter().any(|a| a == "stop"), made == Switch::Made);
+            if made == Switch::NotNow {
+                assert_eq!(prepared(&root), Some(install::Preparing { version: "1.0.1".into(), handover: false, why: "too little memory for a second API".into(), ..Default::default() }));
+            }
+        }
+    }
+
+    /// FR-20.137 (row 95): the helper's look goes on at the gate of the kind chosen, at either before one is.
+    #[test]
+    fn a_look_goes_on_at_the_gate_of_the_kind_chosen() {
+        let handover = |by| install::Preparing { version: "1.0.1".into(), handover: by, ..Default::default() };
+        let on = |open: bool, gate: Option<HandoverGate>, prepared: Option<&install::Preparing>| {
+            UpdateContext { server: String::new(), token: String::new(), egress: (0, String::new()), open, reason: "a till".into(), handover: gate }.goes_on(prepared).is_ok()
+        };
+        let (by_handover, by_restart) = (handover(true), handover(false));
+        let gates = |json: serde_json::Value| Some(HandoverGate::read(Some(&json)));
+        let open = || gates(serde_json::json!({ "open": true }));
+        let shut = || gates(serde_json::json!({ "open": false, "reason": "printing" }));
+        let small = || gates(serde_json::json!({ "open": false, "reason": "too little", "tooLittleMemory": true }));
+        for (restart, gate, none, chosen_handover, chosen_restart) in [
+            // One gate alone, as every supervisor of today has: it is the only one there is.
+            (true, None, true, true, true), (false, None, false, false, false),
+            (false, open(), true, true, false), (true, open(), true, true, true),
+            (true, shut(), true, false, true), (false, shut(), false, false, false),
+            // Too little memory: the restart's gate, where the handover is then written as one.
+            (true, small(), true, true, true), (false, small(), false, false, false),
+        ] {
+            let said = [on(restart, gate.clone(), None), on(restart, gate.clone(), Some(&by_handover)), on(restart, gate.clone(), Some(&by_restart))];
+            assert_eq!(said, [none, chosen_handover, chosen_restart], "restart's {restart}, handover's {gate:?}");
+        }
+        assert_eq!(HandoverGate::read(None), HandoverGate::Closed("the supervisor does not say whether a handover may be made now".into()));
+        assert!(matches!(HandoverGate::read(Some(&serde_json::json!({ "open": "yes" }))), HandoverGate::Closed(_)));
     }
 
     /// FR-20 P1-2 and #1069: the automatic update decides under the update lock (the plan, the
@@ -6397,7 +7139,7 @@ mod tests {
         };
         let mut wait = || quiet;
         let result = back_with(root, world, BackAsked { by: BY, reason: "a wrong total on every receipt", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true });
-        (result.map(|said| said.map(|(said, _)| said)), asked)
+        (result.map(|said| said.map(|(said, ..)| said)), asked)
     }
 
     /// B47 (FR-20.126): `update back` after the confirmation, its way back open: what it says before
@@ -7493,7 +8235,7 @@ mod tests {
         assert!(words.is_empty(), "refused before the question");
         assert_eq!(world.asked(), Vec::<String>::new());
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
-        let line = back_line(&root, &open);
+        let line = back_line(&root, &open, &Recorded::on(&root));
         assert!(line.starts_with("refused: ") && line.contains("HOME.json"), "{line}");
 
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
@@ -7762,7 +8504,7 @@ mod tests {
     /// limit's words.
     #[test]
     fn a_persons_command_follows_the_helper_read_only_and_says_each_step_once() {
-        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None };
+        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None, over: None, by_restart: false };
         let state = UpdateState { current: "1.0.0".into(), last_known_good: "1.1.0".into(), going_back: Some(mark.clone()), ..Default::default() };
         let ended = |s: &UpdateState| back_ended(s, &mark);
         let f = Followed { to: "1.0.0", from: "1.1.0", ended: &ended };
@@ -7906,7 +8648,7 @@ mod tests {
         // A run that looked for an update while a person marked a way back takes it up before it ends.
         let (_dir, root, open) = back_open();
         assert!(!marked_meanwhile(&root));
-        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None };
+        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None, over: None, by_restart: false };
         open.going_back_marked(mark).save(&root).unwrap();
         assert!(marked_meanwhile(&root));
         let source = include_str!("helper.rs").replace("\r\n", "\n");
@@ -7925,20 +8667,20 @@ mod tests {
             back_with(root, world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true }).unwrap().unwrap()
         };
         let (_dir, root, _) = back_open();
-        let (said, handed) = ask(&Recorded { service: Some("1.1.0".into()), not_taken: true, ..Recorded::on(&root) }, &root);
+        let (said, handed, _) = ask(&Recorded { service: Some("1.1.0".into()), not_taken: true, ..Recorded::on(&root) }, &root);
         assert_eq!(handed, Some(HandedOver::NotTaken));
         assert!(said.starts_with("Going back from 1.1.0 to 1.0.0: marked.\nThe update helper was started twice, and no run of it took the mark up"), "{said}");
         assert!(said.contains("nothing makes the way back yet, and nothing was stopped. 1.1.0's supervisor wakes it within a minute while it is marked"), "{said}");
         assert!(UpdateState::load(&root).unwrap().going_back.is_some());
         // F3: refused, and the service does not run.
         let (_dir, root, _) = back_open();
-        let (said, handed) = ask(&Recorded { service: Some("1.1.0".into()), running: false, fail_helper: true, ..Recorded::on(&root) }, &root);
+        let (said, handed, _) = ask(&Recorded { service: Some("1.1.0".into()), running: false, fail_helper: true, ..Recorded::on(&root) }, &root);
         assert_eq!(handed, None);
         assert!(said.contains("The update helper could not be started (Access is denied") && said.contains("The service does not run, so no supervisor wakes it: start it by hand"), "{said}");
         assert!(!said.contains("wakes it within a minute") && !said.contains("makes it now"), "{said}");
         // Taken up: the words as before.
         let (_dir, root, _) = back_open();
-        let (said, handed) = ask(&Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) }, &root);
+        let (said, handed, _) = ask(&Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) }, &root);
         assert_eq!((handed, said.contains("The update helper makes it now")), (Some(HandedOver::TakenUp), true));
         // A version left that does not wake (before 0.1.17): only a person, or the next start.
         assert!(not_taken_word("nothing makes the way back", None, Some("0.1.16")).contains("0.1.16's supervisor does not wake it (only 0.1.17 and later do): start it by hand"));
@@ -8006,7 +8748,7 @@ mod tests {
             world.helper_run = Some(run);
             let mut yes = |_: &str| true;
             let mut wait = || Quiet::Idle;
-            let (said, handed) = back_with(&root, &world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true }).unwrap().unwrap();
+            let (said, handed, _) = back_with(&root, &world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true }).unwrap().unwrap();
             (world.taken(), handed, said)
         };
         let (taken, handed, said) = ask(Box::new(|_: &Recorded| {}));

@@ -17,6 +17,7 @@ import { externalWarehouseIds } from './external-warehouses.js'
 import { pricesAtBooking } from './movement-prices.service.js'
 import { inTransaction } from './transaction.js'
 import { ttlCache } from '../utils/ttl-cache.js'
+import { costsOfGoodsBack } from './goods-back-cost.js'
 import { enqueuePosting } from './postings/posting.service.js'
 
 export interface ConfirmMovementOptions {
@@ -31,8 +32,11 @@ export interface ConfirmMovementOptions {
    * version of an imported document takes back goods it no longer names (#1602, `files/doc-reconcile.service`).
    */
   atOwnCost?: boolean
-  /** An import's: each line keeps what the level it goes into held (`levelBefore`), which its removal gives back (#1602). */
-  keepsLevel?: boolean
+  /**
+   * Each line keeps what the level it goes into held (`levelBefore`), which taking it back gives back: an import's (#1602),
+   * a document's (#1822), a receipt's by hand (#1827), whose line says that a person stated its cost.
+   */
+  keepsLevel?: boolean | 'byHand'
   /**
    * The caller's transaction (FR-29.3): the booking joins it and starts none of its own. Its claim, its
    * levels, its layers and its status are then the caller's to commit or abort, and so is
@@ -265,7 +269,14 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
   const restoring = !!movement.reversalOf || opts?.atOwnCost === true
   const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)), ...(restoring ? { restoreAverage: true } : {}) })
 
-  for (const line of movement.lines) {
+  // #1826: a sale's line below zero brings its goods back at what they cost.
+  const goodsBack = movement.type === 'dispatch' && fromWarehouseId && !toWarehouseId && !restoring ? await costsOfGoodsBack(movement, session) : undefined
+  // ⚠ Taken back, what comes in goes first: the level then holds the value the rest takes with it.
+  const comesIn = (l: { quantity: number }) => (toWarehouseId ? l.quantity > 0 : l.quantity < 0)
+  const inTurn = movement.lines.map((line, at) => ({ line, at }))
+  if (restoring && !(fromWarehouseId && toWarehouseId)) inTurn.sort((a, b) => Number(comesIn(b.line)) - Number(comesIn(a.line)))
+
+  for (const { line, at } of inTurn) {
     const productId = line.productId
     let consumptionResult: ConsumptionResult | undefined
 
@@ -274,8 +285,11 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
       // ⚠ A dispatch's `unitCost` is the sale price. What leaves a level never moves its average, so
       // this only says what a level opened by this movement starts with: no cost known, and not
       // what the goods sold for, which the next sale out of it would read as their cost (FR-25).
-      const leavingAt = restoring ? costOf(line) : movement.type === 'dispatch' ? 0 : line.unitCost
+      const { method = 'wac', standardCost } = costing.get(String(productId)) ?? {}
+      const backAt = goodsBack && line.quantity < 0 ? (method === 'standard' ? standardCost ?? 0 : goodsBack.get(String(productId))!) : undefined
+      const leavingAt = backAt ?? (restoring ? costOf(line) : movement.type === 'dispatch' ? 0 : line.unitCost)
       consumptionResult = await adjustStock(orgId, productId, fromWarehouseId, -line.quantity, leavingAt, r, booking(productId))
+      if (backAt !== undefined) consumptionResult = { allocations: [], totalCost: line.quantity * backAt, weightedUnitCost: backAt, costingMethod: method }
     }
 
     // What the goods are worth where they arrive. A return of a sale says so apart, because its `unitCost` is the
@@ -292,10 +306,11 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
     if (costHere && !(incomingCost > 0)) incomingCost = costHere.get(String(productId)) ?? incomingCost
 
     // Add stock to destination warehouse
-    let levelBefore: { quantity: number; avgCost: number } | undefined
+    let levelBefore: { quantity: number; avgCost: number; byHand?: boolean } | undefined
+    let wentAt: ConsumptionResult | undefined
     if (toWarehouseId) {
-      const found = opts?.keepsLevel || line.documentCost ? (l: { quantity: number; avgCost: number }) => { levelBefore = l } : undefined
-      await adjustStock(orgId, productId, toWarehouseId, line.quantity, incomingCost, r, { ...booking(productId), ...(found ? { found } : {}) })
+      const found = opts?.keepsLevel || line.documentCost ? (l: { quantity: number; avgCost: number }) => { levelBefore = opts?.keepsLevel === 'byHand' ? { ...l, byHand: true } : l } : undefined
+      wentAt = await adjustStock(orgId, productId, toWarehouseId, line.quantity, incomingCost, r, { ...booking(productId), ...(found ? { found } : {}) })
 
       // For layer-based methods, create cost layers on incoming stock
       const method = costing.get(String(productId))?.method ?? 'wac'
@@ -315,13 +330,14 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
     }
 
     // Store cost allocation data on the line
-    updatedLines.push({
+    updatedLines[at] = {
       ...line,
       costAllocations: consumptionResult?.allocations,
       resolvedUnitCost: consumptionResult?.weightedUnitCost ?? incomingCost,
-      costingMethod: consumptionResult?.costingMethod,
+      // A line below zero taken back out of where it went in says so, for its entry (`createMovementValuationEntry`).
+      costingMethod: (consumptionResult ?? (restoring && !fromWarehouseId ? wentAt : undefined))?.costingMethod,
       levelBefore,
-    })
+    }
   }
   return { lines: updatedLines, fromExternal, toExternal, prices }
 }

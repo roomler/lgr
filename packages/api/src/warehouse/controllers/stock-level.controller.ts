@@ -1,4 +1,4 @@
-import { Elysia } from 'elysia'
+import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import { buildProductSearchFilter } from 'services/biz/search.utils'
@@ -10,6 +10,9 @@ import { productIdsPassingStockFilter } from 'services/biz/product-stock-filter'
 import { byArticleName, findStockLevelPageByName } from 'services/biz/stock-level-order'
 import { chooseListSort } from 'config/list-sorts'
 import { COUNT_FIELDS, listProjection, pageUnderCeiling } from 'config/list-rows'
+import { STOCK_IDS_PER_REQUEST } from 'config/stock-lines'
+
+const ID = '[0-9a-fA-F]{24}'
 
 export const stockLevelController = new Elysia({ prefix: '/org/:orgId/warehouse/stock-level' })
   .use(AppAuthService)
@@ -104,6 +107,24 @@ export const stockLevelController = new Elysia({ prefix: '/org/:orgId/warehouse/
 
     return { stockLevels, total: result.total, page: result.page, size: result.size, totalPages: result.totalPages, ...(result.truncated ? { truncated: true } : {}) }
   }, { isSignIn: true })
+  // #1833: what one warehouse holds of a form's articles, in one request: the movement form asked the list above for each
+  // line. The levels alone, by their index: no article is read, so one that is gone still answers what is left of it.
+  .get('/for-lines', async ({ params: { orgId }, query: { warehouseId, productIds }, user }) => {
+    const rows = await getRepos().stockLevels.findMany(
+      { orgId, warehouseId, productId: { $in: productIds.split(',') } }, undefined, { select: ['productId', 'quantity', 'availableQuantity', 'avgCost'] },
+    )
+    // FR-27.6: a stock level's average cost is a cost figure.
+    const grant = grantOf(user)
+    return {
+      levels: rows.map(({ productId, quantity, availableQuantity, avgCost }) => redactStockCost(grant, { productId, quantity, availableQuantity, avgCost })),
+    }
+  }, {
+    isSignIn: true,
+    query: t.Object({
+      warehouseId: t.String({ pattern: `^${ID}$` }),
+      productIds: t.String({ pattern: `^${ID}(,${ID}){0,${STOCK_IDS_PER_REQUEST - 1}}$` }),
+    }),
+  })
   // Bulk per-warehouse stock for a set of products — powers the products-grid quantity badges
   // without an N+1 (one call per rendered page). Returns { stock: { [productId]: [{ warehouse… }] } }.
   //

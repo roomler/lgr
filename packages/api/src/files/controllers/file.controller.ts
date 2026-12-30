@@ -1,3 +1,4 @@
+import { errorWords } from 'services/biz/duplicate-words'
 import { Elysia } from 'elysia'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { AppAuthService } from '../auth/app-auth.service.js'
@@ -177,7 +178,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           const results = await ocrDocFilesBatch(orgId, user!.id, ids, { force: b.force },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -224,7 +225,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           const results = await analyzeDocFilesBatch(orgId, user!.id, ids, { force: !!b.force },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -247,7 +248,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, hand: b.hand },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -293,7 +294,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
             { rollback: b.rollback !== false, removeProducts: !!b.removeProducts, force: !!b.force, execute: !!b.execute },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, result as any)
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -406,7 +407,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
             lines: analyzed.diagnostics?.perLine || [], warnings: analyzed.diagnostics?.warnings || [],
             error: (analyzed as any).error, mapped: analyzed.mapped, extraMovements: (analyzed as any).extraMovements,
           })
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -425,7 +426,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
         try {
           const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, same: b.same, another: b.another })
           await completeJob(task.id, result)
-        } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -464,7 +465,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts, mine, theirs })
       void (async () => {
         try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts, mine, theirs })) }
-        catch (e: any) { await failJob(task.id, String(e?.message || e)) }
+        catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
@@ -552,7 +553,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
           }
           await completeJob(String(task.id), out as any)
         } catch (e: any) {
-          await failJob(String(task.id), e?.message || 'the archive failed')
+          await failJob(String(task.id), e ? errorWords(e) : 'the archive failed')
         }
       })()
 
@@ -570,7 +571,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       try {
         return await unarchiveUnit(orgId, unitId)
       } catch (e: any) {
-        return status(400, { message: e?.message || 'un-archive failed' })
+        return status(400, { message: e ? errorWords(e) : 'un-archive failed' })
       }
     },
     { isSignIn: true },

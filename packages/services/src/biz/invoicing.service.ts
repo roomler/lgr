@@ -455,7 +455,9 @@ function unitCostOfDispatched(line: any): number {
 
 function addLeftAt(leftAt: LeftAt, key: string, line: any): void {
   const unit = unitCostOfDispatched(line)
-  if (!Number.isFinite(unit) || !line.quantity) return
+  // ⚠ Goods that left, never a line below zero: before #1826 it held its price, and beside 30 that left at 2.00 a void
+  // brought them back at less than nothing.
+  if (!Number.isFinite(unit) || !(line.quantity > 0)) return
   const acc = leftAt.get(key) ?? { qty: 0, cost: 0 }
   leftAt.set(key, { qty: acc.qty + Number(line.quantity), cost: acc.cost + unit * Number(line.quantity) })
 }
@@ -703,8 +705,10 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   const rounds = await orgRoundsLines(orgId) // #1537
   const receivedAt = movementType === 'receipt' ? await receiptCostOf(opts?.whole ?? invoice, byWarehouse, r, { session }) : null
   const booked: IStockMovement[] = []
+  // #1826: a warehouse goods come back to goes last: what the document took them out of another at is known by then.
+  const comesBack = (lines: IInvoice['lines']) => Number(movementType === 'dispatch' && lines.some(l => l.quantity < 0))
   // Its reads (`comesBackAt`) are outside the session, so they may run at once.
-  for (const [warehouseId, lines] of byWarehouse) {
+  for (const [warehouseId, lines] of [...byWarehouse].sort((a, b) => comesBack(a[1]) - comesBack(b[1]))) {
     const movementLines = await Promise.all(lines.map(async l => ({
       productId: l.productId!,
       quantity: l.quantity,
@@ -762,7 +766,7 @@ async function takeBackOut(invoice: IInvoice, brought: IStockMovement[], userId:
     const mirrors: IStockMovement[] = []
     for (const m of out) {
       const marked = m.lines.every(l => averaged(l.productId))
-      const settle = await averagesAround(orgId, m, averaged, session)
+      const taken = await averagesAround(orgId, m, averaged, session)
       // A line booked before a booking wrote its cost leaves at the average, as it always did.
       const silent = m.lines.filter(l => l.resolvedUnitCost == null).map(l => l.productId)
       const today = silent.length ? await levelsOf(orgId, silent.map(String), m.toWarehouseId, session) : null
@@ -771,7 +775,7 @@ async function takeBackOut(invoice: IInvoice, brought: IStockMovement[], userId:
         // The document's price, as on the movement it takes back: what the goods are worth is `resolvedUnitCost`.
         unitCost: l.unitCost, totalCost: movementLineValue(l.quantity, l.unitCost, rounds),
         // ⚠ A line below zero took goods out, at the average it found, whatever its price.
-        resolvedUnitCost: (l.quantity < 0 ? l.levelBefore?.avgCost : undefined) ?? l.resolvedUnitCost ?? today?.get(String(l.productId))?.avgCost ?? 0,
+        resolvedUnitCost: taken.averageFor(l) ?? (l.quantity < 0 ? l.levelBefore?.avgCost : undefined) ?? l.resolvedUnitCost ?? today?.get(String(l.productId))?.avgCost ?? 0,
       }))
       const mirror = await createNumberedMovement(r, orgId, {
         type: 'dispatch',
@@ -792,7 +796,7 @@ async function takeBackOut(invoice: IInvoice, brought: IStockMovement[], userId:
         if (!claimed.matchedCount) throw new Error(`${m.movementNumber} was changed or reverted a moment ago. Nothing was voided: try again`)
       }
       mirrors.push(await confirmMovement(mirror.id, r, { session, atOwnCost: true }))
-      await settle(null)
+      await taken.settle(null)
     }
     return mirrors
   })
@@ -875,12 +879,19 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
 
   const rounds = await orgRoundsLines(orgId) // #1537
   for (const [warehouseId, lines] of byWarehouse) {
+    // #1826: goods a line below zero brought back leave at what they came back at.
+    const sold = reverseType === 'receipt' && lines.some(l => l.quantity < 0)
+      ? originalMovements.find((m: IStockMovement) => m.status === 'completed' && String(m.fromWarehouseId) === warehouseId && !m.toWarehouseId && m.type === 'dispatch') : undefined
+    const taken = sold && await averagesAround(String(orgId), sold, () => true)
     const movementLines = await Promise.all(lines.map(async l => {
       // #276: a receipt's unitCost is folded into avgCost and becomes a layer. At the document's
       // price, every void of a sale pulled avgCost towards the selling price. A reversal receipt
       // carries what the goods left at; a dispatch out ignores its line cost (it consumes).
       let unitCost = l.unitPrice
-      if (reverseType === 'receipt') {
+      const back = l.quantity < 0 ? sold?.lines.find(o => o.quantity < 0 && String(o.productId) === String(l.productId)) : undefined
+      const backAt = back && (taken?.averageFor(back) ?? back.resolvedUnitCost)
+      if (backAt !== undefined) unitCost = backAt
+      else if (reverseType === 'receipt') {
         const left = leftAt.get(`${String(l.productId)}|${warehouseId}`)
         if (left?.qty) unitCost = left.cost / left.qty
         else {
@@ -910,7 +921,7 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
     } as any)
 
     // The layers the dispatch consumed are back already; the receipt must not add a second set.
-    await confirmMovement(movement.id, r, { layersRestored })
+    await confirmMovement(movement.id, r, { layersRestored, ...(taken ? { atOwnCost: true } : {}) })
   }
 
   logger.info({ invoiceId: invoice.id, reverseType }, 'Invoice stock movement reversed')

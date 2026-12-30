@@ -1,8 +1,9 @@
 import { ref } from 'vue'
+import { STOCK_IDS_PER_REQUEST } from 'config/stock-lines'
 import { reportError } from 'ui-shared/composables/report-error'
 import { listProducts } from '../api/products'
 import { listStockLevels, stockByProducts, type StockByProductRow } from '../api/stock-levels'
-import { STOCK_IDS_PER_REQUEST, chunks, linesFromStock, planAdditions, type CountLine, type PickedArticle } from './count-lines'
+import { chunks, linesFromStock, planAdditions, type CountLine, type PickedArticle } from './count-lines'
 
 /**
  * FR-33.5 to .7 (#933): what a pick does on a stock count, from the entry line's search or from Details.

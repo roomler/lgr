@@ -254,6 +254,32 @@ impl ReleaseLines {
         serde_json::from_str(&text).with_context(|| format!("{} is not a home manifest", file.display()))
     }
 
+    /// Why the API of this release, `version`, cannot stand by at all, by its first line.
+    pub fn no_standby(&self, version: &str) -> Option<String> {
+        (self.api_knows_standby != Some(true)).then(|| format!("version {version} does not know how to stand by: it is switched to by a restart"))
+    }
+
+    /// Why the API of this release, `version`, and the supervisor whose home is `supervisor` do not know each other, by both
+    /// releases' own lines: the oldest supervisor that API runs under, and the oldest API this supervisor starts. One rule for
+    /// the helper's choice (`helper.rs#choose`) and for the standby's start (`standby.rs`). ⚠ A line that is missing or
+    /// cannot be read is a no. `Err`: the supervisor's own home cannot be read.
+    pub fn unknown_to(&self, supervisor: &Path, version: &str) -> Result<Option<String>> {
+        let running = HomeManifest::read(supervisor)?.version;
+        let own = Self::read(supervisor)?;
+        let reaches = |version: &str, oldest: &Option<String>| {
+            let oldest = oldest.as_deref().and_then(version::parse);
+            version::parse(version).zip(oldest).is_some_and(|(v, oldest)| version::compare(&v, &oldest).is_ge())
+        };
+        let or = |line: &Option<String>| line.clone().unwrap_or("none it names".into());
+        if !reaches(&running, &self.oldest_supervisor) {
+            return Ok(Some(format!("the API of version {version} runs under a supervisor of {} at the oldest, and this one is {running}: it is switched to by a restart", or(&self.oldest_supervisor))));
+        }
+        if !reaches(version, &own.oldest_api) {
+            return Ok(Some(format!("this supervisor, version {running}, starts an API of {} at the oldest, and that one is {version}: it is switched to by a restart", or(&own.oldest_api))));
+        }
+        Ok(None)
+    }
+
     /// Why a person's way back from this release to `to` is refused, by its fourth line: `to` is older
     /// than the oldest version that reads what this release writes. None when it reads it, or when
     /// the release says nothing (a home from before B47, whose way back is as built).
@@ -583,6 +609,137 @@ pub struct UpdateState {
     /// None once `current` runs and the service names it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serving: Option<ServingFault>,
+    /// FR-20.137: how the version being prepared is switched to. None under every supervisor that does
+    /// not know the restart that follows a handover (`updates.rs#RESTART_THAT_FOLLOWS`): a restart then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preparing: Option<Preparing>,
+    /// FR-20.140: versions that served, or may have, before a handover to them was gone back from through no fault of theirs.
+    /// The version before has sold since, so their steps are applied again at the next start that knows them, their own too
+    /// (`migration_hold.rs#decide_after`). Each until the service names it, all until a version is confirmed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub served_and_left: Vec<String>,
+    /// FR-20.140 (row 56): until the next way back is marked, or a version confirmed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back_not_made: Option<BackNotMade>,
+}
+
+/// FR-20.137: the kind of switch the helper chose for a version, once its bundle was unpacked. It stands
+/// until that version is switched to, or another one is prepared.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Preparing {
+    pub version: String,
+    /// By a handover, or else by a restart. ⚠ No list of words: one that an older helper did not know would
+    /// make the whole state unreadable to it.
+    pub handover: bool,
+    /// Why by a restart, or what the last try of the handover came to.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// How many tries by a handover failed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tries: u32,
+    /// FR-20.138: what held the last try, and since when it runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Held>,
+    /// FR-20.140 (row 60): when the last try that something held was called off, and the update window it was in, by the
+    /// day that began on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_at: Option<i64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub held_in: String,
+    /// What began by then held a whole window: this window's drains do not count it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passes: Option<i64>,
+    /// How many times it exited or fell silent once told to serve.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub failed_to_serve: u32,
+    /// The handover is made and the service names the version: it stands beside the attempt's mark until its end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub switched: bool,
+}
+
+/// What was at work when a handover was called off, as the API names it (`GET /work`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Held {
+    pub what: String,
+    pub name: String,
+    /// Unix seconds; None where the API gives it no time.
+    pub since: Option<i64>,
+}
+
+impl Preparing {
+    /// FR-20.140 (row 60): a try in the update window of `day` begins. What was still at work at the last call-off of a
+    /// window before is not waited for any more, in every try of this one.
+    pub fn in_window(mut self, day: Option<&str>) -> Self {
+        if day.is_some_and(|day| !self.held_in.is_empty() && self.held_in != day) {
+            (self.passes, self.held_at, self.held_in) = (self.held_at, None, String::new());
+        }
+        self
+    }
+}
+
+impl UpdateState {
+    /// FR-20.137: what was chosen for `version`, if anything was.
+    pub fn prepared(&self, version: &str) -> Option<&Preparing> {
+        self.preparing.as_ref().filter(|p| p.version == version)
+    }
+
+    /// FR-20.138: an attempt by a handover is marked, and its pointer is not known to be moved.
+    pub fn handover_unsettled(&self) -> bool {
+        self.attempting.as_ref().and_then(|a| self.prepared(&a.version)).is_some_and(|p| p.handover && !p.switched)
+    }
+
+    /// FR-20.140 (row 56): the attempt at a version handed over to, which the service names and which is watched.
+    pub fn watched_after_a_handover(&self) -> Option<&Attempt> {
+        self.attempting.as_ref().filter(|a| self.going_back.is_none() && self.prepared(&a.version).is_some_and(|p| p.handover && p.switched))
+    }
+
+    /// FR-20.140 (row 56): a person's way back from a version handed over to and not confirmed, marked before it is made
+    /// ([`GoingBack::over`]). ⚠ The supervisor hands back only to a version the state names with nothing attempted, and the
+    /// version left is on the failed list by then: the version before lists the steps it may misread by it.
+    ///
+    /// By a restart nothing of the handover stays: the attempt a return puts back is one by a restart.
+    pub fn back_from_attempt_marked(&self, mark: GoingBack) -> UpdateState {
+        let mut s = self.going_back_marked(mark);
+        s.attempting = None;
+        s.back_not_made = None;
+        if let Some(m) = s.going_back.as_ref().filter(|m| m.by_restart) {
+            s.preparing = s.preparing.filter(|p| p.version != m.left);
+            s.serving = s.serving.and_then(ServingFault::decided_again);
+        }
+        s
+    }
+
+    /// It is made: the version before serves, and is the known good one, as it was all along.
+    pub fn back_by_handover_made(&self, mark: &GoingBack) -> UpdateState {
+        let mut s = self.clone();
+        s.going_back = None;
+        s.preparing = s.preparing.filter(|p| p.version != mark.left);
+        s
+    }
+
+    /// It is not: the version left serves on, attempted and watched as before the ask, and off the failed list. `served`: the
+    /// version before did meanwhile, or may have, and wrote in its own shape: the marked steps of the version left are applied again.
+    pub fn back_by_handover_not_made(&self, mark: &GoingBack, not: BackNotMade, served: bool) -> UpdateState {
+        let mut s = self.clone();
+        if served && !s.served_and_left.contains(&mark.left) {
+            s.served_and_left.push(mark.left.clone());
+        }
+        s.going_back = None;
+        s.current = mark.left.clone();
+        s.attempting = mark.over.clone();
+        s.failed.retain(|f| f.version != mark.left);
+        s.ways_back = s.ways_back.saturating_sub(1);
+        s.back_not_made = Some(BackNotMade { asked_at: mark.at, to: mark.to.clone(), ..not });
+        s
+    }
+
+    /// FR-20.140: nothing is attempted, and the state names another version than the one whose API serves: it went back
+    /// from that one, and the version it names is handed over to in reverse.
+    pub fn went_back_from(&self, serving: &str) -> bool {
+        self.attempting.is_none() && !self.current.is_empty() && !serving.is_empty() && self.current != serving
+    }
 }
 
 /// B47 mend 6 ([`UpdateState::serving`]): what is wrong with what the service runs, after a stop or
@@ -744,6 +901,35 @@ pub struct GoingBack {
     /// The ask from the shop's page or the cloud it answers, by its name (B48); none at the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
+    /// FR-20.140 (row 56): asked inside the watch of a handover, so it is made by the handover in reverse: the attempt it
+    /// leaves, put back when it cannot be made so ([`UpdateState::back_not_made`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<Attempt>,
+    /// And that person said yes to a restart after it: made and watched as any other person's way back, and returned from once
+    /// (row 65).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_restart: bool,
+}
+
+impl GoingBack {
+    /// Made by the handover in reverse, with nothing stopped.
+    pub fn by_handover(&self) -> bool {
+        self.over.is_some() && !self.by_restart
+    }
+}
+
+/// FR-20.140 (row 56): a person's way back by a handover that was not made. The version it was to leave serves on.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BackNotMade {
+    /// The mark's own time ([`GoingBack::at`]): which ask it answers.
+    pub asked_at: i64,
+    pub to: String,
+    pub why: String,
+    /// What was still at work at the last try.
+    pub held: Vec<Held>,
+    /// The version before stood beside it at the last try, proven, and never failed the word to serve.
+    pub proven: bool,
 }
 
 /// B47 (FR-20.126): the return to the version left ([`UpdateState::returned`]).
@@ -763,6 +949,10 @@ pub struct Returned {
     /// (B47 mend 3, F-A: never a watch that failed, or a start that never came), or the supervisor has
     /// recorded that start's API serving with them applied (`migration_hold::AgainDone`).
     pub steps_again: bool,
+    /// FR-20.140 (rows 65 and 69): `version` was not confirmed when the person left it, and is not since. Its start's clean run
+    /// confirms it; when it fails too, the server stays on it ([`UpdateState::return_unconfirmed`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
     /// B47 mend 3 (F-F, row 73): the return's own start, as its watch judged it. None while it is not
     /// judged: the return is still being made ([`UpdateState::return_pending`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -894,6 +1084,14 @@ impl Returned {
             ),
             None => format!("{} did not run ({}): the server is returning to {} by itself, and watches its start", self.from, self.reason, self.version),
             Some(v) if v.ran => format!("{} did not run ({}): the server returned to {}, and runs it with the fault it was left for", self.from, self.reason, self.version),
+            // It may serve between its exits, so never "no version serves".
+            Some(v) if self.unconfirmed => format!(
+                "{from} did not run ({}), and {version}, returned to, failed its watch too ({}): the server stays on {version}, which may serve between its faults, and goes to neither by itself; both stay on disk. A person decides, at the machine: mend what stops it and restart the service ({RESTART_BY_HAND}), and {version} is confirmed when that start runs clean; or install a newer version (`lgr-server update apply`)",
+                self.reason,
+                v.reason,
+                from = self.from,
+                version = self.version,
+            ),
             Some(v) => format!(
                 "{} did not run ({}), and {}, returned to, did not run either ({}): no version serves, and a person must act at the machine",
                 self.from, self.reason, self.version, v.reason
@@ -901,6 +1099,9 @@ impl Returned {
         }
     }
 }
+
+/// How a person restarts the service by hand, on this platform.
+pub const RESTART_BY_HAND: &str = if cfg!(windows) { "`Restart-Service LGRServer` in an administrator's PowerShell" } else { "`sudo systemctl restart lgr-server`" };
 
 /// B47 mend 4 (finding 4): why `update settle` and `update back` refuse while a return is not judged.
 struct ReturnPending<'a>(&'a Returned);
@@ -1072,7 +1273,6 @@ impl UpdateState {
         crate::config::write_durable(&root.state_file(), (serde_json::to_string_pretty(self)? + "\n").as_bytes(), 0o644)
     }
 
-    #[cfg(test)]
     pub fn has_failed(&self, v: &str) -> bool {
         self.failed.iter().any(|f| f.version == v)
     }
@@ -1089,6 +1289,9 @@ impl UpdateState {
     pub fn way_back(&self, version: &str) -> WayBack {
         if let Some(a) = self.attempting.as_ref().filter(|a| a.version == version) {
             return WayBack::NotConfirmed(format!("{} is not confirmed yet: the watch of the update confirms it after five clean minutes", a.version));
+        }
+        if let Some(r) = self.return_unconfirmed().filter(|r| r.version == version) {
+            return WayBack::NotConfirmed(format!("{version} is not confirmed: the server returned to it because {} did not run, and nothing goes back there (`lgr-server update status` says how it stands)", r.from));
         }
         if version.is_empty() || self.last_known_good != version {
             return WayBack::NotConfirmed(format!("the update state does not name {version} as the version known good"));
@@ -1178,6 +1381,9 @@ impl UpdateState {
     /// disk, and never while another way back is watched. The release's own line is judged apart
     /// ([`ReleaseLines::back_refused`]), and the version's home on disk by the caller.
     pub fn back_to(&self) -> std::result::Result<String, String> {
+        if let Some(m) = self.going_back.as_ref().filter(|m| m.by_handover()) {
+            return Err(format!("a way back from {} to {} by a handover is under way, asked by {}", m.left, m.to, m.by));
+        }
         if let Some(m) = &self.going_back {
             return Err(format!("a way back from {} to {} is under way, asked by {}: the update helper watches {} and returns to {} by itself if it does not run", m.left, m.to, m.by, m.to, m.left));
         }
@@ -1239,6 +1445,9 @@ impl UpdateState {
     /// failed list, and its steps are applied again at the first start after it ([`Returned`]). Its
     /// confirmation stands as it was: the way back stays open, and the person decides. Nothing when
     /// `mark` is not the one that stands.
+    ///
+    /// FR-20.140: one that was not confirmed is no attempt again: a failed watch would then go to the version before, which
+    /// has just not run. It is a return as any other, whose watch confirms it ([`Self::return_judged`]).
     pub fn returned_to_left(&self, mark: &GoingBack, reason: &str, now: i64) -> UpdateState {
         let mut s = self.clone();
         if s.going_back.as_ref() != Some(mark) {
@@ -1247,7 +1456,8 @@ impl UpdateState {
         s.going_back = None;
         s.current = mark.left.clone();
         s.failed.retain(|f| f.version != mark.left);
-        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, restarted_at: now, ..Default::default() });
+        let unconfirmed = mark.over.is_some();
+        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, unconfirmed, restarted_at: now, ..Default::default() });
         s
     }
 
@@ -1266,6 +1476,32 @@ impl UpdateState {
         self.returned.as_ref().filter(|r| r.ended.is_none())
     }
 
+    /// FR-20.140 (rows 65 and 69): the return to a version that is not confirmed, its start judged or not. ⚠ The version known
+    /// good is then the one that did not run: it is no version to go back to ([`plan`]), and `current` need not be known good.
+    /// It stands while a newer version is watched too, which goes back to `version`.
+    pub fn return_unconfirmed(&self) -> Option<&Returned> {
+        self.return_live().filter(|r| r.unconfirmed)
+    }
+
+    /// `version`, which took the place of `from`, ran its watch clean.
+    fn known_good(&mut self, version: &str, from: &str, now: i64) {
+        self.previous = from.to_string();
+        self.last_known_good = version.to_string();
+        self.preparing = self.preparing.take().filter(|p| p.version != version);
+        self.served_and_left.clear();
+        self.back_not_made = None;
+        self.confirmation = Some(Confirmation { version: version.to_string(), at: now, ..Default::default() });
+    }
+
+    /// The version returned to is confirmed by its clean run, if it was not.
+    fn confirm_returned(&mut self, now: i64) {
+        if let Some(r) = self.returned.as_mut().filter(|r| r.unconfirmed) {
+            r.unconfirmed = false;
+            let (version, from) = (r.version.clone(), r.from.clone());
+            self.known_good(&version, &from, now);
+        }
+    }
+
     /// B47 mend 4 (finding 2): the return's record ended now, for `why`, if it has not.
     fn end_return(&mut self, now: i64, why: &str) {
         if let Some(r) = self.returned.as_mut().filter(|r| r.ended.is_none()) {
@@ -1279,9 +1515,10 @@ impl UpdateState {
     /// (`helper.rs#return_started_again`): never because it serves now, which the supervisor that was
     /// judged does between its API's crashes.
     pub fn return_served(&self, serving: &str, now: i64) -> Option<UpdateState> {
-        let r = self.return_live().filter(|r| r.person_needed() && r.version == serving)?;
+        let r = self.return_live().filter(|r| r.person_needed() && r.version == serving && (!r.unconfirmed || self.current == serving))?;
         let why = format!("{} was started again after the return was judged failed, and ran clean through its watch", r.version);
         let mut s = self.clone();
+        s.confirm_returned(now);
         s.end_return(now, &why);
         Some(s)
     }
@@ -1339,7 +1576,11 @@ impl UpdateState {
             if ran.is_ok() {
                 r.steps_again = false;
             }
-            r.verdict = Some(ReturnVerdict { ran: ran.is_ok(), at: now, reason: ran.err().unwrap_or_default(), judged: None });
+            let clean = ran.is_ok();
+            r.verdict = Some(ReturnVerdict { ran: clean, at: now, reason: ran.err().unwrap_or_default(), judged: None });
+            if clean {
+                s.confirm_returned(now);
+            }
         }
         s
     }
@@ -1389,6 +1630,15 @@ impl UpdateState {
         if let Some(m) = &self.going_back {
             keep.push(m.left.clone());
             keep.push(m.to.clone());
+        }
+        // FR-20.140 (row 69): both failed, and a person decides which is mended, though a newer one is watched meanwhile.
+        if let Some(r) = self.return_unconfirmed() {
+            keep.push(r.version.clone());
+            keep.push(r.from.clone());
+        }
+        // FR-20.138: tried again within hours, without its download.
+        if let Some(p) = self.preparing.as_ref().filter(|p| p.handover) {
+            keep.push(p.version.clone());
         }
         // B47 mend 6: a version that runs while the service could not be pointed away from it.
         if let Some(f) = &self.serving {
@@ -1512,18 +1762,26 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
     }
     // B46: two versions are kept, and a newer one would take the place of the version before while
     // the way back to it is open. Never ended by a newer offer by itself: a person settles first.
-    if let Some(why) = state.way_back_open() {
+    // FR-20.140 (row 73): but once that way back and the return both failed, a newer version is what may mend the server, and
+    // `update settle` is refused while no API serves.
+    if let Some(why) = state.way_back_open().filter(|_| !state.return_live().is_some_and(Returned::person_needed)) {
         return Plan::Refused(format!("{candidate} is not switched to while {why}"));
     }
     Plan::Attempt {
-        // ⚠ Back to the last version KNOWN good, not to an attempt still being watched.
-        from: if state.last_known_good.is_empty() { state.current.clone() } else { state.last_known_good.clone() },
+        // ⚠ Back to the last version KNOWN good, not to an attempt still being watched. FR-20.140 (row 69): but where that one
+        // did not run after a person went back to it, to the one the server returned to.
+        from: match state.return_unconfirmed() {
+            Some(r) => r.version.clone(),
+            None if state.last_known_good.is_empty() => state.current.clone(),
+            None => state.last_known_good.clone(),
+        },
     }
 }
 
 /// The state after a plan is carried out (the pointer moves right after this is saved).
 pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> UpdateState {
     let mut s = state.clone();
+    s.preparing = s.preparing.filter(|p| p.version != candidate);
     match plan {
         Plan::First => {
             // B46: settled at once only where the state names no known good version: a real first
@@ -1536,6 +1794,7 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
             s.last_known_good = candidate.to_string();
             s.attempting = None;
             let now = now_secs();
+            s.end_return(now, &format!("{candidate} was installed in the place of a version that was not whole on disk"));
             if !known {
                 s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()), unproven: false });
             } else if !same {
@@ -1557,11 +1816,9 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
 pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
     let mut s = state.clone();
     if s.attempting.as_ref() == Some(attempt) {
-        s.previous = attempt.from.clone();
-        s.last_known_good = attempt.version.clone();
         s.attempting = None;
         let now = now_secs();
-        s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
+        s.known_good(&attempt.version, &attempt.from, now);
         // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.
         s.end_return(now, &format!("{} was confirmed after it", attempt.version));
     }
@@ -1574,6 +1831,7 @@ pub fn rolled_back(state: &UpdateState, attempt: &Attempt, reason: &str) -> Upda
     if s.attempting.as_ref() == Some(attempt) {
         s.current = attempt.from.clone();
         s.attempting = None;
+        s.preparing = s.preparing.filter(|p| p.version != attempt.version);
         s.record_failure(&attempt.version, reason);
         // B47 (row 91): every way back recorded is counted.
         s.ways_back += 1;
@@ -2149,7 +2407,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(open.back_to(), Ok("1.0.0".to_string()));
-        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
         assert!(returned.return_pending().is_some());
         let back = returned.back_to().unwrap_err();
@@ -2183,7 +2441,7 @@ mod tests {
     #[test]
     fn a_return_retried_while_nothing_runs_says_until_when_and_what_comes_after() {
         let open = UpdateState { current: "1.1.0".into(), last_known_good: "1.1.0".into(), previous: "1.0.0".into(), ..Default::default() };
-        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
         let refused = returned.return_restarted(20, 30, "no version runs, and the restart for it was refused (bus)");
         let waits = refused.return_waits(20, Some(1_766_224_800));
@@ -2209,7 +2467,7 @@ mod tests {
         let open = confirmed(&s, s.attempting.as_ref().unwrap());
         assert_eq!(open.ask_verdict("ask-1", "1.1.0"), Ok(()));
         assert!(open.ask_verdict("ask-1", "1.0.0").unwrap_err().contains("goes back from 1.0.0, and 1.1.0 runs"));
-        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()) };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()), over: None, by_restart: false };
         let marked = open.going_back_marked(mark.clone());
         assert_eq!((marked.ways_back, marked.asks_taken.clone()), (1, vec!["ask-1".to_string()]));
         // The return: the mark ends, the ask's name stays, and a copy of it is acknowledged.
