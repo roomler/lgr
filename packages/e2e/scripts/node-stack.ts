@@ -16,7 +16,8 @@
  *   before Playwright starts: the cloud says it lives on the server, or nothing runs.
  * - **The supervisor is a stand-in.** It does what `lgr-server` does for the API and nothing more: it
  *   keeps `state/node-token.json` fresh (an assertion by the server's key, its seal key as a claim),
- *   and holds the two uplink sockets with a health frame, so lgrai.app sees the server live. It
+ *   and holds the two uplink sockets with a health frame, so lgrai.app sees the server live, and hands
+ *   the server's API an ask lgrai.app says down them (FR-20.153); no update helper takes one. It
  *   carries no mirror pages and no tunnel: a journey that needs those says so and skips here
  *   (`E2E_NODE_SUPERVISOR`); the field lanes run it against a real `lgr-server`. While the cut file
  *   exists (`E2E_NODE_CUT_FILE`), it holds no socket, and the cloud sees the server offline.
@@ -57,10 +58,12 @@ const HOMED_LOCAL_PASSWORD = `lp-${randomBytes(12).toString('hex')}`
 const NODE_NAME = 'E2E shop server'
 /** What the server says it runs: a release past every minimum lgrai.app holds a move to. */
 const APP_VERSION = '0.1.99'
+const BEFORE_VERSION = '0.1.98'
 const SUPTO = String(JSON.parse(readFileSync(join(ROOT, 'packages', 'config', 'src', 'supto.json'), 'utf8')).version)
 
 const scratch = mkdtempSync(join(tmpdir(), 'lgr-e2e-node-'))
 const STATE = join(scratch, 'state')
+const CONTROL_SOCKET = join(scratch, 'api.sock')
 const TOKEN_FILE = join(STATE, 'node-token.json')
 const SEAL_PUB_FILE = join(STATE, 'seal.pub')
 const CA_FILE = join(scratch, 'ca', 'ca.crt')
@@ -201,8 +204,10 @@ try {
     },
   })
   const VAT_URL = `http://127.0.0.1:${vat.port}`
+  // FR-20.153: the way back as `way_back_page.rs#said` says it, in the status file and up the link.
+  const goBack = { from: APP_VERSION, to: BEFORE_VERSION, by: 'restart', confirmedAt: new Date().toISOString(), refused: null, goingBack: null, last: null, returned: null, waysBack: 0, asksTaken: [] }
   const writeSupervisorStatus = () => writeFileSync(join(STATE, 'status.json'), JSON.stringify({
-    registration: { linkLevel: 'full' }, writtenAt: new Date().toISOString(),
+    registration: { linkLevel: 'full' }, goBack, writtenAt: new Date().toISOString(),
   }))
   writeSupervisorStatus()
   timers.push(setInterval(writeSupervisorStatus, 20_000))
@@ -257,6 +262,7 @@ try {
     probeHeaders: { 'x-lgr-front': FRONT_SECRET, 'x-lgr-source': 'lan' },
     env: {
       LGR_FRONT_SECRET: FRONT_SECRET,
+      LGR_CONTROL_SOCKET: CONTROL_SOCKET,
       LGR_NODE_ID: stub.nodeId,
       LGR_NODE_TOKEN_FILE: TOKEN_FILE,
       LGR_NODE_SEAL_PUB_FILE: SEAL_PUB_FILE,
@@ -313,6 +319,7 @@ try {
     children: [{ name: 'mongod', state: 'running' }, { name: 'api', state: 'running' }],
     disk: { freeBytes: 50e9, totalBytes: 100e9 },
     clock: new Date().toISOString(),
+    goBack,
     api: { ok: true, posOpen: 0, fiscalInFlight: 0, clockTrusted: true, lastBackupAt: new Date().toISOString(), fenced: 0, outboxQueued: 0 },
   })
   // A socket the cloud closes after its welcome is opened again a second later, as the supervisor does:
@@ -327,7 +334,7 @@ try {
       sockets.push(ws)
       const own: Array<ReturnType<typeof setInterval>> = []
       let welcomed = false
-      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: 1, ch, bootNonce, token }))
+      ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', v: 1, ch, bootNonce, token, versions: { app: APP_VERSION, protocol: 1 } }))
       ws.onmessage = (e) => {
         const msg = JSON.parse(String(e.data))
         if (msg.t === 'welcome' && !welcomed) {
@@ -342,6 +349,10 @@ try {
             first = false
             resolve()
           }
+        } else if (msg.t === 'server-ask') {
+          fetch('http://lgr-api/way-back/cloud', { method: 'POST', unix: CONTROL_SOCKET, headers: { 'x-lgr-front': FRONT_SECRET, 'content-type': 'application/json' }, body: String(e.data) } as any)
+            .then(async r => { if (r.ok) ws.send(JSON.stringify({ t: 'server-ask-answer', ...(await r.json() as object) })) })
+            .catch(err => console.error(`node-stack: ask: ${err.message}`))
         } else if (msg.t === 'error') {
           console.error(`node-stack: uplink ${ch}: ${msg.code} ${msg.message ?? ''}`)
         }
