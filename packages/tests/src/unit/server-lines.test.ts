@@ -168,13 +168,13 @@ describe('a server\'s own status page (FR-20.130)', () => {
       const t = wordsOf(lang)
       for (const lastStep of [true, false]) {
         const u = { state: 'deferred', available: '0.1.20', reason: 'outside the maintenance window', lastStep, blockedWindows: 7, alarm: true }
-        const lines = ['tills', 'desktop', 'backup', 'off', 'other', 'backupRuns', 'backupHangs'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
-        expect(new Set(lines).size).toBe(7)
+        const lines = ['tills', 'desktop', 'backup', 'off', 'other', 'backupRuns', 'backupHangs', 'backupFolder'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
+        expect(new Set(lines).size).toBe(8)
         for (const [i, line] of lines.entries()) {
           expect(line).toContain('7')
           expect(line).not.toContain('servers.')
           expect(line).not.toContain('{')
-          expect(line.includes(why)).toBe([1, 2, 4].includes(i))
+          expect(line.includes(why)).toBe([1, 2, 4, 7].includes(i))
           // Never that tills alone kept it out, where the server says what did.
           expect(line).not.toContain(t('servers.updateAlarm', { n: 7 }))
         }
@@ -187,6 +187,9 @@ describe('a server\'s own status page (FR-20.130)', () => {
         const failing = { ...u, state: 'failing', error: 'was not handed over to', nextTryAt: null, inTheWay: { by: 'backupRuns', why } }
         const quiet = updateLine({ ...failing, alarm: false }, t).split(' · ')
         expect(updateLine(failing, t).split(' · ')).toEqual([quiet[0]!, ...lines[5]!.split(' · ').slice(1), quiet[1]!])
+        // #1883: a folder that does not answer is said with what to do from the first night, in this language.
+        const folder = updateLine({ ...failing, alarm: false, inTheWay: { by: 'backupFolder', why } }, t)
+        expect(folder.split(' · ')).toEqual([quiet[0]!, t('servers.updateInTheWay.backupFolder', { why }), quiet[1]!])
         // Before the alarm the line is what it was.
         expect(updateLine({ ...u, alarm: false, inTheWay: { by: 'tills', why } }, t)).toBe(updateLine({ ...u, alarm: false }, t))
       }

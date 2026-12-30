@@ -884,8 +884,9 @@ trait World {
     /// B47: the tills registered to the server and not revoked, with the desktop app each runs, by the
     /// API's own status (`updates::tills_from`); None when it gives no answer within 5 seconds.
     fn tills(&self) -> Option<Vec<crate::updates::Till>>;
-    /// FR-20.150: for how many seconds each backup at work has run, a restore and an upload too; none with no answer.
-    fn backups_at_work(&self) -> Vec<u64>;
+    /// FR-20.150: for how many seconds each backup at work has run, a restore and an upload too. None: the server did not say, and one may
+    /// be at work (#1883).
+    fn backups_at_work(&self) -> Option<Vec<u64>>;
 }
 
 /// This machine: its service manager, and the supervisor that runs on it.
@@ -1021,8 +1022,8 @@ impl World for Live {
     fn tills(&self) -> Option<Vec<crate::updates::Till>> {
         crate::updates::tills_from(&api_status()?)
     }
-    fn backups_at_work(&self) -> Vec<u64> {
-        crate::updates::secs_of(&api_status().unwrap_or_default()["backupsInWorkSecs"])
+    fn backups_at_work(&self) -> Option<Vec<u64>> {
+        api_status()?.get("backupsInWorkSecs").filter(|said| said.is_array()).map(crate::updates::secs_of)
     }
 }
 
@@ -1581,7 +1582,8 @@ fn why_no_backup(status: &serde_json::Value) -> String {
         .filter(|r| r["status"].as_str() != Some("completed"))
         .filter_map(|r| Some(format!("{}: {}", r["slug"].as_str().or(r["orgId"].as_str())?, r["reason"].as_str()?)))
         .collect();
-    if whys.is_empty() { status.to_string() } else { whys.join("; ") }
+    let why = if whys.is_empty() { status.to_string() } else { whys.join("; ") };
+    if why.contains(install::FOLDER_SILENT) { format!("{why}. {WITHOUT_A_BACKUP}") } else { why }
 }
 
 /// How a version is installed that no backup can be taken before: said where the disk has no room.
@@ -4238,14 +4240,31 @@ pub struct ByHand {
 /// FR-20.150: how long `update apply` waits for a backup that is at work, and how often it looks.
 const A_BACKUP_MAY_TAKE: Duration = Duration::from_secs(30 * 60);
 const LOOKS_EVERY: Duration = Duration::from_secs(5);
+/// #1883: how many looks in a row a server that runs may leave without an answer.
+const SILENT_LOOKS: u32 = 6;
 
 /// FR-20.150: a restart cuts a backup, a restore and an upload, so a person who asks for one is told what is at work, and it is waited
 /// for, or not where the person said so (`no_wait`). One that hangs is not waited for, by the gate's measure by day. ⚠ Only before a
 /// switch to a new version: nothing that puts a version back asks it.
 fn wait_for_the_backups(world: &dyn World, no_wait: bool, say: &mut dyn FnMut(String)) -> Result<()> {
-    let (mut waited, mut said) = (Duration::ZERO, false);
+    let (mut waited, mut said, mut silent) = (Duration::ZERO, false, 0);
     loop {
-        let (hang, run): (Vec<u64>, Vec<u64>) = world.backups_at_work().into_iter().partition(|secs| crate::night_restart::held_a_window(*secs, 0));
+        let Some(at_work) = world.backups_at_work() else {
+            // No answer is no "no backup". A server that does not run has none.
+            if !world.running() {
+                return Ok(());
+            }
+            silent += 1;
+            if no_wait || silent >= SILENT_LOOKS {
+                say("The server does not say whether a backup or a restore is at work. The update goes on: the restart cuts one that is.".into());
+                return Ok(());
+            }
+            world.pause(LOOKS_EVERY);
+            waited += LOOKS_EVERY;
+            continue;
+        };
+        silent = 0;
+        let (hang, run): (Vec<u64>, Vec<u64>) = at_work.into_iter().partition(|secs| crate::night_restart::held_a_window(*secs, 0));
         if let (Some(secs), false) = (hang.iter().max(), said) {
             say(format!("A backup has been running for {}: it hangs, and is not waited for. The restart ends it.", roughly(*secs)));
         }
@@ -4386,9 +4405,7 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, asked: ByHand, world:
         // #1799: with no backup the version is not kept on the disk either.
         world.backup().inspect_err(|_| prune(root, &state)).context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
         // And one that began meanwhile: the night's.
-        if !asked.no_wait {
-            wait(false)?;
-        }
+        wait(asked.no_wait)?;
     }
     let mut next = install::apply(&state, version, &plan, "operator");
     // B47 mend 7 (F3): what was recorded of the pointing at the version before is over with this switch.
@@ -4814,6 +4831,31 @@ mod tests {
         assert_eq!(why_no_backup(&status), "two: this backup needs 80 MB, and 2.0 GB are free on this server's disk; 3: x");
         // An answer that names nobody is shown as it came.
         assert_eq!(why_no_backup(&serde_json::json!({ "ok": false })), r#"{"ok":false}"#);
+        // #1883: a folder that does not answer, and how a person goes on without it.
+        let silent = serde_json::json!({ "ok": false, "runs": [{ "slug": "one", "status": "failed", "reason": "the backup folder does not answer: /mnt/nas. Turn it on" }] });
+        assert_eq!(why_no_backup(&silent), format!("one: the backup folder does not answer: /mnt/nas. Turn it on. {WITHOUT_A_BACKUP}"));
+    }
+
+    /// #1883: no answer is no "no backup". Asked again for half a minute, then said, and gone on; at once with --no-wait. A server that
+    /// does not run has no backup at work. And a backup that began during the update's own is said with --no-wait too.
+    #[test]
+    fn a_look_at_the_backups_that_was_not_answered_is_said() {
+        let run = |looks: &[Option<u64>], no_wait: bool, runs: bool| {
+            let (_dir, root) = installed(&HOMES, &super::tests::runs("1.0.0"));
+            let world = Recorded { backups_at_work: std::cell::RefCell::new(looks.iter().map(|l| l.map(|secs| if secs == 0 { vec![] } else { vec![secs] })).collect()), running: runs, ..Recorded::on(&root) };
+            let mut said = vec![];
+            wait_for_the_backups(&world, no_wait, &mut |line| said.push(line)).unwrap();
+            (said, world.paused.get().as_secs())
+        };
+        let silent = |said: &[String]| said.len() == 1 && said[0].starts_with("The server does not say whether a backup or a restore is at work");
+        let (said, waited) = run(&[None], false, true);
+        assert!(silent(&said) && waited == 25, "{said:?} {waited}");
+        let (said, waited) = run(&[None], true, true);
+        assert!(silent(&said) && waited == 0, "{said:?} {waited}");
+        assert_eq!(run(&[None], false, false), (vec![], 0));
+        assert_eq!(run(&[None, None, Some(0)], false, true), (vec![], 10), "one look with no answer is asked again");
+        let (said, waited) = run(&[Some(60), None, Some(70), Some(0)], false, true);
+        assert!(said.len() == 1 && said[0].contains("--no-wait") && waited == 15, "it does not end a wait: {said:?} {waited}");
     }
 
     /// #1799: the room is asked for before the bundle is written anywhere, for the disk the version goes to.
@@ -5985,7 +6027,7 @@ mod tests {
         handover_gate: Vec<HandoverGate>,
         handover_gates_asked: std::cell::Cell<usize>,
         /// FR-20.150: the backups at work at each look, the last for good.
-        backups_at_work: std::cell::RefCell<Vec<Vec<u64>>>,
+        backups_at_work: std::cell::RefCell<Vec<Option<Vec<u64>>>>,
         says: serde_json::Value,
         /// FR-20.152: the API's word on the ask that is about to be marked; None: no answer.
         stands_still: Option<bool>,
@@ -6358,9 +6400,9 @@ mod tests {
             self.note("tills");
             self.tills.clone()
         }
-        fn backups_at_work(&self) -> Vec<u64> {
+        fn backups_at_work(&self) -> Option<Vec<u64>> {
             let mut looks = self.backups_at_work.borrow_mut();
-            if looks.len() > 1 { looks.remove(0) } else { looks.first().cloned().unwrap_or_default() }
+            if looks.len() > 1 { looks.remove(0) } else { looks.first().cloned().unwrap_or(Some(vec![])) }
         }
     }
 
@@ -6999,7 +7041,7 @@ mod tests {
     /// not where the person said so, nor one that hangs. And a version that failed is gone back from without asking.
     #[test]
     fn update_apply_waits_for_a_backup_and_a_way_back_does_not() {
-        let at_work = |looks: &[&[u64]]| Recorded { backups_at_work: std::cell::RefCell::new(looks.iter().map(|l| l.to_vec()).collect()), ..Recorded::on(&installed(&HOMES, &runs("1.0.0")).1) };
+        let at_work = |looks: &[&[u64]]| Recorded { backups_at_work: std::cell::RefCell::new(looks.iter().map(|l| Some(l.to_vec())).collect()), ..Recorded::on(&installed(&HOMES, &runs("1.0.0")).1) };
         let apply = |looks: &[&[u64]], asked: ByHand| {
             let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
             let world = Recorded { backups_at_work: at_work(looks).backups_at_work, ..Recorded::on(&root).saying(Data::said("7.0")) };
@@ -7016,6 +7058,13 @@ mod tests {
         let (refused, backed_up, _, current) = apply(&[&[60]], ByHand::default());
         assert!(refused.as_ref().unwrap_err().starts_with("not switched: a backup or a restore is still running after 30 minutes"), "{refused:?}");
         assert_eq!((backed_up, current.as_str()), (false, "1.0.0"));
+        // #1883: nor does the version stay on the disk.
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        assert!(root.version_dir("1.1.0").is_dir());
+        switch_by_hand(&root, "1.1.0", Path::new("data"), ByHand::default(), &Recorded { backups_at_work: at_work(&[&[60]]).backups_at_work, ..Recorded::on(&root).saying(Data::said("7.0")) }, &mut None).unwrap_err();
+        assert!(!root.version_dir("1.1.0").exists() && root.version_dir("1.0.0").is_dir());
+        // And with --no-wait what began during the update's own is looked at too, to be said.
+        assert_eq!(apply(&[&[], &[60], &[7]], ByHand { no_wait: true, ..ByHand::default() }), made(1));
         // What is said: once, with the way not to wait.
         let mut said = vec![];
         wait_for_the_backups(&at_work(&[&[90_000, 600], &[90_005, 605], &[90_010]]), false, &mut |line| said.push(line)).unwrap();
@@ -7024,7 +7073,7 @@ mod tests {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let state = install::apply(&runs("1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
         let attempt = state.attempting.clone().unwrap();
-        let world = Recorded { backups_at_work: std::cell::RefCell::new(vec![vec![60], vec![60]]), service: Some("1.1.0".into()), ..Recorded::on(&root).gate_says(&[Err("a backup is running")]) };
+        let world = Recorded { backups_at_work: std::cell::RefCell::new(vec![Some(vec![60]), Some(vec![60])]), service: Some("1.1.0".into()), ..Recorded::on(&root).gate_says(&[Err("a backup is running")]) };
         go_back(&root, &state, &attempt, "it failed", &world).unwrap();
         assert_eq!(world.backups_at_work.borrow().len(), 2, "nobody asked for them");
         assert!(world.asked().iter().any(|a| a == "stop") && !world.asked().iter().any(|a| a == "gate"), "{:?}", world.asked());

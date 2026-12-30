@@ -1507,6 +1507,11 @@ impl Supervisor {
         self.beside.lock().unwrap().as_ref().and_then(crate::switch_asks::Beside::a_window_ago)
     }
 
+    /// [`crate::switch_asks::Beside::past_a_backup`].
+    pub fn past_a_backup(&self) -> Option<Duration> {
+        self.beside.lock().unwrap().as_ref().and_then(crate::switch_asks::Beside::past_a_backup)
+    }
+
     /// FR-20.137: what the handover's gate asks of this machine. `None`, one gate, is a supervisor's from before
     /// [`crate::updates::RESTART_THAT_FOLLOWS`].
     pub fn second_api(&self) -> Option<Result<(), String>> {
@@ -1684,7 +1689,8 @@ impl Supervisor {
                                     tokio::spawn(async move {
                                         let answer = match crate::control::call(&socket, &secret, "POST", ask, Duration::from_secs(2 * 3600)).await {
                                             Ok((code, body)) => backup_answer(code, &body),
-                                            Err(e) => Response::error(format!("{e:#}")),
+                                            // A wait that is over says only the system's word for it.
+                                            Err(e) => Response::error(format!("the API did not say how the backup went: {e:#}")),
                                         };
                                         let _ = reply.send(answer);
                                     });

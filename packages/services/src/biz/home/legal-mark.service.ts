@@ -28,7 +28,7 @@
  *   against an earlier stay's mark would lock an org arriving whole.
  * - **The drive is bounded** (`onDrive`): `BACKUP_LOCAL_PATH` may be a share, and a share whose
  *   server went away blocks a `stat` for good, while the API's start and the minute's other checks
- *   wait on this one. Past 10 s, or while an earlier operation there still hangs, the drive counts as
+ *   wait on this one. Past 10 s, or while a call there still hangs, a backup's too, the drive counts as
  *   not there for that tick; the mark beside the database and the counters are checked regardless.
  * - **An I/O error is not damage.** A mark that is no JSON, or no mark, is kept aside under a dated
  *   name and a new one starts. One that could not be READ (held by a backup tool or an antivirus, a
@@ -48,6 +48,7 @@ import { OrgHome } from 'db/models'
 import { thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { localDisk } from '../backup/backup-destinations.service.js'
+import { atTheBackupFolder, BackupFolderSilent, type AtFolder } from '../backup/backup-folder.js'
 import { legalCounterKey, legalCounters } from '../sequence.service.js'
 import { lockLegalSeries } from './series-lock.service.js'
 
@@ -79,43 +80,30 @@ export function legalMarkFile(): string | null {
  * every detector of the minute wait on this tick.
  */
 const DRIVE_TIMEOUT_MS = 10_000
-
-/** The operation on the backup location still running, if one is: one a share stopped answering stays pending. */
-let driveBusy: Promise<unknown> | null = null
+/** A call on this server's own disk, which takes no turn. */
+const here: AtFolder = call => call()
 
 /**
- * One operation on the backup location, bounded, and one at a time. Past the bound, or while an
- * earlier one still hangs in the thread pool, the drive counts as not there: a hung share holds
- * neither the start nor the minute's checks, and never stacks one more blocked thread a minute.
- * Never throws.
+ * A visit to the backup location, bounded as a whole, in the folder's one turn, which a night's copy takes too (`backup-folder.ts`,
+ * #1883). Past the bound, or while a call hangs there, whoever made it, the drive counts as not there: a hung share holds
+ * neither the start nor the minute's checks, and no more than one thread. Never throws.
  */
-async function onDrive<T>(base: string, op: () => Promise<T>): Promise<{ value: T } | { why: string }> {
-  if (driveBusy) return { why: `the backup location ${base} has not answered an earlier request yet (a share that is down?)` }
-  const run: Promise<{ value: T } | { why: string }> = Promise.resolve()
-    .then(op)
-    .then(value => ({ value }), (e: any) => ({ why: `the backup location ${base} failed: ${e?.message ?? e}` }))
-  driveBusy = run
-  void run.then(() => { if (driveBusy === run) driveBusy = null })
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<{ why: string }>(resolve => {
-    timer = setTimeout(() => resolve({ why: `the backup location ${base} did not answer within ${DRIVE_TIMEOUT_MS / 1000} s (a share that is down?)` }), DRIVE_TIMEOUT_MS)
-    ;(timer as { unref?: () => void }).unref?.()
-  })
+async function onDrive<T>(base: string, visit: (there: AtFolder) => Promise<T>): Promise<{ value: T } | { why: string }> {
   try {
-    return await Promise.race([run, late])
-  } finally {
-    clearTimeout(timer)
+    return { value: await atTheBackupFolder(base, visit, { wholeMs: DRIVE_TIMEOUT_MS }) }
+  } catch (e: any) {
+    return { why: e instanceof BackupFolderSilent ? e.message : `the backup location ${base} failed: ${e?.message ?? e}` }
   }
 }
 
-/** Where the backup drive's copy goes, or why it cannot. Run through `onDrive`: every call here may block. */
-async function driveTarget(base: string): Promise<{ file: string | null; why?: string }> {
+/** Where the backup drive's copy goes, or why it cannot. */
+async function driveTarget(base: string, there: AtFolder): Promise<{ file: string | null; why?: string }> {
   const node = thisNode()
   if (!node) return { file: null, why: 'this server has no node id yet' }
-  if (!(await stat(base).then(s => s.isDirectory(), () => false))) {
+  if (!(await there(() => stat(base).then(s => s.isDirectory(), () => false)))) {
     return { file: null, why: `the backup location ${base} is not there (a drive unplugged, or a share down)` }
   }
-  if (await localDisk.sameAsData(base)) {
+  if (await there(() => localDisk.sameAsData(base))) {
     return { file: null, why: `the backup location ${base} is on this server's own disk, where a copy goes back with the disk` }
   }
   return { file: join(base, 'LGR', 'State', `legal-mark-${node.replace(/[^A-Za-z0-9._-]/g, '_')}.json`) }
@@ -129,9 +117,9 @@ async function driveTarget(base: string): Promise<{ file: string | null; why?: s
 async function readDrive(): Promise<{ file: string | null; why?: string; mark: MarkFile | null; damaged?: string }> {
   const base = config.backup.localPath
   if (!base) return { file: null, mark: null }
-  const got = await onDrive(base, async () => {
-    const target = await driveTarget(base)
-    return { ...target, read: target.file ? await readMark(target.file) : null }
+  const got = await onDrive(base, async there => {
+    const target = await driveTarget(base, there)
+    return { ...target, read: target.file ? await readMark(target.file, there) : null }
   })
   if ('why' in got) return { file: null, why: got.why, mark: null }
   const { file, why, read } = got.value
@@ -149,10 +137,10 @@ async function readDrive(): Promise<{ file: string | null; why?: string; mark: M
  * aside, a new one starts). `ioError`: it could not be read at all (a backup tool or an antivirus
  * holding it, a permission), which says nothing of what it holds: never handled as damage.
  */
-async function readMark(file: string): Promise<{ mark: MarkFile | null; damaged?: string; ioError?: string }> {
+async function readMark(file: string, there: AtFolder = here): Promise<{ mark: MarkFile | null; damaged?: string; ioError?: string }> {
   let text: string
   try {
-    text = await readFile(file, 'utf8')
+    text = await there(() => readFile(file, 'utf8'))
   } catch (e: any) {
     return e?.code === 'ENOENT' ? { mark: null } : { mark: null, ioError: e?.message ?? String(e) }
   }
@@ -203,11 +191,11 @@ function canonical(node: string, orgs: Record<string, Record<string, SeriesMark>
   return JSON.stringify({ v: 1, node, orgs: sorted })
 }
 
-async function writeAtomic(file: string, text: string): Promise<void> {
-  await mkdir(dirname(file), { recursive: true })
+async function writeAtomic(file: string, text: string, there: AtFolder = here): Promise<void> {
+  await there(() => mkdir(dirname(file), { recursive: true }))
   const tmp = `${file}.tmp`
-  await writeFile(tmp, text)
-  await rename(tmp, file)
+  await there(() => writeFile(tmp, text))
+  await there(() => rename(tmp, file))
 }
 
 /** A warning when a condition starts, and a line when it ends: never one a minute. */
@@ -291,7 +279,7 @@ async function tick(now: Date): Promise<number> {
     }
     const driveFile = drive.file
     if (driveFile && (!driveMark || text !== canonical(node, driveMark.orgs))) {
-      const wrote = await onDrive(config.backup.localPath, () => writeAtomic(driveFile, text))
+      const wrote = await onDrive(config.backup.localPath, there => writeAtomic(driveFile, text, there))
       if ('why' in wrote) condition('drive-write', wrote.why, err => logger.warn({ file: driveFile, err }, 'Legal mark: the copy on the backup drive could not be written'))
       else condition('drive-write', null, () => {}, 'Legal mark: the copy on the backup drive is written again')
     }
@@ -322,8 +310,8 @@ export interface LegalMarkSeries { prefix: string; year: number; last: number; f
  * unlock resumes above must not quietly lose it. The drive is bounded (`onDrive`); a drive that does
  * not answer adds nothing. Empty off a master. Never throws.
  *
- * ⚠ In turn with the ticks (`chain`). `onDrive` lets one operation at a time at the drive, so a read
- * that landed while a tick was there found it busy and went without the drive's copy: after a system
+ * ⚠ In turn with the ticks (`chain`): a read that landed while a tick was at the drive once found it busy
+ * and went without the drive's copy: after a system
  * disk went back, that copy is the only evidence of what was issued, and the unlock resumed above
  * the reverted mark beside the database instead. The tick then locked again a moment later, and a
  * sale in between was given a number already given.

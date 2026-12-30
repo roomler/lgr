@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { BackupFolderSilent, FOLDER_SILENT } from 'services/biz/backup/backup-folder'
 import { requestName } from '../../../api/src/front/handlers-in-flight'
 
 /**
@@ -25,5 +26,10 @@ describe('the backups that an update waits for (FR-20.150)', () => {
       expect(controller).toMatch(new RegExp(`\\.post\\(\\s*'${path}'`))
       expect(requestName('POST', `http://x/api/org/65a000000000000000000001/backup${path}`)).toBe(name)
     }
+  })
+
+  it('the supervisor knows a folder that does not answer by the words the API says it with (#1883)', () => {
+    expect(read('packages/server/src/install.rs')).toContain(`pub const FOLDER_SILENT: &str = "${FOLDER_SILENT}";`)
+    expect(new BackupFolderSilent('/mnt/nas').message).toStartWith(`${FOLDER_SILENT}/mnt/nas`)
   })
 })

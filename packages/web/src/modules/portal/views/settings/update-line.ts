@@ -43,7 +43,9 @@ function offerLine(u: UpdateHealth | null | undefined, t: Translate): string {
   if (u?.state === 'failing') {
     const failed = t('servers.updateFailing', { version: u.available, error: u.error ?? '' })
     // FR-20.150: a switch that is called off night after night fails each time, and the nights count.
-    const failing = u.alarm ? `${failed} · ${alarmLine(u, t)}` : failed
+    // #1883: what to do about a backup folder that does not answer is said from the first night on.
+    const folder = u.inTheWay?.by === 'backupFolder' ? `${failed} · ${wayLine(u.inTheWay, u, t)}` : failed
+    const failing = u.alarm ? `${failed} · ${alarmLine(u, t)}` : folder
     // Outside the window, or kept by tills: the next try, or why there is none to give.
     const next = u.nextTryAt ? t('servers.updateNextTry', { when: formatDateTime(u.nextTryAt) }) : u.reason
     return next ? `${failing} · ${next}` : failing
@@ -57,6 +59,7 @@ const IN_THE_WAY: Record<string, string> = {
   backup: 'servers.updateInTheWay.backup',
   backupRuns: 'servers.updateInTheWay.backupRuns',
   backupHangs: 'servers.updateInTheWay.backupHangs',
+  backupFolder: 'servers.updateInTheWay.backupFolder',
   off: 'servers.updateInTheWay.off',
 }
 
@@ -64,9 +67,13 @@ const IN_THE_WAY: Record<string, string> = {
 function alarmLine(u: UpdateHealth, t: Translate): string {
   const way = u.inTheWay
   const nights = t(u.lastStep ? 'servers.updateLastStepAlarm' : way ? 'servers.updateAlarmNights' : 'servers.updateAlarm', { n: u.blockedWindows ?? 0 })
+  return way ? `${nights} · ${wayLine(way, u, t)}` : nights
+}
+
+function wayLine(way: { by: string; why: string }, u: UpdateHealth, t: Translate): string {
   // ⚠ A restart is the last step itself; it installs no update that waits.
   const other = u.lastStep ? 'servers.updateInTheWay.other' : 'servers.updateInTheWay.otherUpdate'
-  return way ? `${nights} · ${t(IN_THE_WAY[way.by] ?? other, { why: way.why })}` : nights
+  return t(IN_THE_WAY[way.by] ?? other, { why: way.why })
 }
 
 /** Said in red: kept out for seven nights, or failing, or no version runs clean. */

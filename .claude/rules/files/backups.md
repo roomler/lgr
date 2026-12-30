@@ -88,6 +88,12 @@ On a shop's own server the database and the backups stand on one disk, and a dat
   rule is what it was.
 - What is said of it is `backup-status.service.ts#roomTold` (the page, This server, the digest), only on a master. lgrai.app gives no
   number of its disk.
+- ⚠ **Every call on the second drive goes through the `there` of `atTheBackupFolder`, one call each** (#1883, `backup-folder.ts`), the mark of the
+  legal numbers too: a share whose server is gone blocks a call for good, nothing ends it, and it keeps a thread. The folder has one turn, so it
+  keeps one. What a visit opens is closed in a `finally`, as `'cleanup'`: any other `there` throws once the visit was given up.
+- ⚠ **A step must not grow with the file**: a share takes writes into memory and waits for them in the close, so a copy is closed and opened again
+  every 16 MB (`PIECE_BYTES`). A healthy copy is else given up while its bytes flow. ⚠ Never a flush in place of that close: it waits with the
+  file open, and a process started then stops the API for good ([`nodes/standby.md`](../nodes/standby.md)).
 - On the second drive (`BACKUP_LOCAL_PATH`) an organisation's own older copies give way before a copy, by `mayGiveWay` too (`roomForCopy`).
 - Open (#1799): the supervisor gives up the oplog's thirty days under 10 GiB (`oplog_retention.rs#floor`), so a small disk that works as it should
   keeps that alarm. That floor is the only bound of the oplog's growth: lowering it is a decision about the mirror's history, not about words.
