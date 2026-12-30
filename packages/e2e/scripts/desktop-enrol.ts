@@ -29,15 +29,28 @@ const expression = `(async () => {
     .then(() => 'enrolled', e => 'refused: ' + e)
 })()`
 
-const ws = new WebSocket(await page())
-const said = await new Promise<string>((resolve, reject) => {
-  setTimeout(() => reject(new Error('the page did not answer')), 90_000)
-  ws.onerror = () => reject(new Error('the debugging port closed'))
-  ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }))
-  ws.onmessage = m => {
-    const answer = JSON.parse(String(m.data))
-    if (answer.id === 1) resolve(answer.result?.result?.value ?? JSON.stringify(answer))
+/** Null: the page was still loading, and what was asked of it went with it. */
+const ask = async (address: string) => {
+  const ws = new WebSocket(address)
+  try {
+    return await new Promise<string | null>((resolve, reject) => {
+      setTimeout(() => reject(new Error('the page did not answer')), 90_000)
+      ws.onerror = () => reject(new Error('the debugging port closed'))
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }))
+      ws.onmessage = m => {
+        const answer = JSON.parse(String(m.data))
+        if (answer.id === 1) resolve(answer.error ? null : answer.result?.result?.value ?? JSON.stringify(answer))
+      }
+    })
+  } finally {
+    ws.close()
   }
-})
+}
+
+let said: string | null = null
+while (said === null && Date.now() < until) {
+  said = await ask(await page())
+  if (said === null) await pause()
+}
 console.log(said)
 process.exit(said === 'enrolled' ? 0 : 1)

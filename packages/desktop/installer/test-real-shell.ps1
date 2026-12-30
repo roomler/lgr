@@ -77,10 +77,12 @@ try {
   $run = Invoke-AsSystem 'old' "/i `"$Out\Old.msi`""
   Check 'the released 0.1.18 is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.1\.18')
   "  the desktop: $([B59.Desk]::Open())" | Out-Host
-  $first = Start-Shell $exe
+  $errors = Join-Path $public.FullName 'first-start.txt'
+  $first = Start-Process $exe -WorkingDirectory $public.FullName -PassThru -RedirectStandardError $errors @who
   Start-Sleep 8
   if ($first.HasExited) {
     "::warning::a standard user's shell ended at once here (0x$('{0:X8}' -f $first.ExitCode)): the rest runs as $env:USERNAME" | Out-Host
+    Get-Content $errors | ForEach-Object { "  | $_" } | Out-Host
     $script:who = @{}
     $appData = "$env:LOCALAPPDATA\com.lgr.desktop"
     $appLog = "$appData\logs\lgr-desktop.log"
