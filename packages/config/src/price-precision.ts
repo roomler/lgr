@@ -104,26 +104,57 @@ export const formatPriceText = (value: unknown): string => formatUpTo(value, PRI
 /** A quantity as a print writes it: as many decimals as it has, up to {@link QTY_DECIMALS} (`16`, `2.5`). */
 export const formatQtyText = (value: unknown): string => formatUpTo(value, QTY_DECIMALS)
 
+/** A figure with at most one sign: „12", „12,", „-0,75", „,5", „1.234", „1e3". The sign is a decimal point, whichever it is. */
+const ONE_SIGN = /^[-+]?(?:\d+[.,]?\d*|[.,]\d+)(?:e[-+]?\d+)?$/i
+/** Thousands apart by a space (a narrow or an unbreakable one too) or an apostrophe, one kind of it: „1 234,50", „1'234.50". */
+const SPACED = /^[-+]?[1-9]\d{0,2}([\s'’])\d{3}(?:\1\d{3})*(?:[.,]\d*)?$/
+/** Both signs: the first groups the thousands, the last is the decimal point: „1.234,50", „1,234.50", „1.234.567,5". */
+const BOTH_SIGNS = /^[-+]?[1-9]\d{0,2}([.,])\d{3}(?:\1\d{3})*(?!\1)[.,]\d*$/
+
+/** Thousands are grouped in it as a person or another program writes them (#1882), so it is no text a number field takes. */
+export const isGrouped = (text: string): boolean => SPACED.test(text.trim()) || BOTH_SIGNS.test(text.trim())
+
 /**
- * What a person typed into a number field, as a number: null for nothing, or for text that is no number. A comma is a
- * decimal point (a field that is not `type="number"` hands the text over as typed).
+ * A typed figure in the one form every number field takes: „1 234,50" and „1.234,50" are `1234.50`. Null when it is no
+ * figure: „3,,50", „12.50лв", „1.234.567", „-".
+ *
+ * ⚠ „1.234" and „1,234" are 1.234: a quantity of 1.234 kg is typed that way. Thousands are read only where the text
+ *   says so itself, by both signs or by a space or an apostrophe between groups of three (#1882).
  */
-export function parseTyped(text: unknown): number | null {
-  if (typeof text === 'number') return Number.isFinite(text) ? text : null
-  const s = String(text ?? '').trim().replace(',', '.')
+export function plainFigure(text: string): string | null {
+  const s = text.trim()
+  if (ONE_SIGN.test(s)) return s.replace(',', '.')
+  if (!isGrouped(s)) return null
+  const spaced = s.replace(/[\s'’]/g, '')
+  const at = Math.max(spaced.lastIndexOf('.'), spaced.lastIndexOf(','))
+  return at < 0 ? spaced : `${spaced.slice(0, at).replace(/[.,]/g, '')}.${spaced.slice(at + 1)}`
+}
+
+/** What a person typed where a figure goes: the figure, null for nothing, and NaN for text that is no figure. */
+export function readFigure(text: unknown): number | null {
+  if (typeof text === 'number') return Number.isFinite(text) ? text : Number.NaN
+  const s = String(text ?? '').trim()
   if (!s) return null
-  const n = Number(s)
-  return Number.isFinite(n) ? n : null
+  const n = Number(plainFigure(s) ?? Number.NaN)
+  return Number.isFinite(n) ? n : Number.NaN
 }
 
 /**
- * A price typed into a line's price field (`PriceCombobox`): `parseTyped`, so "12,5" is 12.5, of text that may still
- * carry an offered price's name after a dash ("10.00 — Selling price"). Null for nothing, for text that is no number,
- * and for a figure under zero.
+ * `readFigure`, with null for nothing and for text that is no figure alike. ⚠ A field that takes null for „nothing typed"
+ * puts the old figure back over the person's text: it asks `readFigure` (#1882).
  */
-export function parseTypedPrice(text: unknown): number | null {
-  const n = parseTyped(typeof text === 'string' && text.includes('—') ? text.split('—')[0] : text)
-  return n === null || n < 0 ? null : n
+export function parseTyped(text: unknown): number | null {
+  const n = readFigure(text)
+  return Number.isNaN(n) ? null : n
+}
+
+/**
+ * A price typed into a line's price field (`PriceCombobox`): `readFigure`, so "12,5" is 12.5, of text that may still
+ * carry an offered price's name after a dash ("10.00 — Selling price"). NaN for a figure under zero too: no price is.
+ */
+export function readPrice(text: unknown): number | null {
+  const n = readFigure(typeof text === 'string' && text.includes('—') ? text.split('—')[0] : text)
+  return n !== null && n < 0 ? Number.NaN : n
 }
 
 /** The price that stands `percent` over `purchase`, to the decimals a price keeps. */

@@ -74,7 +74,7 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     if (typeof document === 'undefined') return
     setTimeout(() => {
       const row = document.querySelectorAll('.line-table tbody tr')[idx] as HTMLElement | undefined
-      const input = row?.querySelector('input[type="number"]') as HTMLInputElement | null
+      const input = row?.querySelector('.decimal-field input') as HTMLInputElement | null
       if (!row || !input || input.disabled || input.readOnly) return
       if (!cursorWherePickLeft(document.activeElement, document.body, (el) => row.contains(el))) return
       input.focus()

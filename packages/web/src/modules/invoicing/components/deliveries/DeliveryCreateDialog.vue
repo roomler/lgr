@@ -69,6 +69,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import DateField from 'ui-shared/components/DateField.vue'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
@@ -88,6 +89,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const { showSuccess, showError } = useSnackbar()
 const { printPpp, printCert } = useDeliveryPrints()
 
@@ -149,6 +151,7 @@ watch(() => props.modelValue, (open) => {
 watch(docId, (id) => { if (props.modelValue && id !== info.value?.invoice._id) void load(id) })
 
 async function save() {
+  if (!figuresRead()) return
   if (!info.value || !canSave.value) return
   saving.value = true
   try {

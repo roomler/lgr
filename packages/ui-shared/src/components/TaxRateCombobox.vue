@@ -1,5 +1,6 @@
 <template>
   <v-combobox
+    ref="field"
     :model-value="displayValue"
     :items="comboItems"
     item-title="title"
@@ -12,9 +13,11 @@
     :placeholder="$t ? $t('invoicing.taxRate') : 'Tax Rate'"
     class="one-line-value"
     :class="{ 'one-line-value--typing': typing }"
+    :error="wrong.marked.value"
+    :title="wrong.marked.value ? $t('typedFigure.notNumber', { text: wrong.text.value }) : undefined"
     data-testid="tax-rate-combobox"
     @update:model-value="onValueChange"
-    @update:search="typing = !!$event"
+    @update:search="search = $event ?? ''"
   >
     <!-- Closed control shows the bare "{rate}%" as a non-editable span, so it never gets
          clipped by the narrow column's editable <input> (which the dropdown arrow + field
@@ -22,7 +25,7 @@
          ⚠ A `#selection` slot is what made the field grow a second line on focus: `one-line-value`
          (ui-shared/styles/line-grid.css) keeps it on one, and a typed rate takes the value's place. -->
     <template #selection>
-      <span class="text-truncate">{{ modelValue != null ? modelValue + '%' : '' }}</span>
+      <span class="text-truncate">{{ wrong.text.value || (modelValue != null ? modelValue + '%' : '') }}</span>
     </template>
     <template #item="{ item, props: itemProps }">
       <v-list-item v-bind="itemProps" :subtitle="item.raw.raw?.name">
@@ -37,9 +40,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { httpClient } from '../composables/useHttpClient'
-import { parseTyped } from '../composables/price-precision'
+import { readFigure } from '../composables/price-precision'
+import { useTypedText } from '../composables/typed-figures'
 
 interface VatRate {
   name: string
@@ -75,7 +79,12 @@ const emit = defineEmits<{
 }>()
 
 /** Something is typed into the field: it is shown in the rate's place, on the same line. */
-const typing = ref(false)
+const search = ref('')
+const typing = computed(() => !!search.value)
+const field = ref<{ $el?: HTMLElement } | null>(null)
+/** The text typed for a rate that is none (#1882): it stands in the rate's place until a rate is typed or picked. */
+const wrong = useTypedText(() => field.value?.$el, () => { if (search.value.trim()) onValueChange(search.value) })
+watch(() => props.modelValue, () => wrong.clear())
 
 // Module-level cache to avoid refetching on every row render. Keyed by orgUrl.
 const fetchCache = new Map<string, { rates: VatRate[]; defaultRate: number | null }>()
@@ -123,7 +132,7 @@ const comboItems = computed<ComboItem[]>(() => {
 const displayValue = computed<ComboItem | string>(() => {
   const match = comboItems.value.find((i) => i.value === props.modelValue)
   if (match) return match
-  return props.modelValue != null ? String(props.modelValue) : ''
+  return props.modelValue != null ? String(props.modelValue) : wrong.text.value
 })
 
 function onValueChange(val: any) {
@@ -134,11 +143,18 @@ function onValueChange(val: any) {
     // Accept "18" or "18 %" or "Standard — 18%" → extract number.
     const numStr = val.includes('—') ? val.split('—')[1] : val
     // "9,5" is 9.5: a comma is a decimal point (owner, 2026-11-12).
-    rate = parseTyped(numStr.replace(/[%\s]/g, '')) ?? Number.NaN
+    const typed = readFigure(numStr.replace('%', ''))
+    if (typed === null) return
+    if (Number.isNaN(typed) || typed < 0) {
+      wrong.hold(val.trim(), true)
+      return
+    }
+    rate = typed
   } else {
     rate = Number(val)
   }
   if (Number.isNaN(rate) || rate < 0) return
+  wrong.clear()
   emit('update:modelValue', rate)
 }
 </script>

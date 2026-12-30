@@ -59,6 +59,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { useInviteStore } from '../../store/invite.store'
 import { hoursAllowed, linkedInviteBody, outcomeOfAnswer, outcomeOfRefusal, type InviteOutcome } from './invite-admin-view'
@@ -66,6 +67,7 @@ import { hoursAllowed, linkedInviteBody, outcomeOfAnswer, outcomeOfRefusal, type
 const props = defineProps<{ modelValue: boolean; roles: Array<{ id: string; name: string }>; defaultRoleId: string }>()
 const emit = defineEmits<{ 'update:modelValue': [open: boolean]; done: [outcome: InviteOutcome] }>()
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const inviteStore = useInviteStore()
 const sending = ref(false)
 const refusal = ref('')
@@ -86,6 +88,7 @@ function close() {
 
 /** Recorded or waiting: closed, and the page shows the result. Refused: open, with its words, to change and send again. */
 async function send() {
+  if (!figuresRead()) return
   const request = body.value
   if (!request) return
   sending.value = true

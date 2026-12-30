@@ -62,7 +62,9 @@ export interface EditableDocument {
 }
 
 function numberField(target: unknown): { value: string } | null {
-  const el = target as { tagName?: unknown; type?: unknown; value?: unknown } | null
+  const el = target as { tagName?: unknown; type?: unknown; value?: unknown; closest?(selector: string): unknown } | null
+  // A `DecimalField` reads what is typed into it itself (#1882).
+  if (el?.closest?.('.decimal-field')) return null
   return el?.tagName === 'INPUT' && el.type === 'number' && typeof el.value === 'string' ? { value: el.value } : null
 }
 

@@ -59,6 +59,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from '../../composables/typed-figures'
 import { useProductForm } from '../../composables/product-form/useProductForm'
 import { PRODUCT_FORM_TABS, type ProductFormTab } from '../../composables/product-form/tabs'
 import { createProductFromLine } from '../../composables/product-form/product-form-api'
@@ -94,6 +95,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const pf = useProductForm({ orgUrl: () => props.orgUrl, isEdit: () => false })
 
 const tab = ref<ProductFormTab>('edit')
@@ -140,6 +142,7 @@ function close() {
 }
 
 async function create() {
+  if (!figuresRead()) return
   // What must be filled is on the Edit tab: asked from another tab, it is shown with the field that stops the save.
   if (pf.editTabIncomplete() && tab.value !== 'edit') {
     tab.value = 'edit'
