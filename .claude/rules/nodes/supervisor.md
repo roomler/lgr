@@ -404,14 +404,14 @@ authentication, and PAC off Windows.
     nothing being watched AND this start has run cleanly for 5 minutes (a first install is written
     as known good at once), to the release of the binaries that run. ANY attempt in flight withholds
     it, the next version's too; so does a state that cannot be read, and an install nothing watches
-    (an image, an unversioned home) is never raised by itself.
+    (an image, an unversioned home) is never raised.
   - ⚠ One gone back from that starts again holds too (`migration_hold.rs#left_behind`).
   - ⚠ **Confirmed is not settled** (B46, FR-20.123): the raise, the release of the contract steps
     (`migration_hold.rs#settled`) and a waiting unique index (`unique-indexes.ts`) wait for
     `UpdateState::way_back` = `Settled`: seven dates it ran on (`count_today`, `day_to_count`), or `update settle`,
     refused before the confirmation. ⚠ A state with no
-    `confirmation` (a helper from before B46) reads as settled. ⚠ A record of another version is open,
-    never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` is also the API's word that its version is not settled
+    `confirmation` (a helper from before B46) reads as settled. ⚠ Another version's record is open,
+    never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` also tells the API that its version is not settled
     (`verify.ts#toldSettled`); a waiting index is built at a start told `try`, not at the release (B51),
     and no code may rely on one.
   - ⚠ **Fail closed while the way back is open** (B46-W2): `decide` holds EVERY start, whatever version;
