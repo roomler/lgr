@@ -29,7 +29,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/n
   must leave a till that runs. An installer this shell only missed (`Missed`) restarts nothing.
 - ⚠ **Files are changed or the till sells, never both, and one word decides it**: the installer's `begins` against the shell's `take_back`. A new
   action that changes anything comes after `KeepPrevious`, which says `begins` first. A word that cannot be read counts as files that change.
-- ⚠ **`ask::BEGINS` and `ask::CHANGES` are measured** (`test-installers.ps1`, "on a slow PC"). The first may be too short, never too long; after the
+- ⚠ **`ask::BEGINS` and `ask::CHANGES` are measured** (`test-installers.ps1`, "on a slow PC": 7 s to the first change and 7 s of
+  changes with 40 MB under four times the work the runner has cores for; 1 s each when idle). The first may be too short, never too long; after the
   second a person is only told, and the till stays shut.
 - ⚠ **Windows goes on with an install that was cut off, with the properties it had**: `WIX_UPGRADE_DETECTED` stands again, so the shell is asked again.
 - ⚠ **Never start `previous\` from a shell that runs**: an X from before B59 waits for nobody, hands over to that shell and ends. The shell starts

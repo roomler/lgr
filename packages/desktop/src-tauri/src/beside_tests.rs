@@ -85,7 +85,7 @@ fn the_kept_program_is_started_after_the_next_installer_was_told_and_one_that_en
     assert_eq!(run(&["/d", "/c", "if", "exist", &said.display().to_string(), "(exit", "0)", "else", "(exit", "3)"]), Ok(()));
     assert!(run(&["/d", "/c", "exit 3"]).unwrap_err().contains("it ended at once"));
     // The shell it would wait for is this one, which leaves.
-    assert_eq!(run(&["--after=1", "/d", "/c", "exit 0"]), Ok(()));
+    assert_eq!(run(&["/d", "/c", "--after=1", "exit", "0"]), Ok(()));
     assert!(start(&data.join("none.exe"), Some(data.clone()), std::iter::empty(), |_| {}).unwrap_err().contains("not_started"));
     std::fs::remove_dir_all(&data).unwrap();
 }
