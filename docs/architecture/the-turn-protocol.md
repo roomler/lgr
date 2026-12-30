@@ -292,6 +292,16 @@ for this question, and there is no `turn`. The answers are those of section 3, `
   `db.desktoprollouts.updateMany({ orgId, 'yeses.until': END }, { $pull: { yeses: { until: END } }, $inc: { rev: 1 } })`.
 - **An older hub** drops `question` and answers `stale`: no yes, so the installer ends with "try later" while a shell runs.
 
+| Older | What happens | Known by |
+|---|---|---|
+| the shell that runs (0.1.18 and before), its installer new | it acknowledges nothing, so after 5 seconds the installer goes on, also while the till sells, as before B59. The old shell runs on beside the new file; its program is kept in `previous\` | OLD_SHELL |
+| the version in `previous\` (0.1.18) | the new one's start guard starts it, with no installer and no question for rights, and writes for it that it runs there, so the next installer leaves it | OLD_KEPT |
+| the installer (0.1.18 and before), the shell new | nothing asks: the file is replaced under the shell, which sells on; `previous\` stays as it is and nothing uses it | read |
+| the hub, the shell new and running | `stale` to the question, so "try later" at every try, until the server is updated or the shell is closed. It says nothing of sales: the shell holds its object for its own commands alone | tried on the server of 0.1.18 |
+| the hub, the shell closed | the installer goes on after 5 seconds; a later `started` is acknowledged and does nothing | tried, as above |
+| the shell, the hub new | no word on its socket, no question, the answers it had | tried: 45 random orders against master |
+| the hub, put back after an `installing` | above: "A server put back" | tried on master |
+
 **Whether the till sells**, on the presence socket: a shell that says `"sells": true` in its `desktop:auth` is sent
 `{ "type": "desktop:sells", "sells": boolean }` at its sign-in and when the answer changes (looked at every 15 seconds).
 An answer the hub cannot read is told as `true`. It only decides which object the shell holds: the question above

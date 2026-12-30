@@ -1,9 +1,9 @@
 /**
- * FR-20 B59 (#1290): enrols the real shell of `test-installers.ps1 -Real` at the stub hub, as a person would from its
+ * FR-20 B59 (#1290): enrols the real shell of `packages/desktop/installer/test-installers.ps1 -Real` at the stub hub, as a person would from its
  * first page. The binary has no flag for it on purpose, so this asks the page over WebView2's debugging port, which the
  * test opened by a policy of the machine. Only on a CI runner.
  *
- *   bun enrol-real-shell.ts <hub's address>
+ *   bun packages/e2e/scripts/desktop-enrol.ts <hub's address>
  */
 const hub = process.argv[2] ?? ''
 const until = Date.now() + 120_000

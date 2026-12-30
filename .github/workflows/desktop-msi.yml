@@ -12,7 +12,7 @@ on:
     branches-ignore: [master]
     paths:
       - 'packages/desktop/installer/test-real-shell.ps1'
-      - 'packages/desktop/installer/enrol-real-shell.ts'
+      - 'packages/e2e/scripts/desktop-enrol.ts'
       - 'packages/desktop/installer/wix/keep-previous.wxs'
       - 'packages/desktop/src-tauri/tauri.conf.json'
       - 'packages/desktop/src-tauri/src/outside.rs'

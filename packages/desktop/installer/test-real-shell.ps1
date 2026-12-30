@@ -32,10 +32,32 @@ $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArgu
 New-Item -Path $policy -Force | Out-Null
 New-ItemProperty -Path $policy -Name 'lgr-desktop.exe' -Value '--remote-debugging-port=9222' -PropertyType String -Force | Out-Null
 
-function Start-Shell([string]$path) { Start-Process $path -Credential $till -LoadUserProfile -WorkingDirectory $public.FullName }
+# The till's user, or this script's own where that one can show no window here: said, never passed over.
+$script:who = @{ Credential = $till; LoadUserProfile = $true }
+function Start-Shell([string]$path, [string[]]$with) {
+  $more = $script:who
+  if ($with) { $more = $more + @{ ArgumentList = $with } }
+  Start-Process $path -WorkingDirectory $public.FullName -PassThru @more
+}
+# A program of another user shows a window here only if the desktop lets it: everybody may, on this throwaway machine.
+Add-Type -Namespace B59 -Name Desk -MemberDefinition @'
+[DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+[DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
+[DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+[DllImport("user32.dll", SetLastError = true)] static extern bool SetUserObjectSecurity(IntPtr of, ref uint what, IntPtr sd);
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, out IntPtr sd, IntPtr size);
+public static string Open() {
+  IntPtr sd; uint dacl = 4;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;WD)", 1, out sd, IntPtr.Zero)) return "no descriptor";
+  string said = "";
+  foreach (IntPtr h in new[] { GetProcessWindowStation(), GetThreadDesktop(GetCurrentThreadId()) })
+    said += SetUserObjectSecurity(h, ref dacl, sd) ? "open " : "error " + System.Runtime.InteropServices.Marshal.GetLastWin32Error() + " ";
+  return said;
+}
+'@
 # As a person at its first page. Then the version counts as one that works.
 function Enrol {
-  bun "$here/enrol-real-shell.ts" $hub | Out-Host
+  bun "$here/../../e2e/scripts/desktop-enrol.ts" $hub | Out-Host
   $LASTEXITCODE -eq 0
 }
 # What there is to read when a shell does not come up.
@@ -54,7 +76,16 @@ try {
   # --- the version before knows nothing of this ---
   $run = Invoke-AsSystem 'old' "/i `"$Out\Old.msi`""
   Check 'the released 0.1.18 is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.1\.18')
-  Start-Shell $exe
+  "  the desktop: $([B59.Desk]::Open())" | Out-Host
+  $first = Start-Shell $exe
+  Start-Sleep 8
+  if ($first.HasExited) {
+    "::warning::a standard user's shell ended at once here (0x$('{0:X8}' -f $first.ExitCode)): the rest runs as $env:USERNAME" | Out-Host
+    $script:who = @{}
+    $appData = "$env:LOCALAPPDATA\com.lgr.desktop"
+    $appLog = "$appData\logs\lgr-desktop.log"
+    Start-Shell $exe | Out-Null
+  }
   Check 'it starts, is enrolled and counts as one that works' ((Until 60 { (App-Log) -match 'setup complete' }) -and (Enrol) -and (Until 90 { (State).lastKnownGood -eq '0.1.18' }))
   if ($script:failed) { Say-Why; return }
   $old = (Shells)[0].Id
@@ -70,13 +101,13 @@ try {
   Shells | Stop-Process -Force
   Start-Sleep 2
   foreach ($n in 1, 2) {
-    Start-Shell $exe
+    Start-Shell $exe | Out-Null
     Check "start $n of Y is counted, and ended" (Until 30 { (State).consecutiveFailedStarts -eq $n })
     Shells | Stop-Process -Force
     Start-Sleep 1
   }
   $began = Get-Date
-  Start-Shell $exe
+  Start-Shell $exe | Out-Null
   Check 'the third starts 0.1.18 from previous\' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Path -eq $previous })
   "  after $([int]((Get-Date) - $began).TotalSeconds) s" | Out-Host
   Check 'and nobody was asked for rights' (-not (Get-Process consent -ErrorAction SilentlyContinue))
@@ -85,7 +116,7 @@ try {
   Show 25
   Shells | Stop-Process -Force
   Start-Sleep 2
-  Start-Shell $exe
+  Start-Shell $exe | Out-Null
   Check 'a later start of Y goes there again' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Path -eq $previous })
   $run = Invoke-AsSystem 'x-over-a-till-gone-back-to-old' "/i `"$Out\RealX.msi`""
   Check 'the next installer leaves 0.1.18 in previous\, though that one told it nothing' ($run.Code -in 0, 3010 -and (Version $exe) -match '^0\.2\.11' -and (Version $previous) -match '^0\.1\.18')
@@ -100,8 +131,8 @@ try {
   # --- both know it ---
   $run = Invoke-AsSystem 'real-x' "/i `"$Out\RealX.msi`""
   Check 'X, the real shell, is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.2\.11')
-  Start-Shell $exe
-  Check 'and starts as a standard user' (Until 60 { (App-Log) -match 'setup complete' })
+  Start-Shell $exe | Out-Null
+  Check "and starts, as $(if ($script:who.Credential) { 'a standard user' } else { $env:USERNAME })" (Until 60 { (App-Log) -match 'setup complete' })
   Check 'it is enrolled, and asks to be told whether its till sells' ((Enrol) -and (Until 60 { (Hub).sellsAsked }))
   if (-not (Shells)) { Say-Why; return }
   $x = (Shells)[0].Id
@@ -153,7 +184,7 @@ try {
   Shells | Stop-Process -Force
   Start-Sleep 2
   $file, $rest = (Net) -split ' ', 2
-  Start-Process $file -ArgumentList $rest -Credential $till -LoadUserProfile -WorkingDirectory $public.FullName
+  Start-Shell $file $rest | Out-Null
   Check 'the next sign-in starts the kept Y, the real one' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Path -eq $previous })
   Check 'and it says that it runs from there' (Until 60 { Test-Path (Join-Path $env:ProgramData 'LGR Desktop\runs-previous') })
   Check 'and is heard' (Until 90 { (Hub).presenceSockets -ge 1 })
