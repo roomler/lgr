@@ -7,6 +7,23 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The way back and the settle asked on lgrai.app (2026-12-30, FR-20.153, B48 step 2, #1279)
+
+**The requirement (FR-20.153):** an administrator of an organization asks, on lgrai.app's Servers page, for the way back of the server that writes
+the organization, or settles the version that runs on it. Only a person of the organization itself with `servers.manage` may, never the platform's
+administrators for a customer's server. The page says what it does before the yes, whether the server has the ask, and what came of it. The ask is
+kept with an audit entry on each side, is said again until the server has answered for it, is acted on once, may be taken back until the
+server has begun, and ends after 60 minutes on both sides. A settle names the version and the ways back the server had told of: it is refused before the
+confirmation, for another version, and after a way back made since. Every way back, at whichever door it was asked, is an alarm on lgrai.app.
+
+- The link is down for hours in some shops, and a server's clock may be wrong by as much. So the ask carries its age by lgrai.app's clock,
+  and the server counts on from there by its own two clocks. One that ended is remembered by its name on both sides: a late copy ends the same way.
+- The server's audit entry names the person by name, e-mail and lgrai.app's id, marked as asked from lgrai.app, whether or not the server has such a user.
+- What passes by itself (a till in its turn, an update being installed) leaves the ask standing, and the page says what it waits for.
+- A server of 0.1.18 or before ignores the message. The page tells it by what its health does not say, and names the command.
+- The alarm is told by the versions, the one that runs being lower than the confirmed one before it, so a server gone back to a version that says
+  nothing of its way back raises it too.
+
 ## The way back asked on the server's own page (2026-12-30, FR-20.152, B48 step 1, #1279)
 
 **The requirement (FR-20.152):** an administrator of an organization on a server asks, on that server's own status page and with no internet, for

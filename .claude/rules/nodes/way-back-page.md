@@ -4,6 +4,7 @@ paths:
   - "packages/server/src/helper/page_ask.rs"
   - "packages/services/src/biz/node/way-back-ask.service.ts"
   - "packages/services/src/biz/node/supervisor-status.ts"
+  - "packages/services/src/biz/node/cloud-ask.service.ts"
   - "packages/web/src/modules/portal/views/settings/WayBackCard.vue"
   - "packages/web/src/modules/portal/views/settings/way-back-card.ts"
 ---
@@ -44,3 +45,19 @@ helper (`way_back_page.rs#wake_due`) → the helper marks it (`page_ask.rs#take`
 - ⚠ **The audit entry is in the ask's transaction** (`insertAuditEntries`): no ask without it, and one entry for two presses.
 - A new code, at the supervisor, the helper or the API, needs its words in four languages and its place in `way-back-card.ts#WHY`:
   `unit/way-back-card.test.ts` reads the codes out of the sources.
+
+## The way back and the settle asked on lgrai.app (B48 step 2, #1279, FR-20.153)
+
+The path: the yes on the Servers page (`ServerNode.serverAsk`, `cloud-ask.service.ts`) → `server-ask` down the interactive link (`uplink.ts#sayServerAsk`)
+→ the supervisor hands it to the API (`way_back_page.rs#from_the_cloud`) → the record of the server's own page (`way-back-ask.service.ts#cloudAsk`)
+→ the path above. The answer goes up as `server-ask-answer`.
+
+- ⚠ **One record at the server for all asks**, so the ends, the taking up and the helper are the page's. Never a second source for the helper.
+- ⚠ **The settle has its own word in the API's status (`settleAsk`)**, never `wayBackAsk`: a helper from before it would go back for it.
+- ⚠ **The age is lgrai.app's (`ageMs`)**, and each side writes down the names that ended (`value.ended`, `serverAsk.last`): never judge a copy by its age alone.
+- ⚠ **The person is words at the server** (`cloud`, the audit entry's `askedBy`), never a `userId`: the id is lgrai.app's.
+- ⚠ **Whether a server knows the message is told by `health.goBack`**, never by a list of versions.
+- ⚠ **A settle is judged by the helper under the update lock** (`page_ask.rs#judged`): the version, that its API serves, the count of ways back, then
+  `UpdateState::settle`. Never `helper.rs#settle_with`, which refuses while a helper runs and leads to `settle_missing`.
+- ⚠ **Nothing is taken from, or said to, a link with a clone alarm** (`isTrusted`; `suspended` in `uplink.rs`).
+- What is of the moment is in `PASSES`; a new code that is not there ends the ask.
