@@ -7466,7 +7466,7 @@
       "noWayBack": "{names} keeps no version to go back to, so it does not take this one as the first. It takes it once the update of another till has ended as passed (for a till with a printer: of another one with a printer). Check its free disk space and its connection to the server, or install this version on it by hand.",
       "silentRefused": "Printing stays refused on {names} until each reports how its last update ended, or until its devices are released",
       "aloneInstalls": "An installer has been updating {name} since {time}. Nothing prints on its fiscal devices until the till says how it ended.",
-      "aloneSilent": "An installer began to update {name} at {time}, and the till has said nothing since. Nothing prints on its fiscal devices. Look at the till itself: when it is not installing any more, release its devices.",
+      "aloneSilent": "An installer began to update {name} at {time}, and the till has not said how it ended, even if it was seen since. Nothing prints on its fiscal devices. Look at the till itself: when it is not installing any more, release its devices.",
       "releaseDevices": "Release the devices of {name}",
       "endTurn": "End this till's turn",
       "endTurnTitle": "End the turn of {name}",

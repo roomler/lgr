@@ -271,18 +271,25 @@ hand, and the built wait for a command in flight, its own look), after the notic
 A till that somebody else installs (the per-machine build) takes no turn. Its installer waits for the shell's word, and
 the shell asks this first (`outside.rs`, FR-20.143). **No installer that ships asks its shell yet.**
 
-`{ "step": "confirm", "version": Y, "question": string(16 to 64), "window": … }`: `question` is a name the shell draws
+`{ "step": "confirm", "version": Y, "question": string(16 to 64), "seq": n, "window": … }`: `question` is a name the shell draws
 for this question, and there is no `turn`. The answers are those of section 3, `turn` in them being the question's name.
 
 - `yes`: kept in the rollout's record (`yeses`) by that name. Asked again by the same name it is the same yes, while it
   stands: 2 minutes with no `installing`, then `taken_back`. After `installing` it is `stale`: one yes, one installer.
 - `sells`, `server_on_trial`, `receipt_open`, `busy`: as for an install. Nothing is left refused.
-- A new question of the till ends its earlier ones.
+- A new question of the till ends its earlier ones. A copy of an earlier one that comes late (a lower `seq`) is `stale`
+  and ends nothing: for 2 minutes after a yes, for 15 after its `installing`. Past them, numbers that began again are heard.
+- No device is moved onto the till while its yes stands (409 `till_updating`), as in a turn. One moved off it is free at once.
 - Its words go on `PUT /self` as a turn's do, the question's name in `turn`: `installing` (acknowledged only while the
   yes stands; from then nothing but the till's word ends the refusal), `started`, `give_back`. A word of another question
   is acknowledged and does nothing, but `installing`, which then gets `ack: false`.
-- No word for 15 minutes after `installing`: the Desktops page says so, and an administrator may release its devices. Its
+- From 2 minutes after `installing` a refused seller is told that an administrator can release the devices.
+- No word of how it ended for 15 minutes after `installing`: the Desktops page says so (the till may be seen meanwhile: the old shell stays up), and an administrator may release its devices. Its
   later `started` is acknowledged and changes nothing. The gate of the server's own update times the install from `installing`.
+- **A server put back to a version from before this** cannot end a yes past `installing`: it acknowledges `started`, does
+  nothing, and its page shows none. Going forward again ends it (the page offers the release), or, by hand once somebody
+  looked at the till itself, with its `orgId` and `END = ISODate('9999-12-31T00:00:00Z')`:
+  `db.desktoprollouts.updateMany({ orgId, 'yeses.until': END }, { $pull: { yeses: { until: END } }, $inc: { rev: 1 } })`.
 - **An older hub** drops `question` and answers `stale`: no yes, so the installer ends with "try later" while a shell runs.
 
 **Whether the till sells**, on the presence socket: a shell that says `"sells": true` in its `desktop:auth` is sent

@@ -702,7 +702,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       try {
         const answer = body.step === 'confirm' && body.question
           // FR-20 B59: a till that somebody else installs takes no turn: its question names itself.
-          ? await confirmAlone(orgId, desktop, { question: body.question, version: body.version }, { ...ctx, parts: yesParts, arrived })
+          ? await confirmAlone(orgId, desktop, { question: body.question, version: body.version, seq: body.seq }, { ...ctx, parts: yesParts, arrived })
           : body.step === 'confirm'
           ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version, seq: body.seq }, { ...ctx, parts: yesParts, arrived })
           : body.back

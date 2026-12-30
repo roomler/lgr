@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { Desktop, DesktopRollout } from 'db/models'
-import { signDesktopToken } from 'services/biz/desktop/desktop.service'
+import { signDesktopToken, updateDesktop } from 'services/biz/desktop/desktop.service'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
 import { releaseTillDevices, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
 import { TAKE_BACK_MS, deviceRefusedBy, releaseSilentRefused, tillRefusedBy } from 'services/biz/desktop/till-turn.service'
+import { assertTillNotUpdating } from '../../../api/src/lib/till-turn'
+import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import type { ConfirmCtx, YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { NO_END, confirmAlone, takeAloneWord } from 'services/biz/desktop/till-yes-alone.service'
 import { createApiApp } from '../../../api/src/api.js'
@@ -45,13 +47,16 @@ async function world() {
   const taken: string[] = []
   const parts: YesParts = { give: async (_o, ids) => ({ ok: true, given: ids }), takeBack: async (_o, _i, name) => { taken.push(name) } }
   const ctx = (over: Partial<ConfirmCtx> = {}): ConfirmCtx => ({ offer: null, cloud: false, serverOnTrial: async () => false, sells: async () => ({ sells: false, why: [] }) as any, parts, ...over })
-  const ask = (question: string, over: Partial<ConfirmCtx> = {}, who = till): Promise<any> => confirmAlone(orgId, who, { question, version: Y }, ctx(over))
+  const ask = (question: string, over: Partial<ConfirmCtx> = {}, who = till, seq?: number): Promise<any> => confirmAlone(orgId, who, { question, version: Y, seq }, ctx(over))
   const say = (step: any, turn: string, at?: number, version = Y, who = till) => takeAloneWord(orgId, who, { step, turn, version }, at)
   const record = (): Promise<any> => DesktopRollout.findOne({ orgId, version: Y }).lean()
   const v1 = async (path: string, method: string, body: unknown) => (await app.handle(new Request(`http://localhost/api/desktop/v1${path}`, {
     method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body),
   }))).json()
-  return { orgId, deviceId, till, other, token, taken, ask, say, record, v1 }
+  const second = String((await createTestFiscalDevice(org._id, wh._id, { deviceNumber: 'ED999002' } as any))._id)
+  const move = () => updateDesktop(orgId, String(till._id), { name: 'Renamed', fiscalDeviceIds: [deviceId, second] })
+  const row = (): Promise<any> => Desktop.findOne({ _id: till._id, orgId }).lean()
+  return { orgId, deviceId, till, other, token, taken, ask, say, record, v1, move, row }
 }
 
 describe('the second question with no turn', () => {
@@ -127,6 +132,83 @@ describe('the second question with no turn', () => {
   })
 })
 
+describe('row 90: a copy of an earlier question that comes late', () => {
+  const MIN = 60_000
+
+  it('ends nothing of a later one, before its `installing` and for as long as its installer may work', async () => {
+    const w = await world()
+    expect(await w.ask(Q2, {}, w.till, 9)).toMatchObject({ answer: 'yes' })
+    expect(await w.ask(Q1, {}, w.till, 3)).toMatchObject({ answer: 'no', reason: 'stale' })
+    await w.say('installing', Q2)
+    for (const now of [Date.now(), Date.now() + 14 * MIN]) {
+      expect(await w.ask(Q1, { now }, w.till, 3)).toMatchObject({ answer: 'no', reason: 'stale' })
+      expect(await deviceRefusedBy(w.deviceId, now)).toBe(Q2)
+    }
+    expect(await w.say('started', Q2)).toMatchObject({ ack: true, acted: true })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+  })
+
+  it('a till whose count began again is heard once the time is over, and a later number at once', async () => {
+    const w = await world()
+    await w.ask(Q2, {}, w.till, 9)
+    expect(await w.ask(Q1, { now: Date.now() + TAKE_BACK_MS + 1000 }, w.till, 3)).toMatchObject({ answer: 'yes', turn: Q1 })
+    await w.say('installing', Q1)
+    expect(await w.ask(Q2, {}, w.till, 4)).toMatchObject({ answer: 'yes', turn: Q2 })
+    await w.say('installing', Q2)
+    expect(await w.ask(Q1, { now: Date.now() + 16 * MIN }, w.till, 1)).toMatchObject({ answer: 'yes', turn: Q1 })
+    expect((await w.record()).yeses.map((y: any) => y.name)).toEqual([Q1])
+  })
+
+  it('the route keeps the number the shell sent', async () => {
+    const w = await world()
+    expect(await w.v1('/turn', 'POST', { step: 'confirm', version: Y, question: Q2, seq: 9 })).toMatchObject({ answer: 'yes' })
+    expect(await w.v1('/turn', 'POST', { step: 'confirm', version: Y, question: Q1, seq: 3 })).toMatchObject({ answer: 'no', reason: 'stale' })
+  })
+})
+
+describe('a device put onto a till with such a yes', () => {
+  it('is refused from the yes to the till\'s word, and nothing of the request is written', async () => {
+    const w = await world()
+    await w.ask(Q1)
+    for (const step of ['yes', 'installing']) {
+      if (step === 'installing') await w.say('installing', Q1)
+      const save = (Desktop as any).prototype.save
+      let written = 0
+      ;(Desktop as any).prototype.save = function (this: unknown, ...a: any[]) { written++; return save.apply(this, a) }
+      try { expect(await captureRejection(w.move())).toMatchObject({ statusCode: 409, code: 'till_updating' }) } finally { (Desktop as any).prototype.save = save }
+      expect(written).toBe(0)
+      expect(await w.row()).toMatchObject({ name: 'TILL-M', fiscalDeviceIds: [w.till.fiscalDeviceIds[0]] })
+    }
+    await w.say('started', Q1)
+    expect(await captureRejection(w.move())).toBeFalsy()
+    expect((await w.row()).fiscalDeviceIds).toHaveLength(2)
+  })
+
+  it('a yes that ended by itself refuses no move, and another till\'s neither', async () => {
+    const w = await world()
+    await w.ask(Q1, { now: Date.now() - TAKE_BACK_MS - 1000 })
+    await w.ask(Q2, {}, w.other)
+    expect(await captureRejection(w.move())).toBeFalsy()
+  })
+
+  it('a yes kept between the move\'s look and its write: the move is taken back, and refused', async () => {
+    const w = await world()
+    const save = (Desktop as any).prototype.save
+    let yes: any
+    ;(Desktop as any).prototype.save = async function (this: unknown, ...a: any[]) {
+      ;(Desktop as any).prototype.save = save
+      yes = await w.ask(Q1)
+      return save.apply(this, a)
+    }
+    let refused: any
+    try { refused = await captureRejection(w.move()) } finally { (Desktop as any).prototype.save = save }
+    expect(yes).toMatchObject({ answer: 'yes' })
+    expect(refused).toMatchObject({ statusCode: 409, code: 'till_updating' })
+    expect(await w.row()).toMatchObject({ name: 'TILL-M', fiscalDeviceIds: [w.till.fiscalDeviceIds[0]] })
+    expect(await deviceRefusedBy(w.deviceId)).toBe(Q1)
+  })
+})
+
 describe('a till that says nothing after `installing` (row 41)', () => {
   const MIN = 60_000
   const shown = async (w: any, now: number) => (await rolloutsOf(w.orgId, now)).find(r => r.version === Y)?.alone ?? []
@@ -162,6 +244,29 @@ describe('a till that says nothing after `installing` (row 41)', () => {
     expect(await tillRefusedBy(w.orgId, { desktopId: w.id })).toBeNull()
     expect(await w.v1('/self', 'PUT', { appVersion: Y, turn: { step: 'started', turn: Q1, version: Y } })).toMatchObject({ turn: { ack: true, acted: false } })
     expect(await captureRejection(releaseTillDevices(w.orgId, w.id))).toMatchObject({ statusCode: 409, code: 'nothing_refused' })
+  })
+
+  it('the seller is told of the administrator once the install is older than 2 minutes, never to try again for ever', async () => {
+    const w = await world()
+    const refusal = async () => ((await captureRejection(assertTillNotUpdating(w.orgId, w.deviceId))) as any)?.body
+    await w.ask(Q1)
+    expect(await refusal()).toMatchObject({ code: 'till_updating', waits: false })
+    await w.say('installing', Q1)
+    expect(await refusal()).toMatchObject({ code: 'till_updating', waits: false })
+    await back(w, 3)
+    expect(await refusal()).toMatchObject({ code: 'till_updating', waits: true })
+    expect(await refusalWaits(w.orgId, { desktopId: String(w.till._id) }, () => false)).toBe(true)
+    expect(await refusalWaits(w.orgId, { desktopId: String(w.other._id) }, () => false)).toBe(false)
+  })
+
+  it('the page says of a silent till only what is true of one seen just now too, in each language', async () => {
+    const nothingSince = { en: 'said nothing', bg: 'не е съобщила нищо', de: 'nichts gemeldet', mk: 'не јавила ништо' }
+    for (const [l, never] of Object.entries(nothingSince)) {
+      const words = (await Bun.file(new URL(`../../../ui-shared/src/locales/${l}.json`, import.meta.url)).json()).desktops.rollout.aloneSilent
+      expect(words).not.toContain(never)
+      expect(words).toContain('{name}')
+      expect(words).toContain('{time}')
+    }
   })
 
   it('a till revoked frees its device at once, and a device moved off it is refused no more, the till still is', async () => {
