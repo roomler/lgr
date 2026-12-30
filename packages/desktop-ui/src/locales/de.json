@@ -86,6 +86,7 @@
       "updateWaitsForStart": "Es wird beim nächsten Start von LGR Desktop installiert, bevor die Kasse öffnet. Um es jetzt zu installieren, beenden Sie LGR Desktop über das Symbol neben der Uhr und öffnen Sie es wieder.",
       "updateWaitsNextStart": "{version} wartet: Es wird beim nächsten Start von LGR Desktop installiert, bevor die Kasse öffnet, wenn der Server die Kasse dann an die Reihe nimmt. Um es jetzt zu bekommen, beenden Sie LGR Desktop über das Symbol neben der Uhr und öffnen Sie es wieder.",
       "updateWaitsFreeOrStart": "{version} wartet: Es installiert sich von selbst, wenn die Kasse frei und an der Reihe ist, oder beim nächsten Start von LGR Desktop.",
+      "updateStandsStill": "Die Installation einer neuen Version wird nicht fertig, und bis dahin wird nichts gedruckt. Starten Sie diesen Computer neu und melden Sie sich an. Öffnet sich LGR Desktop nicht von selbst, öffnen Sie es.",
       "updateInstallerRuns": "Das Installationsprogramm von {version} läuft noch, daher druckt diese Kasse nichts, bis es fertig ist. Steht das hier länger als ein paar Minuten, starten Sie den Computer neu.",
       "updateDamaged": "Das Installationsprogramm ist beschädigt angekommen. Klicken Sie später noch einmal auf Installieren; steht es dann wieder hier, informieren Sie Ihren Administrator.",
       "updateDamagedShort": "das Installationsprogramm ist beschädigt angekommen; bleibt das so, informieren Sie Ihren Administrator",

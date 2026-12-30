@@ -98,7 +98,7 @@ export interface ShellStatus {
     /** B57 — the verdict of the running version's check after an update; absent once it is proven. */
     check?: { outcome: 'back' | 'printer_owed' | 'held'; version: string; from: string; byItself: boolean } | null
     /** FR-20.131 — `runs`: the version whose installer, begun by the last start, still runs; `next`: the one the next start installs. */
-    start?: { runs: string | null; next: string | null } | null
+    start?: { runs: string | null; next: string | null; standsStill?: boolean } | null
   }
   /** The desktop's assignment (C06/C07). `managed` means an admin set `startPath`. */
   assignment: { startPath: string | null; managed: boolean }

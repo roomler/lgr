@@ -17,6 +17,7 @@
 //! shell's own Vue pages call; the remote origin gets **none** of them (see `capabilities/`).
 
 mod back_desk;
+mod beside;
 mod bridge;
 mod check;
 mod closing;
@@ -39,6 +40,8 @@ mod socket;
 mod start_install;
 mod status;
 mod sysproxy;
+mod till_object;
+mod outside;
 mod told;
 mod trust;
 mod update;
@@ -245,7 +248,12 @@ fn save_settings(app: AppHandle, incoming: settings::Settings) -> Result<setting
     // Keep the OS login item in step with the setting, and report a failure rather than leaving
     // the two silently disagreeing (FR-14.7).
     let mgr = app.autolaunch();
-    let result = if s.autostart { mgr.enable() } else { mgr.disable() };
+    let result = match s.autostart {
+        // ⚠ Never the plugin's there: it names the program that runs.
+        true if beside::runs_kept() => beside::enable_login(&app.package_info().name),
+        true => mgr.enable().map_err(|e| e.to_string()),
+        false => mgr.disable().map_err(|e| e.to_string()),
+    };
     if let Err(e) = result {
         let verb = if s.autostart { "enable" } else { "disable" };
         app.state::<AppState>().logger.warn(&format!("autostart {verb} failed: {e}"));
@@ -1932,7 +1940,8 @@ fn start_status(app: &AppHandle) -> Option<status::UpdateStart> {
     let running = app.package_info().version.to_string();
     let runs = update::change_turn(app, |t| start_install::awaited(t, &running).map(|h| h.version.clone()));
     let next = app.state::<AppState>().pending.request().map(|r| r.version).filter(|v| start_installs(app, v));
-    (runs.is_some() || next.is_some()).then_some(status::UpdateStart { runs, next })
+    let stands_still = outside::stands_still();
+    (runs.is_some() || next.is_some() || stands_still).then_some(status::UpdateStart { runs, next, stands_still })
 }
 
 /// B57: the running version's check, while a person has something to know of it.
@@ -1969,6 +1978,8 @@ fn start_presence(app: &AppHandle) {
         *slot = Some(stop.clone());
     }
     let handle = app.clone();
+    let logger = app.clone();
+    till_object::keep(state.bridge.clone(), move |m| logger.state::<AppState>().logger.warn(&format!("update: {m}")));
 
     std::thread::spawn(move || {
         // Remembers the last reason LOGGED, so a long outage does not fill the log with copies.
@@ -2706,6 +2717,10 @@ fn main() {
         std::process::exit(verify_update_cli(&args[i + 1..]));
     }
 
+    // FR-20 B59: the shell that started this one after an install leaves first.
+    #[cfg(windows)]
+    outside::after(&args, |pid| !matches!(install::procs::start_of(pid), Ok(None)));
+
     // lgr#1752: the keeper of an install, which is no shell; and a shell opened while an installer of ours is at
     // work, which leaves. ⚠ Before the start guard: it is no start of this version.
     #[cfg(windows)]
@@ -2864,6 +2879,8 @@ fn main() {
             // (`start_guard`), and cleared at `shell_ready`.
 
             restore_refusal(&handle);
+            // FR-20 B59: before a bridge opens, so that no installer finds a till with nobody to answer.
+            outside::watch(&handle);
             // FR-20.131: a version that is fetched and waits installs here, before the till's window and before a
             // bridge opens. Every other start opens the till at once, on this thread, as it always did. One that finds an
             // installer at work has left (`leaves_for_an_installer`).
@@ -3148,6 +3165,7 @@ fn start_guard_inner() {
     let env = update::StartEnv {
         may_self_install: update::detect_install_kind_here().may_self_install(),
         can_roll_back: tail.is_some(),
+        beside: beside::here().is_some(),
     };
     let verify = install::Pinned { scratch: dir.clone() };
     let mut to_run: Option<rollback::KeptInstaller> = None;
@@ -3158,6 +3176,9 @@ fn start_guard_inner() {
             running,
             env,
             |fallback| {
+                if let Some(kept) = beside::here() {
+                    return beside::proven_here(&kept, fallback);
+                }
                 let Some(tail) = tail else { return Err(update::KeptError::Missing) };
                 let kept = rollback::Kept::new(dir.clone(), tail);
                 to_run = Some(rollback::verified_for_rollback(&kept, fallback, &verify)?);
@@ -3175,6 +3196,9 @@ fn start_guard_inner() {
         if let Err(e) = check::begins_anew(&dir) {
             logger.warn(&format!("update: {e}; what an earlier trial of {running} left stands"));
         }
+    }
+    if env.beside && !matches!(guard, update::Guard::Beside { .. }) && update::read_state(&state_path).refuses(running) {
+        beside::not_gone(&update::turn_path(&dir), running, "the version before is not proven");
     }
     match guard {
         update::Guard::Proven => {}
@@ -3229,6 +3253,24 @@ fn start_guard_inner() {
                 Err(e) => {
                     logger.error(&format!("update: the installer of {fallback} could not be started ({e}); the crash loop is reported instead"));
                     update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
+                }
+            }
+        }
+        update::Guard::Beside { fallback, starts, first } => {
+            let why = if first { format!("crash-looped ({starts} starts in a row without the UI)") } else { "was gone back from on this till".into() };
+            logger.warn(&format!("update: {running} {why}: starting {fallback}, kept beside it, and leaving (FR-20.145)"));
+            let started = beside::here().ok_or("it is gone".to_string()).and_then(|k| beside::start(&k, till_object::in_use::program_data(), std::env::args_os().skip(1), |m| logger.warn(&format!("update: {m}"))));
+            match started {
+                Ok(()) => {
+                    reopen::hand_back(&reopen::path_in(&dir), running);
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    logger.error(&format!("update: {fallback} could not be started ({e}): {running} starts"));
+                    if first {
+                        update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
+                    }
+                    beside::not_gone(&update::turn_path(&dir), running, &e);
                 }
             }
         }

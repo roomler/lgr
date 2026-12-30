@@ -269,7 +269,7 @@ hand, and the built wait for a command in flight, its own look), after the notic
 ### The second question of a till with no turn (FR-20.141, B59, #1290)
 
 A till that somebody else installs (the per-machine build) takes no turn. Its installer waits for the shell's word, and
-the shell asks this first. **Built at the hub; no shell asks it yet.**
+the shell asks this first (`outside.rs`, FR-20.143). The first release after 0.1.18 carries such an installer.
 
 `{ "step": "confirm", "version": Y, "question": string(16 to 64), "seq": n, "window": … }`: `question` is a name the shell draws
 for this question, and there is no `turn`. The answers are those of section 3, `turn` in them being the question's name.
@@ -291,6 +291,16 @@ for this question, and there is no `turn`. The answers are those of section 3, `
   looked at the till itself, with its `orgId` and `END = ISODate('9999-12-31T00:00:00Z')`:
   `db.desktoprollouts.updateMany({ orgId, 'yeses.until': END }, { $pull: { yeses: { until: END } }, $inc: { rev: 1 } })`.
 - **An older hub** drops `question` and answers `stale`: no yes, so the installer ends with "try later" while a shell runs.
+
+| Older | What happens | Known by |
+|---|---|---|
+| the shell that runs (0.1.18 and before), its installer new | it acknowledges nothing, so after 5 seconds the installer goes on, also while the till sells, as before B59. The old shell runs on beside the new file; its program is kept in `previous\` | tried on a runner with the released 0.1.18 |
+| the version in `previous\` (0.1.18) | the new one's start guard starts it, with no installer and no question for rights, and writes for it that it runs there, so the next installer leaves it | tried, as above: the third start of a version that ends, and a later one |
+| the installer (0.1.18 and before), the shell new | nothing asks: the file is replaced under the shell, which sells on; `previous\` stays as it is and nothing uses it | read |
+| the hub, the shell new and running | `stale` to the question, so "try later" at every try, until the server is updated or the shell is closed. It says nothing of sales: the shell holds its object for its own commands alone | tried on the server of 0.1.18 |
+| the hub, the shell closed | the installer goes on after 5 seconds; a later `started` is acknowledged and does nothing | tried, as above |
+| the shell, the hub new | no word on its socket, no question, the answers it had | tried: 45 random orders against master |
+| the hub, put back after an `installing` | above: "A server put back" | tried on master |
 
 **Whether the till sells**, on the presence socket: a shell that says `"sells": true` in its `desktop:auth` is sent
 `{ "type": "desktop:sells", "sells": boolean }` at its sign-in and when the answer changes (looked at every 15 seconds).

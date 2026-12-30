@@ -434,7 +434,7 @@ fn connect_once(
     };
 
     // ⚠ FIRST message, within the server's 10 s deadline, and never in the URL.
-    if let Err(e) = socket.send(Message::Text(serde_json::json!({ "type": "desktop:auth", "token": token }).to_string())) {
+    if let Err(e) = socket.send(Message::Text(crate::till_object::auth(&token, crate::till_object::wanted()).to_string())) {
         return (Outcome::Unreachable, format!("the credential could not be sent: {e}"));
     }
 
@@ -488,6 +488,7 @@ fn connect_once(
                         on_event(Event::UpdateRequested(by))
                     }
                     Some(Incoming::Admin(word)) => on_event(Event::Admin(word)),
+                    Some(Incoming::Sells(sells)) => crate::till_object::hub_says(sells),
                     // FR-20.82: the refusal (`org_moved`) and the close follow; the loop ends there.
                     Some(Incoming::Repoint { instruction, name }) => on_event(Event::Repoint { instruction, name }),
                     Some(Incoming::Moved { name }) => on_event(Event::Moved { name }),
@@ -517,6 +518,8 @@ pub enum Incoming {
     /// `desktop:update`, and who sent it (#1416 mend 2): no `by` reads as `admin`.
     Update(crate::update::UpdateBy),
     Admin(crate::back_desk::AdminSays),
+    /// `desktop:sells` (B59): the hub's word on whether this till sells.
+    Sells(bool),
     /// The server turned the credential down, with the code it gave (for the log).
     Refused(String),
     Repoint { instruction: String, name: String },
@@ -542,6 +545,8 @@ pub fn classify(text: &str) -> Option<Incoming> {
                 _ => AdminSays::Withdrawn { id },
             }))
         }
+        // ⚠ One that cannot be read is "sells", as the hub itself says when it cannot tell.
+        "desktop:sells" => Some(Incoming::Sells(v.get("sells").and_then(|s| s.as_bool()).unwrap_or(true))),
         "desktop:repoint" => Some(Incoming::Repoint {
             instruction: v.get("instruction")?.as_str()?.to_string(),
             name: v.get("name").and_then(|m| m.as_str()).unwrap_or_default().to_string(),
@@ -785,6 +790,11 @@ mod tests {
 
     #[test]
     fn server_messages_map_to_what_the_shell_does_about_them() {
+        assert_eq!(
+            classify(r#"{"type":"desktop:sells","sells":false}"#),
+            Some(Incoming::Sells(false))
+        );
+        assert_eq!(classify(r#"{"type":"desktop:sells"}"#), Some(Incoming::Sells(true)), "unreadable: it sells");
         assert_eq!(
             classify(r#"{"type":"desktop:authenticated","desktopId":"d1"}"#),
             Some(Incoming::Authenticated)

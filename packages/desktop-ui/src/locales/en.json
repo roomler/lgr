@@ -86,6 +86,7 @@
       "updateWaitsForStart": "It installs when LGR Desktop next starts, before the till opens. To install it now, quit LGR Desktop from its icon beside the clock and open it again.",
       "updateWaitsNextStart": "{version} waits: it installs when LGR Desktop next starts, before the till opens, if its server gives it the turn then. To have it now, quit LGR Desktop from its icon beside the clock and open it again.",
       "updateWaitsFreeOrStart": "{version} waits: it installs by itself when the till is free and has its turn, or when LGR Desktop next starts.",
+      "updateStandsStill": "The installation of a new version does not finish, and nothing prints until it does. Restart this computer and sign in. If LGR Desktop does not open by itself, open it.",
       "updateInstallerRuns": "The installer of {version} is still running, so this till prints nothing until it has ended. If this stands here for more than a few minutes, restart the computer.",
       "updateDamaged": "The installer arrived damaged. Press Install again later; if it says so again, tell your administrator.",
       "updateDamagedShort": "the installer arrived damaged; tell your administrator if this stays",
