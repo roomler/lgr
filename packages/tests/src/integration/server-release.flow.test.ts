@@ -155,6 +155,110 @@ describe('the server release lgrai.app offers', () => {
   })
 })
 
+describe('a Mac (FR-20.149, B28)', () => {
+  const MAC = `lgr-server-${V}-aarch64-apple-darwin.tar.gz`
+  const MAC_AGENT = 'lgr-server/0.1.19 (macos-arm64)'
+  const mac = { [MAC]: 'MAC-BUNDLE', [`${MAC}.sig`]: SIG, [`${MAC}.asc`]: ASC, [`${MAC}.sha256`]: `${'c'.repeat(64)}  ${MAC}\n`, [`lgr-server-${V}-aarch64-apple-darwin.pkg`]: 'PKG' }
+  const before = { ...FILES }
+  /** The release as published: `files` over those of a release from before the Mac's build. */
+  function release(files: Record<string, string> = {}, without?: RegExp) {
+    for (const name of Object.keys(FILES)) delete FILES[name]
+    Object.assign(FILES, before, { [`${LINUX}.asc`]: ASC }, files)
+    for (const name of Object.keys(FILES)) if (without?.test(name)) delete FILES[name]
+    resetServerReleaseCache()
+    fakeGitHub()
+  }
+  afterEach(() => {
+    for (const name of Object.keys(FILES)) delete FILES[name]
+    Object.assign(FILES, before)
+  })
+  // The servers of 0.1.17 and 0.1.18 on Windows and Linux, a later one, and one that names nothing.
+  const others = ['lgr-server/0.1.17', 'lgr-server/0.1.18', 'lgr-server/0.1.19', undefined]
+
+  it('is offered its own build and no other, and may download it', async () => {
+    const m = await aMaster()
+    release(mac)
+    const offer = await (await m.get('/api/node/v1/server-release', true, MAC_AGENT)).json()
+    expect(offer).toEqual({
+      version: V, minVersion: config.node.minMasterVersion, supto: { version: '1', declared: false, enforced: false },
+      targets: { 'macos-arm64': { bundle: { name: MAC, size: 'MAC-BUNDLE'.length }, signature: SIG, platform: ASC, sha256: 'c'.repeat(64) } },
+    })
+    const got = await m.get(`/api/node/v1/server-release/${V}/${MAC}`, true, MAC_AGENT)
+    expect([got.status, await got.text()]).toEqual([200, 'MAC-BUNDLE'])
+    expect((await m.get(`/api/node/v1/server-release/${V}/lgr-server-${V}-aarch64-apple-darwin.pkg`, true, MAC_AGENT)).status).toBe(404)
+  })
+
+  it("changes no byte of what another platform's server is answered, nor what is asked of GitHub for it", async () => {
+    const m = await aMaster()
+    const seen = async (files: Record<string, string>) => {
+      release(files)
+      const answers: string[] = []
+      for (const agent of others) answers.push(await (await m.get('/api/node/v1/server-release', true, agent)).text())
+      return { answers, asked: calls.splice(0).map(c => c.url) }
+    }
+    calls = []
+    const without = await seen({})
+    expect(Object.keys(JSON.parse(without.answers[0]!).targets)).toEqual(['windows-x64', 'linux-x64'])
+    expect(new Set(without.answers).size).toBe(1)
+    expect(await seen(mac)).toEqual(without)
+    // Whoever asked first.
+    release(mac)
+    await m.get('/api/node/v1/server-release', true, MAC_AGENT)
+    expect(await (await m.get('/api/node/v1/server-release', true, others[1])).text()).toBe(without.answers[0]!)
+  })
+
+  it('hears that a release is out which has no build for it, and is offered none', async () => {
+    const m = await aMaster()
+    const half = { ...mac } as Record<string, string>
+    delete half[`${MAC}.asc`]
+    for (const files of [{}, half]) {
+      release(files)
+      const res = await m.get('/api/node/v1/server-release', true, MAC_AGENT)
+      expect(res.status).toBe(200)
+      expect(await res.json()).toMatchObject({ version: V, targets: {} })
+      expect((await m.get(`/api/node/v1/server-release/${V}/${MAC}`, true, MAC_AGENT)).status).toBe(404)
+    }
+    // No release, or none promoted: nothing, as for any server.
+    for (const version of ['0.9.9', '']) {
+      config.serverRelease.version = version
+      expect((await m.get('/api/node/v1/server-release', true, MAC_AGENT)).status).toBe(204)
+    }
+  })
+
+  it('a release that holds nothing for Windows or Linux is no offer to them, though it has a Mac\'s build', async () => {
+    const m = await aMaster()
+    release(mac, /windows|linux/)
+    expect((await m.get('/api/node/v1/server-release', true, others[0])).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, MAC_AGENT)).status).toBe(200)
+  })
+
+  it('goes by the same rule of the desktop line, and by nothing but the exact words of a Mac\'s server', async () => {
+    const m = await aMaster()
+    release(mac)
+    config.serverRelease.oldestDesktop = '0.2.0'
+    expect(Object.keys((await (await m.get('/api/node/v1/server-release', true, MAC_AGENT)).json()).targets)).toEqual(['macos-arm64'])
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16 (macos-arm64)')).status).toBe(204)
+    config.serverRelease.oldestDesktop = ''
+    for (const agent of ['lgr-server/0.1.19 (macos-x64)', 'Mozilla/5.0 (macos-arm64)', 'lgr-server/0.1.19 macos-arm64']) {
+      expect(Object.keys((await (await m.get('/api/node/v1/server-release', true, agent)).json()).targets), agent).toEqual(['windows-x64', 'linux-x64'])
+    }
+  })
+
+  it('is answered by an lgrai.app that reads a mirror of the releases as by any other', async () => {
+    release(mac)
+    const at = globalThis.fetch
+    const asked: string[] = []
+    const mirror = (async (input: any, init?: any) => {
+      asked.push(String(input))
+      return at(String(input).replace('somebody/mirror', 'gjovanov/lgr'), init)
+    }) as typeof fetch
+    const over = { fetch: mirror, repo: 'somebody/mirror' }
+    expect(Object.keys((await serverReleaseOffer(V, { ...over, asker: 'mac' }))!.targets)).toEqual(['macos-arm64'])
+    expect(Object.keys((await serverReleaseOffer(V, over))!.targets)).toEqual(['windows-x64', 'linux-x64'])
+    expect(asked.filter(u => new URL(u).hostname !== 'storage.example').every(u => /^\/(repos\/)?somebody\/mirror\//.test(new URL(u).pathname))).toBe(true)
+  })
+})
+
 describe('the bundle', () => {
   it('streams only a bundle of the offered version, with no credentials anywhere', async () => {
     const m = await aMaster()

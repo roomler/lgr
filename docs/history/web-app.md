@@ -419,3 +419,10 @@ never applied (`tryRestore` runs on mount).
 - Used by every form with lines: the invoicing documents and the cash sale (`document-form/parts/saving.ts`), both orders, the
   movement, the count, the journal entry and its dialog. A form of one record keeps `validate()`: its fields are few.
 - Tests: `unit/check-form.test.ts` counts the reads, and compares the two checks' answers on the library as installed.
+
+## Tab off a line grid's last field makes a new line, its list open or not (#1833, 2026-12-30)
+
+- The price's list opens as its field takes the cursor, and an open list kept the Tab: off the last line's price the cursor
+  went to the notes, 8 times of 8. It makes a new line now, as Enter does, in the invoicing documents and the movement.
+- Off a last line with nothing in it, Tab leaves the grid. It did so only with a list open: else the cursor stayed.
+- Tests: `unit/form-composables.test.ts`, `e2e/line-grid-tab.spec.ts`.

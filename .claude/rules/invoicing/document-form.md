@@ -322,3 +322,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A kept entry is named by `getPreviewFields`**: number, party, first article (`kept-preview`), never
   a type, a currency or a count, which two of a kind share. A new form's `entityType` needs its word under
   `pendingChanges.kinds` in the four languages (`unit/kept-preview.test.ts`).
+
+## The price's list opens as its field takes the cursor (2026-12-30, #1833)
+
+- ⚠ **An open list keeps its keys** (`useGridNavigation` returns on `aria-expanded="true"`), and Vuetify opens the price's
+  list on focus once its prices are there: a key of the grid that has to work from the price field is let through by name,
+  as Tab off the last field is. A test that presses it at once meets a list still closed: wait for `aria-expanded`.

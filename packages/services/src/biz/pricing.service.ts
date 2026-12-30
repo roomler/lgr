@@ -42,7 +42,7 @@ export async function resolvePrice(
 ): Promise<PriceResolution> {
   const r = repos ?? getRepos()
 
-  const product = await r.products.findById(productId)
+  const product = await r.products.findByIdInOrg(productId, orgId)
   if (!product) {
     throw new Error('Product not found')
   }
@@ -82,7 +82,7 @@ export async function resolvePrice(
   }
 
   // Load contact to get their tags
-  const contact = await r.contacts.findById(contactId)
+  const contact = await r.contacts.findByIdInOrg(contactId, orgId)
   if (!contact) {
     return { finalPrice, steps }
   }
@@ -189,7 +189,7 @@ export async function listPriceOptions(
   opts?: { all?: boolean },
 ): Promise<PriceOptionsResult> {
   const r = repos ?? getRepos()
-  const product = await r.products.findById(productId)
+  const product = await r.products.findByIdInOrg(productId, orgId)
   if (!product) return { options: [], resolvedKey: '' }
   // `all` mode (explicit price-picker on invoice lines): offer EVERY named non-zero
   // price — including filterless tier slots (Цена1..Цена10) — so the user can pick
@@ -218,7 +218,7 @@ export async function listPriceOptions(
   // 3. Tag prices (match against contact tags if contactId provided)
   let contactTags: string[] = []
   if (contactId) {
-    const contact = await r.contacts.findById(contactId)
+    const contact = await r.contacts.findByIdInOrg(contactId, orgId)
     contactTags = (contact as any)?.tags || []
   }
 

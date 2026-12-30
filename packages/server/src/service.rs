@@ -237,6 +237,8 @@ pub fn launchd_plist(exe: &Path, user: &str, data: &Path) -> String {
   <key>EnvironmentVariables</key>
   <dict><key>LGR_SERVER_DATA</key><string>{data}</string></dict>
   <key>UserName</key><string>{user}</string>
+  <!-- A session of its own. In the system's, the PDF browser reaches the screen of whoever is signed in, and macOS 15 ends it. -->
+  <key>SessionCreate</key><true/>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
@@ -984,6 +986,8 @@ mod tests {
         assert!(plist.contains("<string>service</string><string>run</string>"));
         assert_eq!(plist.matches("<key>NumberOfFiles</key><integer>65536</integer>").count(), 2);
         assert!(plist.contains("<key>ExitTimeOut</key><integer>60</integer>"), "what launchd caps it at");
+        // FR-20.149: without it no PDF prints on macOS 15 while somebody else is signed in at the Mac.
+        assert!(plist.contains("<key>SessionCreate</key><true/>"));
     }
 
     /// The two LaunchDaemons the package carries are the ones `service install` writes.
