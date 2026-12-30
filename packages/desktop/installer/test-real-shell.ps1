@@ -79,7 +79,8 @@ try {
   "  the desktop: $([B59.Desk]::Open())" | Out-Host
   $errors = Join-Path $public.FullName 'first-start.txt'
   $first = Start-Process $exe -WorkingDirectory $public.FullName -PassThru -RedirectStandardError $errors @who
-  Start-Sleep 8
+  # It ends by itself or comes up, and on a slow runner neither within a fixed few seconds.
+  Until 60 { $first.HasExited -or (App-Log) -match 'setup complete' } | Out-Null
   if ($first.HasExited) {
     "::warning::a standard user's shell ended at once here (0x$('{0:X8}' -f $first.ExitCode)): the rest runs as $env:USERNAME" | Out-Host
     Get-Content $errors | ForEach-Object { "  | $_" } | Out-Host
@@ -130,6 +131,27 @@ try {
   Copy-Item $appLog "$Out/old-shell.log"
   Remove-Item -Recurse -Force $appData
 
+  # --- a person who has the released per-user build in this account ---
+  $mine = "$env:LOCALAPPDATA\LGR Desktop"
+  function By-Me([string]$label, [string]$arguments) {
+    $p = Start-Process msiexec.exe -ArgumentList "$arguments /qn /norestart /l*v `"$Out\$label.log`"" -PassThru -Wait
+    $lines = @(Get-Content "$Out\$label.log")
+    "=== $label`: msiexec $arguments -> $($p.ExitCode), by $env:USERNAME" | Out-Host
+    $lines | Where-Object { $_ -match 'LGR Desktop: |was not (updated|installed)' } | ForEach-Object { '  | ' + $_.Substring(0, [Math]::Min(420, $_.Length)) } | Out-Host
+    [pscustomobject]@{ Code = $p.ExitCode; Lines = $lines }
+  }
+  Start-Process "$Real/OldSetup.exe" -ArgumentList '/S' -Wait
+  Check 'the released per-user 0.1.18 is installed' (Until 30 { (Version "$mine\lgr-desktop.exe") -match '^0\.1\.18' })
+  $run = By-Me 'real-y-beside-mine' "/i `"$Out\RealY.msi`""
+  Check 'over it the MSI is refused, with the way to do it' ($run.Code -eq 1603 -and (At $run 'this account has an LGR Desktop of its own in .*Uninstall that one first') -ge 0 -and (Version "$mine\lgr-desktop.exe") -match '^0\.1\.18' -and -not (Test-Path $folder))
+  Start-Process "$mine\uninstall.exe" -ArgumentList '/S' -Wait
+  Check 'its uninstaller takes the program away' (Until 60 { -not (Test-Path "$mine\lgr-desktop.exe") })
+  "  and leaves in the registry: $((Get-ItemProperty 'HKCU:\Software\lgr\LGR Desktop' -ErrorAction SilentlyContinue).'(default)')" | Out-Host
+  $run = By-Me 'real-y-after-mine' "/i `"$Out\RealY.msi`""
+  Check 'then the MSI goes to Program Files' ($run.Code -in 0, 3010 -and (Version $exe) -match '^0\.2\.12' -and -not (Test-Path "$mine\lgr-desktop.exe"))
+  $run = By-Me 'real-y-mine-uninstall' "/x `"$Out\RealY.msi`""
+  Check 'and an uninstall leaves nothing of it' ($run.Code -eq 0 -and -not (Test-Path $folder))
+
   # --- both know it ---
   $run = Invoke-AsSystem 'real-x' "/i `"$Out\RealX.msi`""
   Check 'X, the real shell, is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.2\.11')
@@ -172,7 +194,7 @@ try {
 
   # As a cut of the power: Y's program is gone, and the next one's is not there yet.
   $hang = New-Item -ItemType File -Force (Join-Path $public.FullName 'hang')
-  $run = Invoke-AsSystem 'real-cut' "/i `"$Out\RealXtest.msi`" LGR_TEST_HANG=1" {
+  $run = Invoke-AsSystem 'real-cut' "/i `"$Out\RealXtest.msi`" LGR_TEST_HANG=600" {
     Until 90 { -not (Test-Path $exe) } | Out-Null
     Start-Sleep 2
     Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force

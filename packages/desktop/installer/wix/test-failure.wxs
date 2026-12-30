@@ -4,14 +4,15 @@
   <Fragment>
     <CustomAction Id="TestFailure" Directory="TARGETDIR" ExeCommand="cmd.exe /c exit 1" Execute="deferred" Impersonate="no" Return="check" />
     <!-- An installer that stands still: before it changed anything, with X gone and Y not there yet, and with Y there.
-         ⚠ The last two by a file too: an install that was cut off is gone on with by Windows, with the properties it had. -->
-    <CustomAction Id="TestWait" Directory="TARGETDIR" ExeCommand="cmd.exe /c ping -n 20 127.0.0.1" Execute="immediate" Return="ignore" />
-    <CustomAction Id="TestHang" Directory="TARGETDIR" ExeCommand="cmd.exe /c if exist &quot;%PUBLIC%\b59\hang&quot; ping -n 600 127.0.0.1" Execute="deferred" Impersonate="no" Return="ignore" />
-    <CustomAction Id="TestHangAfter" Directory="TARGETDIR" ExeCommand="cmd.exe /c if exist &quot;%PUBLIC%\b59\hang-after&quot; ping -n 600 127.0.0.1" Execute="deferred" Impersonate="no" Return="ignore" />
+         The property says for how many seconds. ⚠ The last two by a file too: an install that was cut off is gone on
+         with by Windows, with the properties it had. -->
+    <CustomAction Id="TestWait" Directory="TARGETDIR" ExeCommand="cmd.exe /c ping -n [LGR_TEST_WAIT] 127.0.0.1" Execute="immediate" Return="ignore" />
+    <CustomAction Id="TestHang" Directory="TARGETDIR" ExeCommand="cmd.exe /c if exist &quot;%PUBLIC%\b59\hang&quot; ping -n [LGR_TEST_HANG] 127.0.0.1" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="TestHangAfter" Directory="TARGETDIR" ExeCommand="cmd.exe /c if exist &quot;%PUBLIC%\b59\hang-after&quot; ping -n [LGR_TEST_HANG] 127.0.0.1" Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="TestWait" After="InstallValidate">LGR_TEST_WAIT = "1" AND NOT REMOVE</Custom>
-      <Custom Action="TestHang" Before="InstallFiles">LGR_TEST_HANG = "1" AND NOT REMOVE</Custom>
-      <Custom Action="TestHangAfter" After="InstallFiles">LGR_TEST_HANG = "1" AND NOT REMOVE</Custom>
+      <Custom Action="TestWait" After="InstallValidate">LGR_TEST_WAIT AND NOT REMOVE</Custom>
+      <Custom Action="TestHang" Before="InstallFiles">LGR_TEST_HANG AND NOT REMOVE</Custom>
+      <Custom Action="TestHangAfter" After="KeepWhole">LGR_TEST_HANG AND NOT REMOVE</Custom>
       <Custom Action="TestFailure" After="InstallFiles">LGR_TEST_FAIL = "1" AND NOT REMOVE</Custom>
     </InstallExecuteSequence>
     <Feature Id="TestFailure" Level="1" Display="hidden" AllowAdvertise="no" />
