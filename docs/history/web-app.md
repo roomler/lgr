@@ -426,3 +426,19 @@ never applied (`tryRestore` runs on mount).
   went to the notes, 8 times of 8. It makes a new line now, as Enter does, in the invoicing documents and the movement.
 - Off a last line with nothing in it, Tab leaves the grid. It did so only with a list open: else the cursor stayed.
 - Tests: `unit/form-composables.test.ts`, `e2e/line-grid-tab.spec.ts`.
+
+## A typed figure is read, or it stays and is said (#1882, FR-31.16, 2026-12-30)
+
+- A price of the list typed „1 234,50", „1.234,50", „3,,50" or „12.50лв" was dropped and the old one kept; in a number field
+  „1.234,50" was 1.2345, and a pasted „1 234,50" 123450 where the browser drops a comma. Nothing said so.
+- One reader, `config/price-precision#readFigure` (`plainFigure` its text). A browser's number field drops a space and a
+  second sign before the page hears of them, so `DecimalField` shows such a text itself, as `type="text"`, until it is a
+  figure and left; every other number field gets the figure („1.234," turns into „1234." under the cursor:
+  `ui-shared/composables/typed-insert.ts`).
+- What is no figure stays, marked, and the model keeps what it held; `typed-figures.ts#figuresRead` stops the action and
+  names the line and the field. A delete or a cancel runs. Ctrl+S with the cursor in the price's list saved the old price:
+  the typed one is taken first.
+- Not marked: the number fields that are no `DecimalField` (a payment's amount, an order tree's quantities, the count of the
+  till's cash, accounting, payroll). They show what they hold, and the browser takes no second sign there. A letter typed
+  goes into no number field, as before.
+- Tests: `unit/price-precision.test.ts`, `e2e/typed-figures.spec.ts` (run in both number formats of Chromium).

@@ -147,12 +147,11 @@ function onBeforeinput(e: InputEvent) {
   if (el.type !== 'number') {
     // Typed over the whole text: a number field again, and what is typed goes in as into any other.
     if (!el.value || el.selectionStart !== 0 || el.selectionEnd !== el.value.length) return
-    e.preventDefault()
     asText.value = false
+    comma = false
     el.type = 'number'
     el.value = ''
-    document.execCommand('insertText', false, typed)
-    return
+    // What the field cannot take alone is read below; the rest the browser puts in, over nothing.
   }
   const key = typed.length === 1
   if (key ? !/[.,\s'’]/.test(typed) : /^\d+$/.test(typed)) return
