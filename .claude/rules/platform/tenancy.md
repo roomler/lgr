@@ -44,7 +44,9 @@ from its URL loads and writes it with the repository's **`findByIdInOrg` / `upda
 (FR-20.7). `updateInOrg` also drops `orgId` from the data, so a document never changes org; a PUT
 without a full body schema carries `t.Object({ orgId: t.Optional(t.Never()) }, { additionalProperties: true })`.
 `tenant-isolation.flow.test.ts` probes every by-id route with another org's document and fails on
-a controller that passes a URL id to an unscoped method.
+a controller that passes a URL id to an unscoped method. An id from
+the query or the body goes the same way: `products`, `contacts` and `warehouses` are never read by `findById`, in a
+service either (the same test file).
 
 ⚠ **An id in an org address that cannot name a record is 404 before the handler** (#1474). The session plugins'
 transform hook asks `services/biz/route-ids.ts#malformedRouteId`, after the access checks and before the body is

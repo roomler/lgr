@@ -120,7 +120,7 @@ export async function getEffectiveCostingMethod(
   repos?: RepositoryRegistry,
 ): Promise<CostingMethod> {
   const r = repos ?? getRepos()
-  const product = await r.products.findById(productId)
+  const product = await r.products.findByIdInOrg(productId, orgId)
   if (product?.costingMethod) return product.costingMethod as CostingMethod
 
   const org = await r.orgs.findOne({ id: orgId } as any)
