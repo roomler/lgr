@@ -50,7 +50,7 @@ import { deviceTurn } from 'fiscal/device-turn'
 import { getDeviceStatus, getPrinter, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { IslResponseCollector } from 'ui-shared/composables/fiscalIslResponse'
 import {
-  DeviceRefusalUnreadError, DeviceUpdatingError, REFUSAL_READ_MS, YES_PART_MS, deviceTurn, giveYesPart, TILL_SHUT_WORDS, setTurnRefusal, takeYesPartBack, yesPartHolds,
+  DeviceRefusalUnreadError, DeviceUpdatingError, REFUSAL_READ_MS, YES_PART_MS, deviceTurn, giveYesPart, ASKING_WAIT_MS, TILL_SHUT_WORDS, setTurnRefusal, takeYesPartBack, yesPartHolds,
 } from 'fiscal/device-turn'
 import { createApiApp } from '../../../api/src/api.js'
 import { receiptOpenOn, tillSellsHere } from '../../../api/src/lib/till-receipts.js'
@@ -1169,14 +1169,38 @@ describe('#1540: no sale on a till whose shell may still keep its printer shut; 
     const w = await world()
     // The bridge's own answer, through the hub's handler and the driver, to a sale the door let through.
     const ws = await bridge(w, w.tillA)
+    let asked = 0
+    const real = performance.now
     ws.send = (s: string) => {
       const msg = JSON.parse(s)
-      if (msg.type === 'fiscal:command') void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
+      if (msg.type !== 'fiscal:command') return
+      // #1845: the sale asks again for 20 s, for a shell that has not heard yet that its question is over. They pass at once here.
+      if (++asked === 5) performance.now = () => real.call(performance) + ASKING_WAIT_MS
+      void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
+    }
+    try {
+      const sold = await w.sell()
+      const said = JSON.stringify(sold.body)
+      expect(said).toContain(TILL_SHUT_WORDS)
+      expect(said).not.toContain('115200')
+      expect(asked).toBeGreaterThanOrEqual(5)
+    } finally { performance.now = real }
+    await handleClose(ws)
+  })
+
+  it('#1845: a shell that opens a moment later has the same command again, over its bridge, and the receipt prints once', async () => {
+    const w = await world()
+    const ws = await bridge(w, w.tillA)
+    const printer = new EltradeSimulator()
+    let asked = 0
+    ws.send = (s: string) => {
+      const msg = JSON.parse(s)
+      if (msg.type !== 'fiscal:command') return
+      if (++asked <= 4) return void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
+      void printer.exchange(Buffer.from(msg.frame, 'base64')).then((answer: any) => handleMessage(ws, { type: 'fiscal:response', commandId: msg.commandId, frame: Buffer.from(answer).toString('base64') }))
     }
     const sold = await w.sell()
-    const said = JSON.stringify(sold.body)
-    expect(said).toContain(TILL_SHUT_WORDS)
-    expect(said).not.toContain('115200')
+    expect([sold.status, sold.body.receiptError, printer.executed.filter(c => c.cmd === 0x38).length]).toEqual([200, undefined, 1])
     await handleClose(ws)
   })
 

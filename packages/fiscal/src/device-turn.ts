@@ -269,6 +269,15 @@ export function endPageYes(deviceId: string, now = performance.now()): void {
 export const ASKING_WAIT_MS = YES_PART_MS + 5_000
 const ASK_AGAIN_MS = 50
 
+/** The turn on a device now: since when it has waited for an update's question, if it has, and whether the till's shell refused its last command. */
+const waits = new Map<string, { since?: number; shut?: boolean }>()
+/** Whether this turn has waited its `ASKING_WAIT_MS`: one wait for the question and for the shell together, begun at `at` where none has. */
+function waitedOut(deviceId: string, at = performance.now()): boolean {
+  const its = waits.get(deviceId)
+  return !its || performance.now() - (its.since ??= at) >= ASKING_WAIT_MS
+}
+const aMoment = () => new Promise(resolve => setTimeout(resolve, ASK_AGAIN_MS))
+
 /**
  * Whether an update refuses what is about to print, read in the device's turn.
  *
@@ -284,10 +293,52 @@ async function updateRefuses(deviceId: string): Promise<boolean> {
   for (;;) {
     const word = refusal ? await refusedNow(refusal, deviceId) : null
     if (!word && !yesPartHolds(deviceId)) return false
-    if (typeof word === 'string' || !anyOnItsWay(deviceId) || performance.now() - began >= ASKING_WAIT_MS) return true
-    await new Promise(resolve => setTimeout(resolve, ASK_AGAIN_MS))
+    if (typeof word === 'string' || !anyOnItsWay(deviceId) || waitedOut(deviceId, began)) return true
+    await aMoment()
   }
 }
+
+/**
+ * #1845: a bridge's way to its device, every driver's, where a till's shell may refuse a command for its update.
+ *
+ * LGR Desktop up to 0.1.18 carries no command from the moment it SENDS its second question until it HEARS the answer. The hub's
+ * record is free before that, by the answer's way to the till, so a document that had waited for the question was sent into a shell
+ * still shut, and its sale stood paid with no receipt. Its refusal (`TILL_SHUT_WORDS`) is the one fact that says so, and it is given
+ * before anything reaches the port (`bridge.rs#relay`): the same frame goes out again until the shell takes it.
+ *
+ * ⚠ For a document its door let through, in its turn, inside the turn's one wait; never on any other failure, after which the device
+ * may have the command. The record is read again before each repeat: under a yes that was said nothing goes out, and one that cannot
+ * be read ends the wait with the shell's own refusal. ⚠ Never a `DeviceBusyError` from here: it says that nothing was printed, and
+ * half a receipt may be. Where nothing is refused this costs nothing, and no shell after 0.1.18 refuses while it asks (#1540).
+ */
+export function throughTill<A extends unknown[], R>(deviceId: string, send: (...a: A) => Promise<R>): (...a: A) => Promise<R> {
+  return async (...a) => {
+    for (;;) {
+      try {
+        const answer = await send(...a)
+        note(deviceId, false)
+        return answer
+      } catch (e: unknown) {
+        const shut = (e as Error)?.message === TILL_SHUT_WORDS
+        note(deviceId, shut)
+        if (!shut || !(await mayOpen(deviceId))) throw e
+      }
+      await assertNotStoodStill() // #1617, each repeat too
+    }
+  }
+}
+function note(deviceId: string, shut: boolean): void {
+  const its = inDeviceTurn(deviceId) ? waits.get(deviceId) : undefined
+  if (its) its.shut = shut
+}
+async function mayOpen(deviceId: string): Promise<boolean> {
+  if (!inDeviceTurn(deviceId) || !anyOnItsWay(deviceId) || waitedOut(deviceId)) return false
+  await aMoment()
+  return !(await updateRefuses(deviceId).catch(() => /* unread: nothing goes out on a guess */ true))
+}
+
+/** #1845: whether the till's shell refused this turn's last command for its update. The printer is not at fault, and is not marked so. */
+export const refusedByShell = (deviceId: string): boolean => inDeviceTurn(deviceId) && !!waits.get(deviceId)?.shut
 
 /** The driver methods that print a document, each a turn of its own when not already in one. */
 export const PRINTING_COMMANDS: ReadonlySet<string> = new Set([
@@ -419,6 +470,7 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
     ])
     if (!came) throw new DeviceBusyError(deviceId)
     return await holding.run(new Set([...(holding.getStore() ?? []), deviceId]), async () => {
+      waits.set(deviceId, {})
       // #1287: the yes the rollout's record keeps, read in the turn and before its opener: nothing reaches the device.
       // ⚠ In the turn: a yes asked meanwhile sees the turn taken and is not given, so the record cannot change under it.
       // #1434 (N6): within its own deadline; a read that fails or runs past it prints nothing, said in our own words.

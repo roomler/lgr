@@ -25,7 +25,7 @@ import { paymentCode } from './types.js'
 import { buildFrame, formatDatecsDate, formatDatecsDateTime, parseDatecsDateTime, parseResponse, CMD, DATECS_NUMBERS } from './datecs.js'
 import { logger } from 'services/logger'
 import { stagedPrint } from './print-stage.js'
-import { assertNotStoodStill } from './device-turn.js'
+import { assertNotStoodStill, throughTill } from './device-turn.js'
 import { BridgedCommands, CommandNumbers } from './late-answers.js'
 
 /** No cash on delivery: it is refused, never printed as cash. */
@@ -55,7 +55,7 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
   private deviceId: string
 
   constructor(sendCommand: SendCommandFn, deviceId: string) {
-    this.sendCommand = sendCommand
+    this.sendCommand = throughTill(deviceId, sendCommand)
     this.commands = new BridgedCommands(
       (frame, opts) => this.sendCommand(frame, opts), new CommandNumbers(deviceId, DATECS_NUMBERS), seq => buildFrame(seq, CMD.GET_STATUS), assertNotStoodStill,
     )

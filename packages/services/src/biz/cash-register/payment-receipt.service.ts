@@ -762,7 +762,7 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
 /** Why what stands behind this note has nothing to cite, here or on any other device. */
 export function whyNoCitation(backing: RefundBacking): NoCitation {
   const numberless = backing.cited.filter(r => (r.type === PAYMENT_RECEIPT || r.type === 'cash_sale') && !isTextReceipt(r) && !hasReceiptNumber(r))
-  if (numberless.length) return { reason: 'no_number', receipt: numberless[numberless.length - 1] }
+  if (numberless.length) return { reason: 'no_number', receipt: newestFirst(numberless)[0] }
   if (backing.cited.length || backing.uncitable.length) return { reason: 'other_kind' }
   return whyNoReceipt(backing.invoice)
 }
@@ -843,9 +843,9 @@ export function exceedsPaid(left: number, atIssue: boolean): RegisterRefusal {
   })
 }
 
-/** The receipts behind a refund printed on another device: a storno prints where its receipt printed. */
+/** The receipts behind a refund printed on another device: a storno prints where its receipt printed. The one it draws on first is named first (#1852). */
 export const onOtherDevice = (cited: any[]) => {
-  const deviceNumbers = [...new Set(cited.map(r => String(r.register?.fiscalDeviceNumber)))]
+  const deviceNumbers = devicesThatCite(cited)
   return new RegisterRefusal(409, {
     code: 'receipt_on_other_device',
     deviceNumbers,

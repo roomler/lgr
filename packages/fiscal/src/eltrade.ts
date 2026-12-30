@@ -64,7 +64,7 @@ import { logger } from 'services/logger'
 import { parseEltradeDiagnostics, type EltradeDiagnostics } from './eltrade-diagnostics.js'
 import { goesOutAgain, isFatalTransportError, saidNothing, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
-import { assertNotStoodStill } from './device-turn.js'
+import { assertNotStoodStill, throughTill } from './device-turn.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
 export const ELTRADE_CMD = {
@@ -467,7 +467,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     options: EltradeOptions = {},
   ) {
     if (typeof transport === 'function') {
-      this.exchangeFn = transport
+      this.exchangeFn = throughTill(deviceId, transport)
     } else {
       this.exchangeFn = transport.exchange
       this.openFn = transport.open
