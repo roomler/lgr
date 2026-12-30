@@ -114,6 +114,8 @@ for (const { name, path, plain } of [forms[0], forms[4]]) {
     const { id } = await article()
     await loginForApp(page)
     const prices = await holdPrices(page)
+    // A credit note asks once, for one piece: answered as for six, 7 and not the 10 the line shows already.
+    if (plain) await page.route(/\/pricing\/resolve\?/, (route) => route.fallback({ url: route.request().url().replace('quantity=1', 'quantity=6') }))
     await page.goto(`${path}productId=${id}`)
     await expect(line(page).locator('.v-chip').first()).toBeVisible({ timeout: 15000 })
     await expect.poll(prices.asked).toBeGreaterThan(0)
