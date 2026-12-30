@@ -8,7 +8,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
-import { AuditLog, GlobalAuditEntry, NodeState, OrgHome, ServerNode } from 'db/models'
+import { AuditLog, GlobalAuditEntry, NodeState, OrgHome, ServerNode, User } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { alarmsOfNode } from 'services/biz/node/node-alarms'
 import { cloudAskClock } from 'services/biz/node/cloud-ask.service'
@@ -154,7 +154,7 @@ describe('the way back asked on lgrai.app', () => {
     const entries: any[] = await AuditLog.find({ entityType: 'server' }).lean()
     expect(entries.length).toBe(1)
     expect([entries[0].userId, entries[0].actor]).toEqual([undefined, { kind: 'system', name: 'lgrai.app' }])
-    expect(entries[0].changes.find((c: any) => c.field === 'askedBy').newValue).toMatchObject({ email: 'admin@cloudsaid.test', lgraiId: s.admin.id })
+    expect(entries[0].changes.find((c: any) => c.field === 'askedBy').newValue).toMatch(new RegExp(`, admin@cloudsaid\\.test, lgrai\\.app ${s.admin.id}$`))
     as('master', s.nodeId)
     expect(await wayBackWord()).toMatchObject({ ask: first.ask, from: FROM, cloud: true })
     expect(await settleWord()).toBeNull()
@@ -187,10 +187,14 @@ describe('the way back asked on lgrai.app', () => {
     expect(await cloudAsk({ ...frame, ageMs: 1000 })).toEqual({ ask: frame.ask, state: 'ended', code: 'expired' })
     as('global')
     cloudAskClock.now = () => Date.now() + 61 * 60_000
-    expect(s.asks(await s.link())).toEqual([])
+    // The server may have begun it, its answer lost: that is what is said, and it is asked on, past its hour whatever this clock says.
+    expect((await s.view()).last.code).toBe('outcome_unknown')
     Object.assign(cloudAskClock, clocks.cloud)
-    expect(s.asks(await s.link())).toEqual([])
+    const ws = await s.link()
+    expect(s.asks(ws).map((m: any) => [m.ask, m.ageMs >= 60 * 60_000])).toEqual([[frame.ask, true]])
+    expect(await s.server(ws, s.asks(ws)[0])).toEqual({ ask: frame.ask, state: 'ended', code: 'expired' })
     expect((await s.view()).last.code).toBe('expired')
+    expect(s.asks(await s.link())).toEqual([])
   })
 
   it('is taken back with an entry on both sides, one that the server never heard of too', async () => {
@@ -244,6 +248,62 @@ describe('the way back asked on lgrai.app', () => {
     // Said to a server that is not the org's home: never written there.
     as('master', 'another-server')
     expect(await cloudAsk({ ...frame, ask: 'another-ask-1' })).toMatchObject({ state: 'ended', code: 'elsewhere' })
+  })
+})
+
+describe('what came of an ask of lgrai.app', () => {
+  /** Begun by the helper; the server's API then reads `goBack` of its supervisor. */
+  const begun = async (s: Awaited<ReturnType<typeof shop>>, body: object = {}) => {
+    const ws = await s.health(FROM, BACK)
+    expect((await s.ask(body)).status).toBe(200)
+    const [frame] = s.asks(ws)
+    serverSays()
+    await s.server(ws, frame)
+    as('master', s.nodeId)
+    expect(await takeUpWayBack(frame.ask)).toBe(true)
+    return { ws, frame }
+  }
+  const made = () => AuditLog.find({ 'actor.name': 'way-back' }).lean() as Promise<any[]>
+
+  it('is in the audit log of every organization on the server: who, from where and why, of a person the server does not know', async () => {
+    const s = await shop('cloudmade')
+    const beside: any = await createTestOrg({ slug: 'cloudbeside' } as any)
+    await OrgHome.updateOne({ orgId: beside._id }, { $set: { home: s.nodeId, epoch: 1, state: 'active', since: new Date() } }, { upsert: true })
+    const { frame } = await begun(s)
+    await User.collection.deleteOne({ username: 'cloudmade-admin' })
+    serverSays({ from: TO, to: null, refused: 'nothing_before', asksTaken: [frame.ask], last: { ask: frame.ask, at: new Date().toISOString(), code: 'marked' } })
+    expect(await wayBackWord()).toBeNull()
+    await wayBackWord()
+    const entries = await made()
+    expect(entries.map(e => String(e.orgId)).sort()).toEqual([s.orgId, String(beside._id)].sort())
+    for (const e of entries) {
+      expect([e.userId, e.entityName]).toEqual([undefined, 'the server went back to the version before'])
+      expect(e.changes.map((c: any) => [c.field, c.newValue])).toEqual([['version', TO], ['askedBy', frame.by.name], ['askedFromOrg', s.org.name], ['reason', 'a wrong total'], ['askedFrom', 'lgrai.app']])
+    }
+  })
+
+  it('of a settle is never told as a way back', async () => {
+    const s = await shop('cloudnotback')
+    const { frame } = await begun(s, { kind: 'settle' })
+    // The helper's name for it, with its word on it lost.
+    serverSays({ asksTaken: [frame.ask], refused: 'settled', to: null })
+    await wayBackWord()
+    expect(await made()).toEqual([])
+    serverSays({ asksTaken: [frame.ask], refused: 'settled', to: null, last: { ask: frame.ask, code: 'settled_now' } })
+    await wayBackWord()
+    expect(await made()).toEqual([])
+    expect(await cloudAsk(frame)).toEqual({ ask: frame.ask, state: 'taken', code: 'settled_now' })
+  })
+
+  it('that was begun and not heard of again is never told as nothing changed', async () => {
+    const s = await shop('cloudlost')
+    const { ws, frame } = await begun(s)
+    Object.assign(askClock, { now: () => Date.now() + 61 * 60_000, up: () => clocks.here.up() + 61 * 60_000 })
+    expect(await s.server(ws, frame)).toEqual({ ask: frame.ask, state: 'ended', code: 'outcome_unknown' })
+    expect((await s.view()).last.code).toBe('outcome_unknown')
+    // The version gone back to runs: it was made.
+    await s.health(TO, null)
+    expect((await s.view()).last.code).toBe('marked')
   })
 })
 

@@ -137,6 +137,30 @@ fn an_ask_that_ended_since_it_was_read_is_never_marked() {
     }
 }
 
+/// A till that took its turn while the run waited for a receipt: nothing is marked, and the ask is not taken up, so that a person
+/// can still take it back.
+#[test]
+fn a_till_that_took_its_turn_meanwhile_holds_the_ask() {
+    let in_turn = |mut says: serde_json::Value| {
+        says["api"]["tillTurn"] = serde_json::json!({ "held": true, "installSecsAgo": null });
+        Some(says)
+    };
+    let (_dir, root, open) = back_open();
+    let says = asks("1.1.0", ASK, "1.1.0");
+    let w = Recorded { says_under_the_lock: in_turn(says.clone()), says, service: Some("1.1.0".into()), ..Recorded::on(&root) };
+    assert!(took(&root, &w, Quiet::Idle), "it stands");
+    assert_eq!((state(&root), w.asked().contains(&"take-up".to_string())), (open, false));
+
+    let (_dir, root) = a_pair();
+    watched(&root);
+    let was = state(&root);
+    let mut says = handed_over();
+    says["api"] = asks(NEW, ASK, NEW)["api"].clone();
+    let w = Recorded { says_under_the_lock: in_turn(says.clone()), says, service: Some(NEW.into()), answers: Some(BEFORE.into()), ..shop(&root, &[serves(NEW), serves(BEFORE)]) };
+    assert!(took(&root, &w, Quiet::Idle), "it stands");
+    assert_eq!((state(&root), w.asked().contains(&"take-up".to_string())), (was, false));
+}
+
 /// The command at the server asks nobody: its person is there.
 #[test]
 fn the_command_takes_no_ask_up() {

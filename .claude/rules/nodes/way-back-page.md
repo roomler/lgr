@@ -28,7 +28,15 @@ helper (`way_back_page.rs#wake_due`) → the helper marks it (`page_ask.rs#take`
   run backwards, the clock was set or the computer started again, and the ask has ended: its age is not known. Never by the clock alone.
 - ⚠ **The helper takes the ask up as the last thing before its mark, under the update lock** (`page_ask.rs#stands` → the supervisor's
   `take-up-way-back` → the API's `POST /way-back/take-up`): what the run read of it is up to a minute old. A new place that saves a mark for an
-  ask needs it too. Taken up, no person takes it back; no answer marks nothing. The two exclude each other in one record of the database.
+  ask needs it too. A till's turn is asked about again just before it, so an ask that waits can still be taken back. Taken up, no person takes it back; no answer marks nothing. The two exclude each other in one record of the database.
+- ⚠ **What came of an ask is kept with it, by its name, never by a time** (`install.rs#ask_ended_as` in `last_ask.code`: `marked`, then `not_made` or
+  `returned`): the clock may be set back between, and `returned` and `back_not_made` in the state may be another way back's. A new end of a mark says it there.
+- ⚠ **An ask that was taken up may have been made**: when it ends unheard of, the page says that what came of it is not known (`outcome_unknown`), never
+  that nothing changed. A version from before B48 keeps `asksTaken` and drops `lastAsk`: a name with no word on any ask was made (`heard`).
+- ⚠ **Once the server went back, every organization homed on it gets an audit entry** (`keepWhatCame`: who asked, from which organization, why; ruled
+  2026-12-30), the system's own, since its person is another organization's. In one transaction with what came (`value.last.came`), so once; after the
+  watch, or after the return by itself, and by whichever version's API reads it first. Not for a refusal or a handover that was not made. The page still names nobody to another organization.
+- ⚠ **A standby says no ask** (`unified.ts`): `wayBackWord` writes the end of one, and what came of it, as it is read.
 - ⚠ **What is of the moment leaves the ask standing** (`take_with` answers true: an API that fell silent, a till in its turn, a switch that is
   watched, a lock that is held), and that run looks for no update. What will not pass by itself is refused with a code
   (`install.rs#NotGoneBack`). An error with no code is of the moment: a new refusal in `back_with` or `back_over_with` needs `not_gone_back(code, …)`,
@@ -60,4 +68,8 @@ The path: the yes on the Servers page (`ServerNode.serverAsk`, `cloud-ask.servic
 - ⚠ **A settle is judged by the helper under the update lock** (`page_ask.rs#judged`): the version, that its API serves, the count of ways back, then
   `UpdateState::settle`. Never `helper.rs#settle_with`, which refuses while a helper runs and leads to `settle_missing`.
 - ⚠ **Nothing is taken from, or said to, a link with a clone alarm** (`isTrusted`; `suspended` in `uplink.rs`).
+- ⚠ **An ask that was said to the server ends here as `outcome_unknown`, never as `expired`** (`overBy`): it may have been begun, its answer lost with
+  the link. It is said on past its hour (`ageMs` of an hour at least, so nothing begins for it) until the server's word tells.
+- ⚠ **`keepWhatCame` writes the way back's entries for one asked on lgrai.app too, and never for a settle** (`heard`: a name taken with no word on it means
+  "marked" of a way back alone).
 - What is of the moment is in `PASSES`; a new code that is not there ends the ask.

@@ -9,7 +9,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, DesktopRollout, NodeState, OrgHome } from 'db/models'
+import { AuditLog, DesktopRollout, NodeState, Org, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { askClock, takeUpWayBack, wayBackWord } from 'services/biz/node/way-back-ask.service'
 import { startControlSocket } from '../../../api/src/front/control-socket'
@@ -284,6 +284,95 @@ describe('the way back asked on the server\'s status page (FR-20.152)', () => {
       expect([what, await wayBackWord()]).toEqual([what, null])
       expect([what, (await shown(a.id, admin)).last.code]).toEqual([what, upMin > 60 ? 'expired' : 'clock_changed'])
     }
+  }, 60_000)
+
+  it('is written in the audit log of every organization on the server once it was made: who asked, from where and why', async () => {
+    const a = await org('wb-m')
+    const b = await org('wb-n')
+    const away = await org('wb-o')
+    await OrgHome.collection.updateOne({ orgId: new mongoose.Types.ObjectId(away.id) }, { $set: { home: 'global' } })
+    forgetAllHomes()
+    const admin = await a.token('admin')
+    const made = async () => (await entries()).filter(e => e.entityName !== 'way back to the version before')
+    const under = { ...OPEN, refused: 'under_way', goingBack: { left: '0.1.20', to: '0.1.19', at: '2026-12-30T10:00:00Z' } }
+    const ends = async (code: string, goBack: object) => {
+      supervisorSays(OPEN)
+      expect((await press(a.id, admin)).status).toBe(200)
+      const { ask } = (await wayBackWord())!
+      expect(await takeUpWayBack(ask)).toBe(true)
+      const says = { asksTaken: [ask], last: { ask, at: '2026-12-30T10:00:00Z', code: 'marked' } }
+      supervisorSays({ ...under, ...says })
+      await wayBackWord()
+      supervisorSays({ ...OPEN, ...goBack, ...says, last: { ...says.last, code } })
+      // Two APIs at once, as at a handover.
+      await Promise.all([wayBackWord(), wayBackWord()])
+      await wayBackWord()
+      return ask
+    }
+
+    // Not made: nothing to say to anybody else.
+    await ends('not_made', {})
+    expect(await made()).toHaveLength(0)
+
+    // Marked and under way it is not made yet; then once for each, and not for the one whose home is elsewhere.
+    await ends('marked', { from: '0.1.19', to: null, refused: 'nothing_before' })
+    const first = await made()
+    expect(first.map(e => String(e.orgId)).sort()).toEqual([a.id, b.id].sort())
+    for (const e of first) {
+      expect(e).toMatchObject({ action: 'update', module: 'admin', entityType: 'server', entityId: NODE, entityName: 'the server went back to the version before', actor: { kind: 'system', name: 'way-back' } })
+      expect(e.userId).toBeUndefined()
+      expect(e.changes!.map((c: any) => [c.field, c.oldValue, c.newValue])).toEqual([
+        ['version', '0.1.20', '0.1.19'], ['askedBy', null, expect.stringMatching(/\S/)], ['askedFromOrg', null, (await Org.findById(a.id).lean())!.name], ['reason', null, 'A wrong total on every receipt'],
+      ])
+    }
+    // The page itself still names nobody to another organization.
+    expect(Object.keys((await shown(b.id, await b.token('admin'))).last).sort()).toEqual(['askedAt', 'at', 'code', 'from', 'to'])
+
+    // Made, and returned from by itself.
+    await ends('returned', {})
+    expect((await made()).slice(2).map(e => e.entityName)).toEqual(Array(2).fill('the server went back to the version before, and returned by itself'))
+  }, 60_000)
+
+  it('says what came of one that was begun, by the helper\'s word or by what it left, and never that nothing changed', async () => {
+    const a = await org('wb-p')
+    const admin = await a.token('admin')
+    const begun = async () => {
+      clockAt(0)
+      supervisorSays(OPEN)
+      expect((await press(a.id, admin)).status).toBe(200)
+      const { ask } = (await wayBackWord())!
+      expect(await takeUpWayBack(ask)).toBe(true)
+      return ask
+    }
+    const code = async () => (await shown(a.id, admin)).last?.code
+
+    // The API ended for the restart before the status named the ask, and the version gone back to had no such page: a week later
+    // a supervisor that says nothing of it, or whose record of the names is gone.
+    const lost = await begun()
+    clockAt(7 * 24 * 60)
+    supervisorSays(null)
+    expect(await code()).toBe('outcome_unknown')
+    expect(await entries()).toHaveLength(1)
+    supervisorSays({ ...OPEN, from: '0.1.21' })
+    expect(await code()).toBe('outcome_unknown')
+    // Its name is there, beside the word on another ask: what came of this one is lost.
+    supervisorSays({ ...OPEN, from: '0.1.21', asksTaken: [lost, 'another-ask'], last: { ask: 'another-ask', at: '2026-12-30T10:00:00Z', code: 'in_flight' } })
+    await wayBackWord()
+    expect(await code()).toBe('outcome_unknown')
+    // Its name is there and no word on any ask: the version gone back to wrote that record, so it ran.
+    supervisorSays({ ...OPEN, from: '0.1.21', asksTaken: [lost] })
+    await wayBackWord()
+    expect(await code()).toBe('marked')
+    expect(await entries()).toHaveLength(2)
+
+    // What was told once stays, whatever the record of the updates keeps of it later.
+    const not = await begun()
+    supervisorSays({ ...OPEN, asksTaken: [not], last: { ask: not, at: '2026-12-30T10:00:00Z', code: 'not_made' } })
+    await wayBackWord()
+    supervisorSays({ ...OPEN, asksTaken: [not] })
+    expect(await code()).toBe('not_made')
+    expect(await wayBackWord()).toBeNull()
+    expect(await entries()).toHaveLength(3)
   }, 60_000)
 
   it('is taken up over the control socket, and what cannot be read is no answer', async () => {

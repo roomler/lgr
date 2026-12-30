@@ -801,6 +801,7 @@ impl UpdateState {
         s.failed.retain(|f| f.version != mark.left);
         s.ways_back = s.ways_back.saturating_sub(1);
         s.back_not_made = Some(BackNotMade { asked_at: mark.at, to: mark.to.clone(), ..not });
+        s.ask_ended_as(mark, ASK_NOT_MADE);
         s
     }
 
@@ -960,7 +961,7 @@ pub struct AskAnswered {
     pub ask: String,
     /// Unix seconds. Of an ask that was marked, the mark's own ([`GoingBack::at`]), by which [`BackNotMade::asked_at`] is its.
     pub at: i64,
-    /// [`ASK_MARKED`], or why nothing was marked ([`NotGoneBack::code`]).
+    /// [`ASK_MARKED`], what came of that mark ([`ASK_NOT_MADE`], [`ASK_RETURNED`]), or why nothing was marked ([`NotGoneBack::code`]).
     pub code: String,
     /// The refusal in full, for whoever reads the update state; the page has its own words for the code.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -975,6 +976,12 @@ pub const ASK_MARKED: &str = "marked";
 
 /// FR-20.153: the ask was a settle, and the version is settled by it.
 pub const ASK_SETTLED: &str = "settled_now";
+
+/// It was marked, and its handover was not made.
+pub const ASK_NOT_MADE: &str = "not_made";
+
+/// It was marked and made, and the server returned by itself.
+pub const ASK_RETURNED: &str = "returned";
 
 /// Why a person's way back is not made, at whichever door it was asked: the code the server's page has words for, and the
 /// sentence the command says.
@@ -1574,6 +1581,7 @@ impl UpdateState {
         s.failed.retain(|f| f.version != mark.left);
         let unconfirmed = mark.over.is_some();
         s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, unconfirmed, restarted_at: now, ..Default::default() });
+        s.ask_ended_as(mark, ASK_RETURNED);
         s
     }
 
@@ -1738,6 +1746,14 @@ impl UpdateState {
         s.take_ask(ask);
         s.last_ask = Some(AskAnswered { ask: ask.into(), at: now, code: code.into(), said });
         s
+    }
+
+    /// What came of the way back `mark`, kept with the ask that it answers. ⚠ By the ask's name, never by a time: the clock may be
+    /// set back between a mark and its end, and what came of another person's way back later is not this one's.
+    fn ask_ended_as(&mut self, mark: &GoingBack, code: &str) {
+        if let Some(last) = self.last_ask.as_mut().filter(|l| mark.ask.as_ref() == Some(&l.ask)) {
+            last.code = code.into();
+        }
     }
 
     fn take_ask(&mut self, ask: &str) {

@@ -68,14 +68,23 @@ pub(super) fn take_up_at(endpoint: &str, ask: &str) -> Option<bool> {
 
 /// ⚠ Under the update lock, as the last thing before the mark is saved: what this run read of the ask may be a minute old, and
 /// the wait for a receipt is as long. False: it was taken back, or its hour is over, and nothing is marked. A command's is
-/// nobody's to take back. No answer is of the moment: nothing is marked, and the ask is tried again while it stands.
+/// nobody's to take back. No answer is of the moment: nothing is marked, and the ask is tried again while it stands. A till that
+/// took its turn since then is too, and is asked about first: an ask that waits for it can still be taken back.
 pub(super) fn stands(world: &dyn World, ask: Option<&str>) -> Result<bool> {
     let Some(ask) = ask else { return Ok(true) };
+    if a_till_is_in_its_turn(&world.says()["api"]) {
+        tracing::info!(%ask, "a till took its turn while the way back asked on the server's page waited: nothing is marked, and it is tried again");
+        return Ok(false);
+    }
     let stands = world.take_up(ask).context("not gone back: the API does not say whether the ask still stands")?;
     if !stands {
         tracing::warn!(%ask, "the way back asked on the server's page was taken back or has ended since this run read it: nothing is marked");
     }
     Ok(stands)
+}
+
+fn a_till_is_in_its_turn(api: &serde_json::Value) -> bool {
+    crate::updates::till_turn_from(api).is_some_and(|t| t.holds())
 }
 
 impl PageAsk {
@@ -162,7 +171,7 @@ pub(super) fn take_with(root: &Root, world: &dyn World, wait: &mut dyn FnMut() -
         return refuse(root, &asked, now, &why);
     }
     // A till that began its install since the page was asked: its check would meet a server that is away.
-    if crate::updates::till_turn_from(&says["api"]).is_some_and(|t| t.holds()) {
+    if a_till_is_in_its_turn(&says["api"]) {
         return Ok(true);
     }
     // The page's yes was to the way back it described. ⚠ There is no one to ask the second question, whether to go on over an API

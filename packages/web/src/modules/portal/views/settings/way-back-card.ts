@@ -56,13 +56,15 @@ export function wayBackSays(w: WayBack, t: Translate) {
   const can = !now && !w.refused && !!w.from && !!w.to
   let came = ''
   if (last && !goingBack && last.kind === 'settle') {
-    came = last.code === 'settled_now' ? t('serverStatus.wayBack.cloud.settleMade', versions(last)) : t('serverStatus.wayBack.cloud.settleNot', { ...versions(last), why: wayBackWhy(last.code, t) })
+    came = last.code === 'settled_now' ? t('serverStatus.wayBack.cloud.settleMade', versions(last)) : last.code === 'outcome_unknown' || last.code === 'taken' ? t('serverStatus.wayBack.cloud.settleUnknown', versions(last)) : t('serverStatus.wayBack.cloud.settleNot', { ...versions(last), why: wayBackWhy(last.code, t) })
   } else if (last && !goingBack) {
     came = last.code === 'marked'
       ? t('serverStatus.wayBack.lastMade', versions(last))
       : last.code === 'returned'
         ? t('serverStatus.wayBack.lastReturned', versions(last))
-        : t('serverStatus.wayBack.lastNot', { when: formatDateTime(last.askedAt), why: wayBackWhy(last.code, t) })
+        : last.code === 'outcome_unknown'
+          ? t('serverStatus.wayBack.lastUnknown', versions(last))
+          : t('serverStatus.wayBack.lastNot', { when: formatDateTime(last.askedAt), why: wayBackWhy(last.code, t) })
   }
   const heard = !goingBack && asked && onCloud(w) && !asked.takenUp
     ? asked.takingBack ? t('serverStatus.wayBack.cloud.takingBack') : !asked.heard ? t('serverStatus.wayBack.cloud.notHeard') : asked.heard.state === 'waits' ? t('serverStatus.wayBack.cloud.waits', { why: wayBackWhy(asked.heard.code, t) }) : ''
@@ -93,6 +95,8 @@ export function wayBackBefore(w: WayBack, t: Translate): string[] {
   return [
     t('serverStatus.wayBack.nothingLost'),
     t(w.by === 'handover' ? 'serverStatus.wayBack.gapHandover' : 'serverStatus.wayBack.gapRestart'),
+    // A handover waits for a backup, or is called off by it; a restart cuts it.
+    ...(w.by === 'handover' ? [] : [t('serverStatus.wayBack.backup')]),
     t('serverStatus.wayBack.tills', v),
     t('serverStatus.wayBack.after', v),
     t('serverStatus.wayBack.whole'),

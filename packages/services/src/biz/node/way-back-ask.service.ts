@@ -14,17 +14,18 @@
  * FR-20.153 (B48 step 2): an ask from the server's page on lgrai.app, the way back or the settle, comes down the link and is the
  * same record ([`cloudAsk`]), so it ends, is taken up and is taken back as one of this page is.
  *
- * ⚠ One server may hold several organizations, and goes back for all of them: whoever asked, and why, is shown to that
- * person's organization alone.
+ * ⚠ One server may hold several organizations, and goes back for all of them: the page shows whoever asked, and why, to that
+ * person's organization alone. Once the server went back, the audit log of each of them says it ([`keepWhatCame`]).
  */
 import { randomUUID } from 'node:crypto'
 import { uptime } from 'node:os'
 import { nodeRole } from 'config'
 import { mongoose } from 'db/connection'
-import { NodeState, OrgHome } from 'db/models'
-import { thisNode } from 'db/home/home'
-import { insertAuditEntries } from '../audit-log.service.js'
+import { NodeState, Org, OrgHome } from 'db/models'
+import { homeScope, thisNode } from 'db/home/home'
+import { insertAuditEntries, systemActor } from '../audit-log.service.js'
 import { tillTurnForGate } from '../desktop/till-turn-gate.service.js'
+import { logger } from '../../logger/logger.js'
 import { readSupervisor, supervisorFresh } from './supervisor-status.js'
 
 export const WAY_BACK_KEY = 'wayBackAsk'
@@ -53,7 +54,12 @@ export interface WayBackAsk {
   takenUpAt?: Date
   /** It ended with nothing made of it. */
   ended?: { why: string; at: Date; name?: string }
+  /** What the helper made of it, kept once it is over ([`keepWhatCame`]). */
+  came?: Came
 }
+
+/** What came of an ask, by its code. */
+interface Came { at: Date | string | null; code: string }
 
 /** How long an ask stands. */
 export const WAY_BACK_STANDS_MS = 60 * 60_000
@@ -91,13 +97,64 @@ async function standing(sup: any): Promise<{ open: WayBackAsk | null; last: WayB
   const why = taken ? null : endOf(open)
   if (!taken && !why) return { open, last: value.last ?? null }
   const last: WayBackAsk = why ? { ...open, ended: { why, at: new Date(askClock.now()) } } : open
-  await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': open.ask }, { $set: { 'value.open': null, 'value.last': last }, ...(why ? remember(open.ask, why) : {}) })
+  await NodeState.updateOne({ '_id': WAY_BACK_KEY, 'value.open.ask': open.ask }, { $set: { 'value.open': null, 'value.last': last }, ...(why ? remember(open.ask, open.takenUpAt ? 'outcome_unknown' : why) : {}) })
   return { open: null, last }
 }
 
 /** The names of the asks that ended with nothing made, and why: a copy lgrai.app still says is never live again. */
 const ENDED_KEPT = 20
 const remember = (ask: string, code: string) => ({ $push: { 'value.ended': { $each: [{ ask, code }], $slice: -ENDED_KEPT } } })
+
+/**
+ * What the supervisor's status says the helper made of an ask, or null. ⚠ One that was taken up, whose name is kept while no
+ * ask has a word any more, was made: the helper writes both at once, and only a version from before that word writes the
+ * record without it. So the version gone back to ran.
+ */
+function heard(ask: WayBackAsk, sup: any): Came | null {
+  const g = sup?.goBack
+  if (g?.last?.ask === ask.ask) return { at: g.last.at ?? null, code: String(g.last.code ?? '') }
+  // Never a settle, with which no server goes back.
+  return ask.kind !== 'settle' && ask.takenUpAt && !g?.last && Array.isArray(g?.asksTaken) && g.asksTaken.includes(ask.ask) ? { at: ask.takenUpAt, code: 'marked' } : null
+}
+
+/**
+ * What came of the last ask, kept with it once it is over: the record of the updates may lose it later. When the server went
+ * back, each organization homed here gets an entry in its audit log in the same transaction: who asked, from which organization
+ * and why, since the server went back for all of them. ⚠ The system's entry: the person is another organization's.
+ */
+async function keepWhatCame(last: WayBackAsk | null, sup: any): Promise<void> {
+  // Marked, it is not made until its watch has ended.
+  if (!last || last.came || sup?.goBack?.goingBack) return
+  const came = heard(last, sup)
+  if (!came) return
+  const went = last.kind !== 'settle' && (came.code === 'marked' || came.code === 'returned')
+  const orgs = went ? await OrgHome.find(await homeScope(), { orgId: 1 }).lean() : []
+  const from = went ? await Org.findOne({ _id: last.orgId }, { name: 1 }).lean() : null
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      const { modifiedCount } = await NodeState.updateOne(
+        { '_id': WAY_BACK_KEY, 'value.last.ask': last.ask, 'value.last.came': { $exists: false } },
+        { $set: { 'value.last.came': came } },
+        { session },
+      )
+      if (!modifiedCount) return
+      await insertAuditEntries(orgs.map(o => ({
+        orgId: String(o.orgId), actor: systemActor('way-back'), action: 'update', module: 'admin', entityType: 'server', entityId: thisNode(),
+        entityName: `the server went back to the version before${came.code === 'returned' ? ', and returned by itself' : ''}`,
+        changes: [
+          { field: 'version', oldValue: last.from, newValue: last.to },
+          { field: 'askedBy', oldValue: null, newValue: last.name },
+          { field: 'askedFromOrg', oldValue: null, newValue: from?.name ?? last.orgId },
+          { field: 'reason', oldValue: null, newValue: last.reason },
+          ...(last.cloud ? [{ field: 'askedFrom', oldValue: null, newValue: 'lgrai.app' }] : []),
+        ],
+      })), session)
+    })
+  } finally {
+    await session.endSession()
+  }
+}
 
 /**
  * The helper takes the ask up, right before it marks it: false when it does not stand any more. From here on no person takes it
@@ -112,7 +169,11 @@ export async function takeUpWayBack(ask: string): Promise<boolean> {
 
 /** What the API's status says of it, to the supervisor. */
 export async function wayBackWord(): Promise<{ ask: string; from: string; by: string; reason: string; cloud?: true } | null> {
-  const open = await openAsk()
+  if (nodeRole() !== 'master') return null
+  const sup = await readSupervisor()
+  const { open, last } = await standing(sup)
+  // The supervisor asks every few seconds: what could not be written now is written then.
+  await keepWhatCame(last, sup).catch((e: unknown) => logger.error({ err: e instanceof Error ? e.message : String(e) }, 'What came of the way back asked on the page could not be written: it is tried again'))
   return open && open.kind !== 'settle' ? { ask: open.ask, from: open.from, by: open.name, reason: open.reason, ...(open.cloud ? { cloud: true as const } : {}) } : null
 }
 
@@ -145,8 +206,10 @@ export async function wayBackView(orgId: string, sup: any, now = Date.now()) {
   const settling = held.open?.kind === 'settle'
   const [open, last] = [settling ? null : held.open, held.last?.kind === 'settle' ? null : held.last]
   const g = sup?.goBack ?? {}
-  // What came of the last one: by the helper's word on that very ask, or by its end with nothing made of it.
-  const came = last && g.last?.ask === last.ask ? { at: g.last.at ?? null, code: String(g.last.code ?? '') } : last?.ended ? { at: last.ended.at, code: last.ended.why } : null
+  // What came of the last one: by the helper's word on that very ask, or by its end. ⚠ One that was taken up may have been made,
+  // so its end alone never says that nothing changed.
+  const ended = last?.ended && { at: last.ended.at, code: last.takenUpAt ? 'outcome_unknown' : last.ended.why }
+  const came: Came | null = last && (last.came ?? heard(last, sup) ?? ended ?? null)
   const said = (a: WayBackAsk | null) => a && { from: a.from, to: a.to, askedAt: a.askedAt, ...(a.orgId === orgId ? { by: a.name, reason: a.reason } : {}) }
   return {
     from: g.from ?? null,
@@ -196,7 +259,7 @@ type Who = { userId: string; operatorCode?: string } | { cloud: NonNullable<WayB
 
 /** Who, for the audit log. ⚠ A person of lgrai.app by what it says of them: their id is never written as if it were a user's here. */
 const actorOf = (who: Who) => ('cloud' in who
-  ? { by: { actor: { kind: 'system' as const, name: 'lgrai.app' } }, asked: [{ field: 'askedFrom', oldValue: null, newValue: 'lgrai.app' }, { field: 'askedBy', oldValue: null, newValue: { name: who.cloud.name, email: who.cloud.email, lgraiId: who.cloud.id } }] }
+  ? { by: { actor: { kind: 'system' as const, name: 'lgrai.app' } }, asked: [{ field: 'askedFrom', oldValue: null, newValue: 'lgrai.app' }, { field: 'askedBy', oldValue: null, newValue: [who.cloud.name, who.cloud.email, `lgrai.app ${who.cloud.id}`].filter(Boolean).join(', ') }] }
   : { by: who, asked: [] })
 
 /** The ask and its audit entry, or neither. False: another stands. */
@@ -286,7 +349,7 @@ export async function cloudAsk(frame: any): Promise<CloudAnswer | null> {
     if (await takeBack(open, who.name, { cloud: who })) return { ask, state: 'ended', code: 'taken_back' }
     return { ask, state: 'stands' }
   }
-  if (last?.ask === ask && !last.ended) return { ask, state: 'taken' }
+  if (last?.ask === ask && (last.came || !last.ended)) return { ask, state: 'taken', ...(last.came ? { code: last.came.code } : {}) }
   const before = ((await NodeState.findById(WAY_BACK_KEY).lean())?.value as { ended?: Array<{ ask: string; code: string }> } | undefined)?.ended?.find(e => e.ask === ask)?.code
   if (before) return { ask, state: 'ended', code: before }
   const end = async (code: string): Promise<CloudAnswer> => {

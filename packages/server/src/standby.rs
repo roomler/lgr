@@ -734,6 +734,8 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
     begins()
     return Response.json({ serving: true, version: e.LGR_SERVER_VERSION })
   }
+  // The asks that stand still (FR-20.152); untold, it cannot read them.
+  if (path === '/way-back/take-up' && r.method === 'POST') return t.standing ? Response.json({ stands: t.standing.includes(new URLSearchParams(search).get('ask')) }) : new Response('{}', { status: 500 })
   if (path === '/replication/page') return new Response(null, { status: 204 })
   if (path === '/migrations/release') return Response.json({ released: true, held: [] })
   return Response.json({ ok: true, uptimeSecs: 1, pid: process.pid, as: [e.LGR_SERVER_VERSION, e.LGR_API_MODE ?? null, e.LGR_MIGRATIONS_CONTRACT ?? null], migrations: { failedVersions: existsSync('failed.txt') ? readFileSync('failed.txt', 'utf8').split(',') : [] }, ...(serves ? {} : { standby: { ...said, phase: t.serve === 'steps' ? 'steps' : said.phase } }) })

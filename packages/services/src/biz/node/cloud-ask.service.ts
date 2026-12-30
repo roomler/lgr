@@ -33,6 +33,8 @@ export interface CloudServerAsk {
   askedAt: Date
   /** Its audit entry is written: only then is it said to the server. */
   ready?: boolean
+  /** It was said to the server: only its own word tells then whether it began. */
+  said?: boolean
   takeBack?: Person & { at: Date }
   /** The server's last word on it. */
   heard?: { state: string; code?: string; at: Date }
@@ -45,13 +47,17 @@ export const cloudAskClock = { now: () => Date.now() }
 
 const ageOf = (a: CloudServerAsk) => cloudAskClock.now() - new Date(a.askedAt).getTime()
 
+/** The version it goes back to has run since it was asked. */
+const ranAfter = (n: any, a: CloudServerAsk) => a.kind === 'way-back' && n.health?.versions?.app === a.to && new Date(n.health.at).getTime() > new Date(a.askedAt).getTime()
+
 /** How the ask is over, by the server's health or by its age; null while it stands. */
 function overBy(n: any, a: CloudServerAsk): string | null {
   const h = n.health
   if (h?.goBack?.last?.ask === a.ask) return 'taken'
-  if (a.kind === 'way-back' && h?.versions?.app === a.to && new Date(h.at).getTime() > new Date(a.askedAt).getTime()) return 'taken'
+  if (ranAfter(n, a)) return 'taken'
   const age = ageOf(a)
-  return age >= WAY_BACK_STANDS_MS ? 'expired' : age < -2 * 60_000 ? 'clock_changed' : null
+  // ⚠ Never "nothing was changed" of one the server may have begun: its answer may be lost with the link.
+  return age >= WAY_BACK_STANDS_MS ? (a.said ? 'outcome_unknown' : 'expired') : age < -2 * 60_000 ? 'clock_changed' : null
 }
 
 /** The node's ask that stands and its last one, ended first when it is over. */
@@ -90,6 +96,8 @@ export async function cloudAskView(orgId: string, n: any) {
   const said = (a: CloudServerAsk) => ({ kind: a.kind, from: a.from, to: a.to, askedAt: a.askedAt, ...(a.orgId === orgId ? { by: a.by.name, reason: a.reason } : {}) })
   const came = (a: CloudServerAsk) => {
     if (g.last?.ask === a.ask) return String(g.last.code)
+    if (a.ended!.why === 'outcome_unknown' && ranAfter(n, a)) return 'marked'
+    if (a.ended!.why === 'never_known') return 'outcome_unknown'
     if (a.ended!.why !== 'taken') return a.ended!.why
     return a.heard?.code ?? (a.kind === 'way-back' && n.health?.versions?.app === a.to ? 'marked' : 'taken')
   }
@@ -178,18 +186,21 @@ export async function takeBackServerAsk(orgId: string, nodeId: string, ask: stri
   return true
 }
 
-/** The message for the server, or null when nothing stands. `ageMs`: its age by this clock, since the server's may be hours off. */
+/** The message for the server, or null when nothing stands. One that is over here with its outcome not known is said on, past its hour
+ * so that the server begins nothing for it, until the server says what came of it. `ageMs`: its age by this clock, since the server's may be hours off. */
 export async function serverAskFrame(nodeId: string): Promise<Record<string, unknown> | null> {
   const n: any = await ServerNode.findOne({ _id: nodeId, status: 'active' }, { serverAsk: 1, health: 1, orgIds: 1 }).lean()
-  if (!n?.serverAsk?.open) return null
-  const { open } = await standing(n)
-  if (!open?.ready) return null
+  if (!n?.serverAsk) return null
+  const { open: stands, last } = await standing(n)
+  const open = stands?.ready ? stands : !stands && last?.ended?.why === 'outcome_unknown' ? last : null
+  if (!open) return null
   if (!(n.orgIds ?? []).some((o: unknown) => String(o) === open.orgId)) {
-    await end(nodeId, open, 'elsewhere')
+    if (!open.ended) await end(nodeId, open, 'elsewhere')
     return null
   }
+  if (!open.said) await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.open.ask': open.ask }, { $set: { 'serverAsk.open.said': true } })
   return {
-    t: 'server-ask', kind: open.kind, ask: open.ask, orgId: open.orgId, from: open.from, to: open.to, ageMs: Math.max(0, ageOf(open)), by: open.by, reason: open.reason,
+    t: 'server-ask', kind: open.kind, ask: open.ask, orgId: open.orgId, from: open.from, to: open.to, ageMs: Math.max(open.ended ? WAY_BACK_STANDS_MS : 0, ageOf(open)), by: open.by, reason: open.reason,
     ...(open.kind === 'settle' ? { waysBack: open.waysBack } : {}), ...(open.takeBack ? { takeBack: { id: open.takeBack.id, name: open.takeBack.name, email: open.takeBack.email } } : {}),
   }
 }
@@ -202,7 +213,11 @@ export async function serverAskHeard(nodeId: string, msg: any): Promise<void> {
   const heard = { state, ...(code ? { code } : {}), at: new Date(cloudAskClock.now()) }
   const n: any = await ServerNode.findOneAndUpdate({ '_id': nodeId, 'serverAsk.open.ask': msg.ask }, { $set: { 'serverAsk.open.heard': heard } }, { returnDocument: 'after', projection: { serverAsk: 1 } }).lean()
   const open = n?.serverAsk?.open
-  if (open && (state === 'taken' || state === 'ended')) await end(nodeId, open, state === 'taken' ? 'taken' : code ?? 'not_known')
+  if (state !== 'taken' && state !== 'ended') return
+  const why = state === 'taken' ? 'taken' : code ?? 'not_known'
+  if (open) await end(nodeId, open, why)
+  // Over here before its word came. One the server itself cannot tell of is said no more.
+  else await ServerNode.updateOne({ '_id': nodeId, 'serverAsk.last.ask': msg.ask, 'serverAsk.last.ended.why': 'outcome_unknown' }, { $set: { 'serverAsk.last.heard': heard, 'serverAsk.last.ended.why': why === 'outcome_unknown' ? 'never_known' : why } })
 }
 
 /**
