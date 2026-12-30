@@ -21,12 +21,12 @@ const RECORDED = {
   /** What the API answers on its control socket. */
   answered: [
     'GET /fiscal', 'GET /moves', 'GET /replication', 'GET /setup', 'GET /status', 'GET /work', 'POST /backup', 'POST /backup/room', 'POST /drain', 'POST /drain/end',
-    'POST /migrations/release', 'POST /replication/blob', 'POST /replication/page', 'POST /replication/resend', 'POST /serve', 'POST /stop',
+    'POST /migrations/release', 'POST /replication/blob', 'POST /replication/page', 'POST /replication/resend', 'POST /serve', 'POST /stop', 'POST /way-back/take-up',
   ],
   /** What the supervisor asks there, with the words of the question. */
   asked: [
     '/backup', '/backup/room?peak={peak}&stays={stays}', '/backup?byHand=1', '/drain', '/drain/end', '/fiscal', '/migrations/release', '/moves', '/replication/blob', '/replication/page', '/replication/resend',
-    '/serve?gone={}', '/setup', '/status', '/stop', '/stop?onlyIfIdle=1', '/work',
+    '/serve?gone={}', '/setup', '/status', '/stop', '/stop?onlyIfIdle=1', '/way-back/take-up?ask={ask}', '/work',
   ],
   /** What the supervisor puts into the environment of the API. */
   told: [
@@ -52,7 +52,7 @@ const sorted = (words: string[]) => [...new Set(words)].sort()
 function talk() {
   const answered = sorted(found(readFileSync(join(ROOT, 'packages/api/src/front/control-socket.ts'), 'utf8'), /request\.method === '(GET|POST)' && pathname === '([^']+)'/g))
   const routes = new Set(answered.map(a => a.split(' ')[1]))
-  const asked = ['child', 'handover', 'migration_hold', 'night_restart', 'replication', 'setup', 'standby', 'supervisor', 'updates']
+  const asked = ['child', 'handover', 'migration_hold', 'night_restart', 'replication', 'setup', 'standby', 'supervisor', 'updates', 'way_back_page']
     .flatMap(f => found(rust(f), /"(\/[a-z][^"\s]*)"/g))
     .filter(p => routes.has(p.split('?')[0]))
   // The names given as constants, by their values.
