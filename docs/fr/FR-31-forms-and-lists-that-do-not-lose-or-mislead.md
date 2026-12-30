@@ -318,7 +318,8 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - The keyboard grid of the document line table works as before: its e2e tests pass unmodified.
 - The count of raw number inputs in UI source only goes down.
 - Thousands apart are read in every number field, the price's list and the tax rate (#1882): by both signs („1.234,50", „1,234.50"), or by a space or an apostrophe between groups of three. „1.234" and „1,234" alone are 1.234.
-- A text that is no figure („3,,50") stays in a `DecimalField`, the price's list and the tax rate, and is marked. Save, Confirm and the sale do not run, and name the line and the field. An empty field does what it did.
+- A text that is no figure („3,,50") stays in a `DecimalField`, the price's list and the tax rate, and is marked. Save, Confirm and the sale do not run, and name the line and the field; nor does a Print that makes a delivery. An empty field does what it did.
+- What a field shows is what the cart or the document holds and what is stored, whatever was typed and taken back on the way (#1882).
 
 **FR-31.17 — No browser dialogs (MUST).** The three actions of §1.8 ask through the app's dialog, whose buttons name the action in the session's language. UI source calls no `confirm`, `alert` or `prompt` of the browser.
 

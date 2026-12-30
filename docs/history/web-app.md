@@ -441,4 +441,10 @@ never applied (`tryRestore` runs on mount).
 - Not marked: the number fields that are no `DecimalField` (a payment's amount, an order tree's quantities, the count of the
   till's cash, accounting, payroll). They show what they hold, and the browser takes no second sign there. A letter typed
   goes into no number field, as before.
-- Tests: `unit/price-precision.test.ts`, `e2e/typed-figures.spec.ts` (run in both number formats of Chromium).
+- The till's cart takes a quantity and a discount at the field's `change`. A browser sends none when a Backspace brings back
+  the text a script put in, and `DecimalField` puts one in for a second sign: „3,5," and a Backspace showed 3.5 and sold 1.
+  The field sends the `change` that did not come. The same for a bill's price and the article's buying price beside it.
+- The Print dialog's new delivery was made with the old quantity over a marked one: Print asks `figuresRead()` too.
+- Tests: `unit/price-precision.test.ts`, `e2e/typed-figures.spec.ts`, and `e2e/typed-figures-agree.spec.ts`: random texts typed
+  key by key, with corrections, in the till and every document; what is shown, held and stored must be one figure
+  (`FIGURES=300` for a long run). All run in both number formats of Chromium.

@@ -132,7 +132,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `prompt(` of the browser, and on a new raw `type="number"` input: a figure is a `DecimalField`, which takes a comma.
 - ⚠ **A typed text that is no figure is never replaced in silence** (#1882; the reader, `config/price-precision#readFigure`:
   null for nothing, NaN for „3,,50"). `DecimalField`, `PriceCombobox` and `TaxRateCombobox` keep it, marked. `EntityFormShell`
-  and `useAfterScans` do not run an action over one; a dialog or a page with its own button asks
+  and `useAfterScans` do not run an action over one; a dialog (the Print dialog's new delivery too) or a page with its own button asks
   `if (!figuresRead()) return` first (`ui-shared/composables/typed-figures.ts#useFigures`).
 
 - **A list keeps its place** (FR-31.18): every list on `usePaginatedTable` passes `urlSync: true`, and each filter a

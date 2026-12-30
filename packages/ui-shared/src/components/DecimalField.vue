@@ -11,6 +11,7 @@
     @update:model-value="onType"
     @update:focused="onFocused"
     @beforeinput="onBeforeinput"
+    @input="onInput"
     @change="onChange"
   />
 </template>
@@ -41,6 +42,8 @@ import { decimalFieldText } from './decimal-field-text'
  *   - Both signs, or a space or an apostrophe between thousands, are read too: „1 234,50" and „1.234,50" are 1234.5. A
  *     text that is no figure („3,,50") stays, is marked once the field is left, and stops the form's actions (#1882,
  *     `typed-figures.ts`): the model keeps what it held, and nothing is emitted for it. A letter typed goes in nowhere.
+ *   - ⚠ A figure typed reaches who reads it at `change` too (the till's cart), and no later than the field is left: a
+ *     browser sends none when the last key brings back the text a script put in („3,5," and a Backspace; the till sold 1).
  *   - No spin buttons, so the mouse wheel over a focused field changes nothing (the style below).
  *   - An emptied field is 0, and says so with `cleared` too: a parent for which an empty field means "no figure" (a
  *     goods receipt's product column, where a blank changes nothing on the article) takes that instead. Left, the
@@ -76,6 +79,8 @@ function atRest(value: unknown, decimals: number): string {
 const text = ref(atRest(props.modelValue, props.decimals))
 /** The figure the text stands for: what was typed last, or what the parent last handed in. */
 let held = roundTo(props.modelValue, props.decimals)
+/** The figure a listener to `change` knows: the one handed in, or the one last entered. */
+let told = held
 /** The person has typed since the field took focus. */
 let typing = false
 /** The field has the focus: a figure handed in is shown plain, and padded once the field is left (#1260). */
@@ -85,7 +90,7 @@ watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => 
   const next = roundTo(value, decimals)
   // The parent handing back the figure just typed is no reason to rewrite the text under the cursor.
   if (typing && next === held) return
-  held = next
+  held = told = next
   wrong.clear()
   asText.value = false
   text.value = decimalFieldText(value, decimals, { minDecimals: props.minDecimals, focused })
@@ -93,15 +98,22 @@ watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => 
 
 const input = () => field.value?.$el?.querySelector('input') ?? null
 /** What stands in the field is no figure (#1882): it stays, the model keeps what it held, and nothing is saved with it. */
-const wrong = useTypedText(() => field.value?.$el)
+const wrong = useTypedText(() => field.value?.$el, tell)
 /** The field shows a text a number field cannot: „1 234,50", „3,,50". It takes text until it holds a figure and is left. */
 const asText = ref(false)
 /** The sign in the field was typed as a comma, and stands there as a point. */
 let comma = false
 let inserting = false
+let heard = false
+
+/** A number field that cannot read its text gives '' for it, and the `v-text-field` says nothing of '' after '': „2-" and „2-1". */
+function onInput(e: Event) {
+  if (!heard && !(e.target as HTMLInputElement).value) onType('')
+  heard = false
+}
 
 function onType(value: unknown) {
-  typing = true
+  heard = typing = true
   text.value = value === null || value === undefined ? '' : String(value)
   const el = input()
   // „-", „1e", and where decimals are written with a comma „12.": the browser gives no text for what it cannot read.
@@ -150,7 +162,7 @@ function onBeforeinput(e: InputEvent) {
     asText.value = false
     comma = false
     el.type = 'number'
-    el.value = ''
+    el.value = text.value = ''
     // What the field cannot take alone is read below; the rest the browser puts in, over nothing.
   }
   const key = typed.length === 1
@@ -184,8 +196,17 @@ function showText(el: HTMLInputElement, { before, picked, after }: ReturnType<ty
 
 /** Entered. A parent that takes the figure from this event (the till's cart) reads it off the field: never a text. */
 function onChange(e: Event) {
-  if (wrong.text.value) e.stopImmediatePropagation()
-  else takeNumber(input())
+  if (wrong.text.value) return e.stopImmediatePropagation()
+  told = held
+  const el = input()
+  takeNumber(el)
+  // „12." where decimals are written with a comma: the field shows it, and gives nothing for it.
+  if (el?.validity.badInput) el.value = text.value = formatUpTo(held, props.decimals)
+}
+
+/** The figure typed is entered, if the browser did not say so. */
+function tell() {
+  if (!wrong.text.value && held !== told) input()?.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 function onFocused(isFocused: boolean) {
@@ -201,6 +222,7 @@ function onFocused(isFocused: boolean) {
     return
   }
   takeNumber(input())
+  tell()
   // Left: padded at rest, what was typed and a figure handed in while it had the focus alike. A parent that took the
   // emptied field as no figure holds none: the field shows that, not a 0 nobody will store.
   text.value = isBlank(props.modelValue) ? '' : atRest(held, props.decimals)

@@ -1,7 +1,9 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { activeContact, apiGet, apiLogin, apiPost } from './helpers/api'
+import { activeContact, apiDelete, apiGet, apiLogin, apiPost } from './helpers/api'
+import { draftBill } from './helpers/bills'
 import { closeTillSession, openTillSession, ownCashier, tillCatalog } from './helpers/cash-register'
+import { printDialog } from './helpers/form-action-bars'
 import { FORMS, open, search } from './helpers/scanner'
 
 /**
@@ -172,4 +174,148 @@ test('a plain number field, as a payment\'s amount is, reads „1.234,50" as it 
       expect.soft(Number(await plain.inputValue()), `„${text}" ${how}`).toBe(value)
     }
   }
+})
+
+/** „3,5," and a Backspace, key by key: the field goes over to text for the second sign, and back. */
+async function corrected(page: Page, field: Locator) {
+  await field.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  for (const key of ['3', ',', '5', ',', 'Backspace']) await page.keyboard.press(key)
+}
+
+test('the till sells the quantity and the discount its fields show, whatever was taken back on the way', async ({ page }) => {
+  const cashier = await ownCashier('corrected')
+  const till = await openTillSession(cashier.session)
+  try {
+    const product = (await tillCatalog(cashier.session, till.warehouseId)).find((p: any) => (p.stockAvailable ?? 0) >= 4 && p.unitPrice > 0 && p.sku)
+    await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
+    await page.goto('/invoicing/cash-sales/new')
+    const catalog = page.locator('.register-catalog input').first()
+    await expect(catalog).toBeFocused({ timeout: 15000 })
+    await page.getByTestId('line-columns-button').click()
+    await page.getByTestId('line-column-picker').getByTestId('line-column-discount').getByRole('checkbox').click()
+    await page.getByTestId('line-column-picker').getByRole('button', { name: /^Close$/ }).click()
+    await catalog.fill(product.sku)
+    await catalog.press('Enter')
+    const line = page.getByTestId('cart-line-0')
+    const quantity = line.getByTestId('cart-qty').locator('input')
+    const discount = line.getByTestId('cart-discount').locator('input')
+    for (const field of [quantity, discount]) {
+      await corrected(page, field)
+      await page.keyboard.press('Enter')
+      await expect(field).toHaveValue('3.5')
+    }
+    await expect(line).toContainText('3.5 x')
+
+    // A figure handed in goes over a text that is none, and its mark with it: the sale is not held up by it.
+    await quantity.click()
+    await into(page, 'typed', '3,,5')
+    await page.keyboard.press('Enter')
+    await expect(line.getByTestId('cart-qty')).toHaveClass(/v-input--error/)
+    await line.getByRole('button', { name: /increase/i }).click()
+    await expect(quantity).toHaveValue('4.5')
+    await expect(line.getByTestId('cart-qty')).not.toHaveClass(/v-input--error/)
+    await corrected(page, quantity)
+    // Straight to the button: leaving the field is what enters it.
+    const sold = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/transaction'))
+    await page.getByTestId('complete-sale').click()
+    expect((await sold).postDataJSON().lines).toMatchObject([{ quantity: 3.5, discount: 3.5 }])
+    await expect(line).toHaveCount(0)
+  } finally {
+    await closeTillSession(till.id, cashier.session)
+    await cashier.drop()
+  }
+})
+
+test('a bill\'s price corrected on the way is the article\'s new buying price too', async ({ page }) => {
+  const bill = await draftBill()
+  await loginForApp(page)
+  await page.goto(`/invoicing/bills/${bill.id}/edit`)
+  const price = row(page).getByTestId('price-plain').locator('input')
+  await expect(price).toHaveValue('2.7500', { timeout: 15000 })
+  const heads = page.locator('.line-table thead th')
+  await expect(heads.filter({ hasText: /^Buying Price$/ })).toHaveCount(1)
+  const buying = (await heads.allTextContents()).findIndex((h) => h.trim() === 'Buying Price')
+  await corrected(page, price)
+  await page.keyboard.press('Tab')
+  await expect(price).toHaveValue('3.5000')
+  await expect(row(page).locator('td').nth(buying).locator('input')).toHaveValue('3.5000')
+})
+
+test('the Print dialog makes no delivery over a quantity that is no figure, and one with the figure it shows', async ({ page }) => {
+  test.setTimeout(90_000)
+  const api = await apiLogin()
+  const customer = await activeContact(api, 'customer')
+  const made = await (await apiPost(api, '/invoices', {
+    type: 'invoice', direction: 'outgoing', contactId: customer._id, issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+    lines: [{ description: `E2E figures ${Date.now()}`, unit: 'pcs', quantity: 5000, unitPrice: 1, discount: 0, taxRate: 20 }], subtotal: 5000, taxTotal: 1000, total: 6000,
+  })).json()
+  const id = String(made.invoice._id || made.invoice.id)
+  expect((await apiPost(api, `/invoices/${id}/send`, {})).ok).toBe(true)
+  const delivered = async () => (await apiGet(api, `/invoices/${id}/deliveries`)).deliveries.map((d: any) => d.lines.map((l: any) => l.quantity)).flat()
+
+  await loginForApp(page)
+  await page.goto(`/invoicing/invoices/${id}/edit`, { waitUntil: 'networkidle' })
+  await page.getByTestId('print-options').click()
+  const dialog = printDialog(page)
+  await dialog.getByRole('radio', { name: /excel/i }).check()
+  await dialog.getByTestId('print-delivery-create').locator('input').check()
+  const lines = dialog.getByTestId('print-delivery-lines-toggle')
+  await lines.click()
+  const field = dialog.getByTestId('delivery-qty-0')
+  const quantity = field.locator('input')
+  await expect(quantity).toHaveValue('5000')
+  for (const [how, text] of [['typed', '3,,50'], ['typed', '1 23'], ['pasted', '12,50 €'], ['pasted', '3,,50']] as const) {
+    await quantity.click()
+    await into(page, how, text)
+    await page.keyboard.press('Tab')
+    await expect(field).toHaveClass(/v-input--error/)
+    // Folded away, it still stops the print, and is shown.
+    await lines.click()
+    await expect(quantity).toBeHidden()
+    await dialog.getByTestId('export-confirm').click()
+    await expect(said(page).filter({ hasText: text })).toContainText(/1, /)
+    await expect(quantity).toBeVisible()
+    await expect(quantity).toHaveValue(text)
+  }
+  await expect(dialog).toBeVisible()
+  expect(await delivered()).toEqual([])
+
+  // „All" goes over the text; then a figure, as a line of the document reads it.
+  await dialog.getByTestId('delivery-lines-all').click()
+  await expect(quantity).toHaveValue('5000')
+  await expect(field).not.toHaveClass(/v-input--error/)
+  await quantity.click()
+  await into(page, 'typed', '1.234,50')
+  await dialog.getByTestId('export-confirm').click()
+  await expect.poll(delivered, { timeout: 30000 }).toEqual([1234.5])
+})
+
+test('a dialog over the form answers for its own fields, not for the form\'s', async ({ page }) => {
+  await loginForApp(page)
+  await page.goto('/invoicing/invoices/new')
+  await expect(search(page)).toBeEnabled({ timeout: 15000 })
+  await figure(page).click()
+  await into(page, 'typed', '3,,50')
+  await page.keyboard.press('Tab')
+  await expect(row(page).locator('.decimal-field').first()).toHaveClass(/v-input--error/)
+
+  await page.getByTestId('product-new').first().click()
+  const dialog = page.getByTestId('new-product-dialog')
+  const name = `E2E figures ${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  await dialog.getByTestId('product-name').locator('input').fill(name)
+  await dialog.getByTestId('new-product-tab-pricing').click()
+  const buying = dialog.getByTestId('base-purchase-price')
+  await buying.locator('input').click()
+  await into(page, 'typed', '4,,5')
+  await dialog.getByTestId('new-product-create').click()
+  await expect(said(page)).toContainText('4,,5')
+  await expect(buying.locator('input')).toBeFocused()
+  await into(page, 'typed', '4,5')
+  await dialog.getByTestId('new-product-create').click()
+  await expect(dialog).toBeHidden()
+  const api = await apiLogin()
+  const product = (await apiGet(api, `/warehouse/product?search=${encodeURIComponent(name)}&size=5`)).products.find((p: any) => p.name === name)
+  expect(product).toMatchObject({ purchasePrice: 4.5 })
+  await apiDelete(api, `/warehouse/product/${product._id || product.id}`)
 })

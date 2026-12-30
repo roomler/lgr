@@ -143,8 +143,11 @@ async function load() {
   }
 }
 
-/** Read the document's deliveries again, the choice kept: a print refused (an over-delivery since it opened) calls it. */
-defineExpose({ reload: load })
+/**
+ * `reload`: read the document's deliveries again, the choice kept: a print refused (an over-delivery since it opened)
+ * calls it. `showLines`: a line's quantity stopped the print, and the lines may be folded.
+ */
+defineExpose({ reload: load, showLines: () => { linesOpen.value = true } })
 
 watch(() => props.open, (open) => {
   if (!open) return
