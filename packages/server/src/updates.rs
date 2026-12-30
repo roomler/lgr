@@ -1717,6 +1717,7 @@ mod tests {
             assert_eq!((said["blockedWindows"].as_u64(), said["alarm"].as_bool()), (Some(u64::from(d)), Some(d == 7)), "{said}");
         }
         assert!(last.is_none(), "a till in its turn: no helper is woken");
+        assert_eq!(kept.in_the_way.as_ref().map(|w| w.why.as_str()), Some("a till is updating in its turn"), "nor tried to be");
         let kept: Deferrals = serde_json::from_str(&std::fs::read_to_string(&u.deferrals_file).unwrap()).unwrap();
         assert_eq!((kept.version.as_str(), kept.windows.len()), ("2.0.0 restart 1", 7));
         // What a till's desktop app would have to be is asked for a version to install, never for this restart.
@@ -1761,6 +1762,12 @@ mod tests {
         assert!(last.is_none());
         u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
         assert!(last.is_some() && kept.windows.is_empty());
+        // The run it woke failed: the night counts at once, not an hour later.
+        LastAttempt::failed("2.0.0", "no backup: the disk is full").save(u.root.as_ref().unwrap()).unwrap();
+        u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+        assert_eq!((kept.windows.len(), kept.in_the_way.as_ref().map(|w| w.by.as_str())), (1, Some("backup")));
+        std::fs::remove_file(LastAttempt::file(u.root.as_ref().unwrap())).unwrap();
+        kept = Deferrals::default();
         // An hour ago. ⚠ On Windows no such time is known within an hour of the machine's start.
         if let Some(ago) = Instant::now().checked_sub(WAKE_EVERY) {
             last = Some(("2.0.0".into(), ago));
@@ -1871,6 +1878,17 @@ mod tests {
         assert_eq!(d.windows.len(), ALARM_WINDOWS);
         // Another version starts from none.
         assert_eq!(d.record("0.2.1", date(2026, 11, 1)), 1);
+        assert_eq!(d.in_the_way, None);
+        // Within a night the heavier stays, whatever is seen after it; the next night's own is taken; one not counted has none.
+        let cause = |weight: u8| Cause { by: By::Other, why: weight.to_string(), weight };
+        let noted = |d: &mut Deferrals, day: u8, weight: u8| {
+            d.note("0.2.1", date(2026, 11, day), &cause(weight));
+            d.in_the_way.as_ref().map(|w| w.weight)
+        };
+        assert_eq!([1, 0, 2, 1].map(|w| noted(&mut d, 1, w)), [Some(1), Some(1), Some(2), Some(2)]);
+        assert_eq!(noted(&mut d, 2, 0), Some(2), "not counted");
+        d.record("0.2.1", date(2026, 11, 2));
+        assert_eq!(noted(&mut d, 2, 0), Some(0));
     }
 
     #[test]
