@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB } from '../setup'
-import { createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
+import { createTestOrg, createTestUser, createTestContact, createTestProduct } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
@@ -465,6 +465,59 @@ describe('by-id routes are scoped by org (FR-20.7)', () => {
     for await (const f of new Glob('api/src/**/controllers/*.ts').scan(root)) {
       const lines = (await Bun.file(root + f).text()).split('\n')
       lines.forEach((l, i) => { if (bare.test(l)) offenders.push(`${f}:${i + 1}: ${l.trim()}`) })
+    }
+    expect(offenders).toEqual([])
+  })
+})
+
+describe('an id in the query is of the caller\'s own org too', () => {
+  // The sweep above puts a probe's id in the URL's path. These two take theirs from the query.
+  // Its customers go again: `tenantPlugin does not filter by org` below counts every one there is.
+  afterAll(async () => {
+    const { Contact } = await import('db/models')
+    await Contact.deleteMany({ orgId: { $in: [A._id, B._id] } })
+  })
+
+  const ask = async (route: string, of: Tenant, productId: unknown, contactId?: unknown) => {
+    const res = await app.handle(new Request(
+      `http://localhost/api/org/${of.orgId}/pricing/${route}?productId=${productId}&all=1${contactId ? `&contactId=${contactId}` : ''}`,
+      { headers: { authorization: `Bearer ${of.token}` } },
+    ))
+    return res.text()
+  }
+
+  it('the price of another org\'s article is not told, the own one is', async () => {
+    const theirs = await createTestProduct(B._id, { sellingPrice: 731.29 } as any)
+    const own = await createTestProduct(A._id, { sellingPrice: 418.53 } as any)
+    for (const route of ['resolve', 'options']) {
+      expect(await ask(route, A, theirs._id)).not.toContain('731.29')
+      expect(await ask(route, A, own._id)).toContain('418.53')
+      expect(await ask(route, B, theirs._id)).toContain('731.29')
+    }
+  })
+
+  it('another org\'s customer gives no price by its tags', async () => {
+    const own = await createTestProduct(A._id, { sellingPrice: 418.53, tagPrices: [{ name: 'Loyal', tag: 'loyal', price: 392.17 }] } as any)
+    const theirs = await createTestContact(B._id, { tags: ['loyal'] } as any)
+    const mine = await createTestContact(A._id, { tags: ['loyal'] } as any)
+    for (const route of ['resolve', 'options']) {
+      const told = await ask(route, A, own._id, theirs._id)
+      expect(told).toContain('418.53')
+      expect(told.includes('"type":"tag"')).toBe(false)
+      expect(await ask(route, A, own._id, mine._id)).toContain('392.17')
+    }
+  })
+
+  it('no code reads an article, a contact or a warehouse by its id alone', async () => {
+    const { Glob } = await import('bun')
+    const root = new URL('../../../', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')
+    const offenders: string[] = []
+    for (const at of ['api/src/**/*.ts', 'services/src/**/*.ts']) {
+      for await (const f of new Glob(at).scan(root)) {
+        (await Bun.file(root + f).text()).split('\n').forEach((l, i) => {
+          if (/\.(?:products|contacts|warehouses)\.findById\(/.test(l)) offenders.push(`${f}:${i + 1}: ${l.trim()}`)
+        })
+      }
     }
     expect(offenders).toEqual([])
   })

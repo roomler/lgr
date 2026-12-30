@@ -259,8 +259,8 @@ export async function validateStockAvailability(
     const uniqueProductIds = [...new Set(missingProductIds)]
     const uniqueWarehouseIds = [...new Set(missingWarehouseIds)]
     const [products, warehouses] = await Promise.all([
-      Promise.all(uniqueProductIds.map(id => r.products.findById(id))),
-      Promise.all(uniqueWarehouseIds.map(id => r.warehouses.findById(id))),
+      Promise.all(uniqueProductIds.map(id => r.products.findByIdInOrg(id, orgId))),
+      Promise.all(uniqueWarehouseIds.map(id => r.warehouses.findByIdInOrg(id, orgId))),
     ])
     const productMap = new Map(products.filter(Boolean).map(p => [(p as any).id ?? (p as any)._id?.toString(), p]))
     const warehouseMap = new Map(warehouses.filter(Boolean).map(w => [(w as any).id ?? (w as any)._id?.toString(), w]))
@@ -475,7 +475,7 @@ function saysItsCost(line: any): boolean {
 async function costNoDispatchSays(orgId: string, productId: string, warehouseId: string, r: RepositoryRegistry): Promise<number> {
   const level: any = await r.stockLevels.findOne({ orgId, productId, warehouseId } as any)
   if (Number(level?.avgCost) > 0) return Number(level.avgCost)
-  const product: any = await r.products.findById(productId)
+  const product: any = await r.products.findByIdInOrg(productId, orgId)
   return Number(product?.purchasePrice) || 0
 }
 

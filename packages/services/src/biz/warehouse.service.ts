@@ -470,7 +470,7 @@ export async function adjustStock(
     }
     const standardCost = async () => ctx.method
       ? ctx.standardCost
-      : (await r.products.findById(productId, { select: ['standardCost'], session }))?.standardCost
+      : (await r.products.findByIdInOrg(productId, orgId, { select: ['standardCost'], session }))?.standardCost
     // WAC/Standard: return result without layer consumption
     if (method === 'standard') {
       return consumeCostLayers(orgId, productId, warehouseId, Math.abs(quantity), method, r, {
