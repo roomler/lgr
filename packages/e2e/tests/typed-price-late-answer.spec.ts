@@ -218,6 +218,36 @@ test('cash sale: a price typed on a new line stays, the quantity changed before 
   expect(await shown(row)()).toBe(9.5)
 })
 
+test('cash sale: the Save under the cart stores nothing over a text that is no figure, and then the figure', async ({ page }) => {
+  const { sku } = await article()
+  await loginForApp(page)
+  let sent = 0
+  await page.route(/\/invoices$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    sent++
+    await route.abort()
+  })
+  await page.goto('/invoicing/cash-sales/draft')
+  await page.locator('.register-catalog input').first().fill(sku)
+  await page.getByTestId('register-card').first().filter({ hasText: sku }).click()
+  const field = page.getByTestId('cart-line-0').getByTestId('cart-qty').locator('input')
+  const save = page.locator('.v-btn--block').filter({ hasText: 'Save' })
+  await expect(field).toBeFocused()
+  for (const text of ['3,,5', '1 23']) {
+    await field.press('Control+a')
+    await page.keyboard.type(text, { delay: 40 })
+    await save.click()
+    await expect(page.locator('.v-snackbar').filter({ hasText: text })).toBeVisible()
+    await expect(field).toHaveValue(text)
+  }
+  expect(sent).toBe(0)
+  await field.press('Control+a')
+  await page.keyboard.type('3,5', { delay: 40 })
+  await save.click()
+  // The article has no stock: the Save goes on to its question, with the figure of the field.
+  await expect(page.getByText('Short by 3.5')).toBeVisible()
+})
+
 test('credit note: what was typed while its invoice loads is kept under the invoice\'s lines', async ({ page }) => {
   const admin = await apiLogin()
   const [sold, own] = [`Sold ${Date.now()}`, await article('B')]

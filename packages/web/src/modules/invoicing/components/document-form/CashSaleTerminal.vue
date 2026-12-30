@@ -110,7 +110,7 @@
       @confirm="onExportSingle"
     />
 
-    <v-form ref="formRef" @submit.prevent="onSave">
+    <v-form ref="formRef" @submit.prevent="afterScans(onSave)">
       <v-defaults-provider :defaults="{
         VTextField: { density: 'compact', variant: 'outlined' },
         VSelect: { density: 'compact', variant: 'outlined' },
@@ -293,7 +293,7 @@
               class="mt-3"
               :loading="loading"
               :disabled="!cartLines.length"
-              @click="onSave"
+              @click="afterScans(onSave)"
             >
               {{ $t('common.save') }}
             </v-btn>
@@ -353,6 +353,7 @@ import { getCashSaleInvoicing, type InvoiceDocument } from '../../api/documents'
 import { listPosSessions } from '../../api/pos'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
+import { useAfterScans } from 'ui-shared/composables/useAfterScans'
 import { computePosTotals } from 'config/pos-totals'
 import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
@@ -438,6 +439,8 @@ async function loadInvoicing() {
     invoicing.value = null
   }
 }
+// The cart's own Save, as the one of the bar: after a scan that waits, and over no text that is no figure (#1882).
+const { afterScans } = useAfterScans()
 function onInvoiceIssued(invoice: InvoiceDocument) {
   router.push({ name: 'invoicing.sales.edit', params: { id: invoice._id } })
 }
