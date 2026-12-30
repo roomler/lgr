@@ -28,7 +28,7 @@ async function draft(count: number, over: Record<string, unknown> = {}): Promise
   const incoming = over.direction === 'incoming'
   const answer = await api.post('/invoices', {
     type: 'invoice', direction: 'outgoing', contactId: contacts[incoming ? 'supplier' : 'customer']._id, issueDate: today(), dueDate: today(), currency: 'EUR',
-    subtotal: 0, taxTotal: 0, total: 0, ...(incoming ? { supplierInvoiceNumber: `LD-${stamp}-${++papers}` } : {}),
+    subtotal: 0, taxTotal: 0, total: 0, ...(incoming ? { reference: `LD-${stamp}-${++papers}` } : {}),
     lines: Array.from({ length: count }, (_, i) => ({ productId: products[i % 70]._id, description: `ред ${i + 1} ${products[i % 70].name}`, quantity: i % 5 + 1, unit: 'pcs', unitPrice: 1, discount: 0, taxRate: 20, taxAmount: 0, lineTotal: 0 })),
     ...over,
   })
