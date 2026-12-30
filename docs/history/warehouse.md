@@ -568,6 +568,18 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   requestId }` under a PARTIAL unique index (a `sparse` one indexes every document under a null id and refuses the
   second); an append goes to a DRAFT only, is one conditional update, and a replay answers `replayed: true`.
 
+### A scanned code is never a line's quantity (#1833, FR-33.21, 2026-12-30)
+
+- A pick leaves the cursor in its line's quantity, so the next code a scanner read was typed there: the quantity became
+  3 800 123 456 789 with no word. Codes read with no pause ran together in the search. Now each gives its line on every form
+  with article lines, and what it changed on the way is put back (`line-state.ts`). The till had its own rule, unchanged.
+- ⚠ A scan is told by its pace AND by what it holds (`ui-shared/composables/scan-burst.ts`): the pace alone takes a fast
+  person's „1200" and Enter. The pace is read from the events' own time (`e.timeStamp`), never the clock: on a long
+  document the keys queue behind a redraw.
+- ⚠ A plain text field on a line keeps what is scanned into it: a bill's and a receipt's code columns are filled that way.
+- A form with article lines of its own calls `useLineScan` (`ui-shared/composables/line-scan.ts`) and shows `ScanMissed`.
+- Tests: `unit/scan-burst.test.ts`, `e2e/tests/scan-into-lines.spec.ts`.
+
 ## Orders as a tree (FR-28, #622, slices 5 and 6)
 
 - **One component, two orders**: `web/src/modules/invoicing/components/order-tree/OrderTree.vue` draws the node models of
