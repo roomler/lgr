@@ -29,7 +29,7 @@ import { ENGINE_ID, unseededSince } from '../replication/capture.js'
 import { JOURNALED_STATES, captureOn } from '../replication/engine.js'
 import { inspectionOf, inspectionView, type TunnelReach } from './inspection.service.js'
 import { ALARM_AT } from './node-alarms.js'
-import { returnFailedOf } from './node.service.js'
+import { inTheWayOf, returnFailedOf } from './node.service.js'
 
 /** A status file older than this: the supervisor is not writing it. */
 const STALE_MS = 2 * 60_000
@@ -116,7 +116,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
         state: u.state ?? null, running: u.running ?? null, available: u.available ?? null, reason: u.reason ?? null, blockedWindows: u.blockedWindows ?? 0, alarm: !!u.alarm, supto: u.supto ?? null, suptoWaiting: u.suptoWaiting ?? null,
         // #952: a failing update's error and its next try (none from a supervisor before it).
         error: u.error ?? null, failedAt: u.failedAt ?? null, nextTryAt: u.nextTryAt ?? null,
-        returnFailed: returnFailedOf(u) ?? null, lastStep: u.lastStep === true,
+        returnFailed: returnFailedOf(u) ?? null, lastStep: u.lastStep === true, inTheWay: inTheWayOf(u) ?? null,
       }
     : null
   // #356/#380: the address watch, and another machine claiming this server's LAN address as it

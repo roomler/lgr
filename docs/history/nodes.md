@@ -7,6 +7,21 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## What was in the way at night, and a start that a killed helper owes (2026-12-30, FR-20.146, B54, the mends of its review, #1285)
+
+- **By day the alarm of an update that waits said "outside the maintenance window"**, after seven nights of open tills as after seven
+  failed backups, and never what to do. What kept the last night is now kept with its count (`state/update-deferrals.json`,
+  `inTheWay`: `by` and `why`), and `lgr-server status`, the server's own page and lgrai.app say it with the one thing the owner does:
+  close the tills, update a till's desktop app, put the backup right, turn updates on, or restart the server. One rule for the offer
+  and for its last step. An older server says none, and reads as before.
+- A try that failed counts its night at once, and its error is said by day too.
+- **A helper killed between its stop and its start** (Windows) left a stopped service. Its next run watched that for three minutes and
+  failed a version that had run well. It writes `update/start-owed` before each stop or restart, and the next run starts the service.
+- `update settle` on a lost state is refused while the version serves under another's supervisor.
+- With systemd's bus away, a server that answers is no longer taken for stopped, nor its restart asked again.
+- A version that failed its watch says so, and windows from before a way back are not counted on when it is handed over to again.
+- B26's requirement (launchd) is FR-20.147: 141 is B59's.
+
 ## The restart that follows a handover (2026-12-30, FR-20.146, B54 steps 1 and 2, #1285)
 
 **The requirement (FR-20.146):** after a handover the update helper restarts the service once, at the first quiet gate and after a backup,
@@ -30,9 +45,9 @@ no supervisor said that it knew it, and every update was a restart.
 - Under 0.1.17 and 0.1.18, which do not say the word, an update is the restart it was, to the byte of its state.
 - **Not yet run on a real machine**: the lane is step 3, with those of the handover itself.
 
-## The server under launchd (2026-12-29, FR-20.141, B26, #1065)
+## The server under launchd (2026-12-29, FR-20.147, B26, #1065)
 
-**The requirement (FR-20.141):** on macOS 13 or later on Apple silicon the server installs itself as a LaunchDaemon, runs its database
+**The requirement (FR-20.147):** on macOS 13 or later on Apple silicon the server installs itself as a LaunchDaemon, runs its database
 and its API as its own user, and switches versions and goes back by the same rules as under systemd and the Windows service manager.
 
 Until now the crate compiled for a Mac and could write one LaunchDaemon. The helper ended at once there ("no systemd"), nothing

@@ -164,6 +164,11 @@ describe('what lgrai.app keeps of a health frame for them (P3-8)', () => {
     // FR-20.146: the last step of an update, a restart of the server, kept as that and as nothing else.
     const step = (lastStep: unknown) => (sanitizeHealth({ update: { state: 'deferred', available: '0.1.913', lastStep } }, at) as any).update.lastStep
     expect([true, 'yes', false, undefined].map(step)).toEqual([true, undefined, undefined, undefined])
+    // And what was in the way at night: a word it knows, else `other`, with its reason cut short; nothing with no reason.
+    const way = (inTheWay: unknown) => (sanitizeHealth({ update: { state: 'deferred', available: '0.1.913', inTheWay } }, at) as any).update.inTheWay
+    expect(way({ by: 'backup', why: 'x'.repeat(400), more: 1 })).toEqual({ by: 'backup', why: 'x'.repeat(200) })
+    expect(way({ by: 'moon', why: 'x' })).toEqual({ by: 'other', why: 'x' })
+    expect([undefined, null, 'tills', { by: 'tills' }, { by: 'tills', why: 7 }].map(way)).toEqual(Array(5).fill(undefined))
   })
 
   it('a way back and its return that both failed: the two versions, only while a person is needed (FR-20.140)', () => {

@@ -49,6 +49,7 @@ fn the_restart_that_follows_comes_at_the_gate_after_a_backup_and_confirms_nothin
     assert_eq!(asks_once(&root, &w), (true, true));
     assert_eq!(w.asked(), ["gate", "backup", "gate", "restart"]);
     assert_eq!(w.asked_without_the_lock(), ["backup"]);
+    assert!(!install::StartOwed::is_there(&root), "made: a person's stop after it is not undone");
     assert_eq!((state(&root), state(&root).last_known_good.as_str()), (before, BEFORE));
     // The double's supervisor never changes: a restart asked for and lost, said after a minute, and tried once a run.
     assert_eq!(w.paused.get().as_secs(), 60);
@@ -178,6 +179,97 @@ fn a_power_cut_at_any_step_leaves_a_version_that_is_watched_whole() {
     assert_eq!(asked[asked.len() - 5..], ["quiet", "stop", "point-service 1.0.0", "point-helper 1.0.0", "restart"]);
 }
 
+/// A stop that is at work after the restart was asked (a Z report of half an hour) is waited for past the minute of one that is lost.
+#[test]
+fn a_stop_at_work_is_waited_for_past_the_minute_of_a_lost_one() {
+    let (_dir, root) = a_pair();
+    let mut stops = clean();
+    stops["api"]["ok"] = false.into();
+    let w = Recorded { after_restart: Some((stops, 75, serde_json::Value::Null)), ..waits(&root) };
+    assert_eq!(asks_once(&root, &w), (true, true));
+    assert_eq!((w.paused.get().as_secs(), error(&root)), (75, None));
+}
+
+/// The helper is killed between the stop and the start of the restart (Windows). Its next run starts the service, and watches it:
+/// a version that ran well is not failed by a stop nobody ended.
+#[test]
+fn a_helper_killed_between_its_stop_and_its_start_leaves_a_start_that_the_next_run_makes() {
+    let (_dir, root) = a_pair();
+    let w = Recorded { killed: Some("restart"), ..waits(&root) };
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| asks_once(&root, &w))).is_err());
+    assert!(!w.running() && install::StartOwed::is_there(&root));
+    let next = Recorded { says: serde_json::Value::Null, running: false, service: Some(NEW.into()), ..shop(&root, &[]) };
+    assert!(matches!(turns_to(&root, &next), Turn::Attempt(a) if a.version == NEW));
+    assert_eq!((next.asked(), next.running()), (vec!["point-helper 1.0.0".to_string(), "restart".to_string()], true));
+    assert!(!state(&root).has_failed(NEW) && !install::StartOwed::is_there(&root));
+    // Refused: it stays owed, and the run waits to try again.
+    install::StartOwed::note(&root);
+    let refused = Recorded { fail_restart: true, says: serde_json::Value::Null, running: false, service: Some(NEW.into()), ..shop(&root, &[]) };
+    assert!(matches!(turns_to(&root, &refused), Turn::Waits(_)));
+    assert!(install::StartOwed::is_there(&root));
+    // A server that runs is owed nothing, and is not restarted; and one that a person stopped is not started for no reason.
+    let runs = Recorded { service: Some(NEW.into()), answers: Some(NEW.into()), ..waits(&root) };
+    assert!(matches!(turns_to(&root, &runs), Turn::Attempt(_)));
+    never_stopped(&runs);
+    assert!(!install::StartOwed::is_there(&root));
+    let stopped = Recorded { says: serde_json::Value::Null, running: false, service: Some(NEW.into()), ..shop(&root, &[]) };
+    turns_to(&root, &stopped);
+    never_stopped(&stopped);
+}
+
+/// The same of the switches that stop first and then point: killed at the stop or at the start, the next run ends with the version
+/// the state names started, whichever pointer was moved.
+#[test]
+fn a_helper_killed_inside_any_switch_leaves_a_start_that_the_next_run_makes() {
+    for killed in ["stop", "restart"] {
+        for back in [false, true] {
+            let (_dir, root) = a_pair();
+            let was = UpdateState::load(&root).unwrap();
+            let w = Recorded { killed: Some(killed), ..Recorded::on(&root) };
+            let ends = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if back {
+                    let attempt = watched(&root);
+                    go_back(&root, &state(&root), &attempt, "it restarted 3 times", &w).map(|_| ())
+                } else {
+                    switch_to_offered(&root, NEW, &w).map(|_| ())
+                }
+            }));
+            assert!(ends.is_err() && !w.running(), "{killed} {back}");
+            assert_ne!(state(&root), was);
+            let names = w.service_version(&root);
+            let next = Recorded { says: serde_json::Value::Null, running: false, service: names, ..shop(&root, &[]) };
+            turn(&root, &next, &mut |_| {}).unwrap();
+            assert!(next.running() && !install::StartOwed::is_there(&root), "{killed} {back}: {:?}", next.asked());
+            assert_eq!(next.service_version(&root), Some(state(&root).current), "{killed} {back}");
+            assert_eq!(state(&root).current, if back { BEFORE } else { NEW });
+        }
+    }
+}
+
+/// A service manager that cannot be asked says nothing of the server: one that answers runs.
+#[test]
+fn a_service_manager_that_cannot_be_asked_is_no_stopped_server() {
+    let away = || Err(anyhow::anyhow!("Failed to connect to bus"));
+    assert!(super::super::runs(away(), &|| true) && !super::super::runs(away(), &|| false));
+    assert!(super::super::runs(Ok(true), &|| false) && !super::super::runs(Ok(false), &|| true));
+}
+
+/// A state that is lost while the restart is owed: nobody's word settles a version whose supervisor has not run.
+#[test]
+fn a_lost_state_is_not_settled_while_the_restart_is_owed() {
+    let (_dir, root) = a_pair();
+    std::fs::remove_file(root.state_file()).unwrap();
+    let settles = |under: Option<&str>| {
+        let serving = || Some(Serving { version: NEW.into(), uptime_secs: 9_000, api_serving_secs: 400, under: under.map(str::to_string) });
+        settle_missing(&root, 5, &Asked { by: "person:ann", serving: &serving, pointed: &|| Some(NEW.into()), tuning: Tuning::default(), patience: Duration::ZERO })
+    };
+    let why = settles(Some(BEFORE)).unwrap_err().to_string();
+    assert!(why.contains(BEFORE) && why.contains("restart the service"), "{why}");
+    assert!(!root.state_file().exists());
+    // What stands in the way after that is the bundle's own check, as before.
+    assert!(!settles(None).is_err_and(|e| e.to_string().contains("supervisor of")));
+}
+
 /// Row 72: the supervisor's own way back is marked before anything restarts, by a run that stops nothing; made at the gate;
 /// watched as a person's, confirmed only by the whole of the version, and returned from once.
 #[test]
@@ -217,6 +309,14 @@ fn the_supervisors_own_way_back_is_marked_first_made_at_the_gate_and_watched() {
     let mut verdicts = vec![Verdict::Confirmed, Verdict::Failed("it restarted 3 times".into())];
     assert_eq!(back_watch(&root, &mark, &w, &mut |_| verdicts.pop().unwrap(), &install::now_secs).unwrap(), BackEnd::Returned(Verdict::Confirmed));
     assert_eq!((state(&root).current.as_str(), state(&root).has_failed(NEW)), (NEW, false));
+
+    // Another mark than the one that was watched, of the supervisor's own too: not made by the run that watched the one before.
+    let (_dir, root) = a_pair();
+    let w = back(&root);
+    let Turn::Back(mark) = turns_to(&root, &w) else { panic!() };
+    let w = back_says(&root, own());
+    assert!(!follows::own_way_back_made(&root, &install::GoingBack { at: mark.at + 1, ..mark.clone() }, &mut false, &w).unwrap());
+    assert_eq!(w.asked(), Vec::<String>::new());
 
     // A person's mark is never made by this path.
     let person = install::GoingBack { by: "person:ann".into(), ..mark };

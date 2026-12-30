@@ -1,4 +1,4 @@
-//! launchd as the service manager of a master on macOS (FR-20.141, B26): the calls `pointer.rs` makes
+//! launchd as the service manager of a master on macOS (FR-20.147, B26): the calls `pointer.rs` makes
 //! of systemd and of the Windows SCM, made of launchd. No rule of an update is here: what is
 //! observed is a [`Observed`] like the other two, and `helper.rs` judges it by the same numbers.
 //!

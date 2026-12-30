@@ -371,7 +371,7 @@ fn back_to_the_one_before(root: &Root, marked: &UpdateState, attempt: &Attempt, 
         handed_back(root, &attempt.version, pointed, world)?;
     } else if stop {
         world.quiet();
-        let stopped = world.stop_for_switch();
+        let stopped = stop_for_switch(root, world);
         // ⚠ Pointed whatever the stop came to: a pointing that failed half-way may name the new version.
         let pointed = point_twice(root, world, &attempt.from, &data);
         let after = After { stopped: stopped.is_ok(), ran: Some(attempt.version.clone()), pointing: Some(pointed.map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };

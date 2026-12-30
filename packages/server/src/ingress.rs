@@ -909,7 +909,7 @@ async fn peer_closed(socket: RawSock) {
     }
 }
 
-/// Ends when the peer of `socket` has sent its FIN or reset the connection: macOS (FR-20.141).
+/// Ends when the peer of `socket` has sent its FIN or reset the connection: macOS (FR-20.147).
 ///
 /// The connection's own state, asked every [`WATCH_EVERY`]: it leaves ESTABLISHED at the peer's FIN,
 /// whatever lies unread before it, and at a reset. macOS has no `POLLRDHUP`, and its `POLLHUP` waits for

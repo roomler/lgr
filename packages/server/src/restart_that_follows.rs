@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use crate::install::{GoingBack, LastAttempt, UpdateState};
-use crate::updates::{Deferrals, Gate, ALARM_WINDOWS};
+use crate::updates::{alarm_words, By, Cause, Deferrals, Gate, ALARM_WINDOWS};
 
 /// The helper is woken for it no sooner than this after the last time, as for an update.
 const WAKE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -24,6 +24,8 @@ pub struct Owed {
     pub home: String,
     /// Row 72: not of an update handed over to, but after a way back by the handover in reverse: the supervisor's own way back.
     pub way_back: bool,
+    /// When the attempt was marked (0 for a way back): a version handed over to again is counted anew ([`counted_as`]).
+    pub since: i64,
 }
 
 /// What is owed, by the update state, the version of the supervisor that runs and that of the API that serves. ⚠ Whether it
@@ -35,7 +37,8 @@ pub fn owed(state: Option<&UpdateState>, home: &str, serves: &str) -> Option<Owe
     let s = state.filter(|s| !home.is_empty() && !serves.is_empty() && home != serves && s.current == serves)?;
     let handed_over_to = s.watched_after_a_handover().is_some_and(|a| a.version == serves);
     let way_back = s.attempting.is_none() && s.return_pending().is_none() && s.going_back.as_ref().is_none_or(|m| own_way_back(m, home, serves));
-    (handed_over_to || way_back).then(|| Owed { serves: serves.into(), home: home.into(), way_back })
+    let since = s.attempting.as_ref().map_or(0, |a| a.at);
+    (handed_over_to || way_back).then(|| Owed { serves: serves.into(), home: home.into(), way_back, since })
 }
 
 /// `mark` is the supervisor's own way back from `home` to `serves`, whose restart has not come.
@@ -71,9 +74,20 @@ pub fn step(gate: &Gate, in_window: bool, last_wake: Option<Duration>) -> Step {
     Step { wake: open && (last_wake.is_none() || again), count: in_window && (!open || again) }
 }
 
-/// The name its windows are counted under ([`Deferrals`]): never the version's own, whose windows before the handover would run on.
+/// The name its windows are counted under ([`Deferrals`]): never the version's own, whose windows before the handover would run
+/// on, nor that of an earlier handover to it, gone back from since.
 pub fn counted_as(owed: &Owed) -> String {
-    format!("{} restart", owed.serves)
+    format!("{} restart {}", owed.serves, owed.since)
+}
+
+/// How the helper says that a try failed for want of a backup (`helper/follows.rs`), and what follows is why.
+pub const NO_BACKUP: &str = "no backup: ";
+
+/// The last try of the helper, where it was for this restart, failed, and was made since `since` (Unix seconds; None: whenever).
+pub fn failed_try(owed: &Owed, last: Option<&LastAttempt>, since: Option<i64>) -> Option<Cause> {
+    let a = last.filter(|a| a.version == owed.serves && since.is_none_or(|t| a.at >= t))?;
+    let why = a.error.as_deref()?;
+    Some(Cause::failed(if why.starts_with(NO_BACKUP) { By::Backup } else { By::Other }, why))
 }
 
 /// What one look found, for the status.
@@ -81,6 +95,8 @@ pub struct Look<'a> {
     pub owed: &'a Owed,
     /// It served its clean minutes.
     pub clean: bool,
+    /// Why it failed its watch: the helper goes back from it.
+    pub failed: Option<&'a str>,
     pub auto: bool,
     pub gate: &'a Gate,
     pub deferrals: &'a Deferrals,
@@ -96,25 +112,27 @@ const OFF: &str = "automatic updates are off (UPDATE_AUTO=off), so it does not c
 /// `installing`, which holds the night's restart (`updates.rs#holds_night_restart`). `lastStep` says which wait it is.
 /// ⚠ lgrai.app keeps 160 characters of `reason`.
 pub fn status_of(l: &Look) -> serde_json::Value {
-    let blocked = if l.deferrals.version == counted_as(l.owed) { l.deferrals.windows.len() } else { 0 };
-    let failed = l.last.filter(|a| a.version == l.owed.serves).and_then(|a| a.error.as_deref());
+    let name = counted_as(l.owed);
+    let tried = l.deferrals.in_the_way.as_ref().filter(|_| l.deferrals.version == name).filter(|w| w.was_tried() && l.deferrals.windows.len() < ALARM_WINDOWS);
     let reason = match l.gate {
+        _ if l.failed.is_some() => format!("it failed ({}): the server goes back to the version before", l.failed.unwrap_or_default()),
         _ if !l.auto => OFF.to_string(),
         _ if !l.clean => "it serves its first five minutes".into(),
-        Gate::Closed { reason, .. } => reason.clone(),
-        Gate::Open => failed.map_or_else(|| "it is made now".into(), |e| format!("the last try: {e}")),
+        // By day too: the clock says nothing of the try that failed in the night. The alarm says it itself.
+        Gate::Closed { reason, .. } => tried.map_or_else(|| reason.clone(), |w| format!("{reason}; the last try: {}", w.why)),
+        Gate::Open => failed_try(l.owed, l.last, None).map_or_else(|| "it is made now".into(), |c| format!("the last try: {}", c.why)),
     };
-    serde_json::json!({
+    let mut said = serde_json::json!({
         "state": "deferred",
         "running": l.owed.serves,
         "supto": l.supto,
         "available": l.owed.serves,
         "lastStep": true,
         "reason": reason,
-        "blockedWindows": blocked,
-        "alarm": blocked >= ALARM_WINDOWS,
         "checkedAt": l.checked_at,
-    })
+    });
+    l.deferrals.say(&name, &mut said);
+    said
 }
 
 /// What `lgr-server status` prints for it, in the place of the update's line; None when the status is another's.
@@ -124,8 +142,7 @@ pub fn status_line(update: &serde_json::Value) -> Option<String> {
     }
     let version = update["available"].as_str().unwrap_or("?");
     let reason = update["reason"].as_str().unwrap_or("?");
-    let alarm = if update["alarm"] == true { format!("  ALARM: for {} windows", update["blockedWindows"].as_u64().unwrap_or(0)) } else { String::new() };
-    Some(format!("  update   {version} serves; the last step of its update, a restart of the server, waits ({reason}){alarm}"))
+    Some(format!("  update   {version} serves; the last step of its update, a restart of the server, waits ({reason}){}", alarm_words(update)))
 }
 
 #[cfg(test)]
@@ -146,7 +163,7 @@ mod tests {
         }
     }
     fn busy() -> Gate {
-        Gate::Closed { reason: "1 POS session(s) open".into(), busy: true }
+        Gate::Closed { reason: "1 POS session(s) open".into(), busy: true, by: By::Tills }
     }
 
     /// Owed only while the API that serves is the state's and not this supervisor's. A version a package installed over it, a
@@ -154,7 +171,7 @@ mod tests {
     #[test]
     fn it_is_owed_while_the_version_the_state_names_serves_under_another_supervisor() {
         let s = handed();
-        assert_eq!(owed(Some(&s), A, B), Some(Owed { serves: B.into(), home: A.into(), way_back: false }));
+        assert_eq!(owed(Some(&s), A, B), Some(Owed { serves: B.into(), home: A.into(), way_back: false, since: 1 }));
         for (home, serves) in [(B, B), (A, A), ("", B), (A, ""), (A, "1.0.2")] {
             assert_eq!(owed(Some(&s), home, serves), None, "{home} {serves}");
         }
@@ -172,7 +189,7 @@ mod tests {
     #[test]
     fn the_supervisors_own_way_back_is_owed_with_its_mark_and_without() {
         let s = UpdateState { current: A.into(), last_known_good: A.into(), ..Default::default() };
-        let own = Some(Owed { serves: A.into(), home: B.into(), way_back: true });
+        let own = Some(Owed { serves: A.into(), home: B.into(), way_back: true, since: 0 });
         assert_eq!(owed(Some(&s), B, A), own);
         assert!(mark_wanted(own.as_ref(), Some(&s)) && !mark_left_alone(own.as_ref(), Some(&s), true));
         let mark = GoingBack { left: B.into(), to: A.into(), by: OWN.into(), ..Default::default() };
@@ -190,7 +207,7 @@ mod tests {
     #[test]
     fn it_is_woken_for_at_the_gate_hourly_and_each_window_it_did_not_come_in_counts() {
         let hour = Duration::from_secs(3600);
-        let off = Gate::Closed { reason: "automatic updates are off (UPDATE_AUTO=off)".into(), busy: false };
+        let off = Gate::Closed { reason: "automatic updates are off (UPDATE_AUTO=off)".into(), busy: false, by: By::Off };
         for (gate, in_window, last, wake, count) in [
             (Gate::Open, true, None, true, false),
             (Gate::Open, true, Some(hour - Duration::from_secs(1)), false, false),
@@ -211,7 +228,7 @@ mod tests {
             deferrals.record(&counted_as(&o), time::Date::from_calendar_date(2026, time::Month::December, d as u8).unwrap());
         }
         let last = error.map(|e| LastAttempt::failed(B, e));
-        status_of(&Look { owed: &o, clean, auto, gate: &gate, deferrals: &deferrals, last: last.as_ref(), supto: "1", checked_at: "now" })
+        status_of(&Look { owed: &o, clean, auto, gate: &gate, failed: None, deferrals: &deferrals, last: last.as_ref(), supto: "1", checked_at: "now" })
     }
 
     /// The status says that the last step waits and why, and raises the alarm after seven windows; `UPDATE_AUTO=off` says what
@@ -225,12 +242,19 @@ mod tests {
         assert_eq!(said(true, true, busy(), 7, None)["alarm"], true);
         assert_eq!(said(true, true, Gate::Open, 1, Some("no backup: the disk is full"))["reason"], "the last try: no backup: the disk is full");
         assert!(said(false, true, Gate::Open, 0, None)["reason"].as_str().unwrap().contains("first five minutes"));
-        let off = said(true, false, Gate::Closed { reason: "x".into(), busy: false }, 7, None);
+        let off = said(true, false, Gate::Closed { reason: "x".into(), busy: false, by: By::Off }, 7, None);
         let why = off["reason"].as_str().unwrap();
         assert!(why.contains("UPDATE_AUTO=off") && why.contains("restart the server") && why.chars().count() <= 160, "{why}");
         assert_eq!(status_line(&off).unwrap(), format!("  update   {B} serves; the last step of its update, a restart of the server, waits ({OFF})  ALARM: for 7 windows"));
         assert_eq!(status_line(&serde_json::json!({ "state": "deferred", "available": B })), None);
         let o = owed(Some(&handed()), A, B).unwrap();
         assert_ne!(counted_as(&o), B);
+        // Handed over to again, after a way back: none of the windows of before.
+        let again = UpdateState { attempting: Some(Attempt { at: 2, ..handed().attempting.unwrap() }), ..handed() };
+        assert_ne!(counted_as(&owed(Some(&again), A, B).unwrap()), counted_as(&o));
+        // One that failed its watch is not said to serve its first minutes.
+        let (gate, deferrals) = (Gate::Open, Deferrals::default());
+        let failed = status_of(&Look { owed: &o, clean: false, failed: Some("its API exited 3 times"), auto: true, gate: &gate, deferrals: &deferrals, last: None, supto: "1", checked_at: "now" });
+        assert_eq!(failed["reason"], "it failed (its API exited 3 times): the server goes back to the version before");
     }
 }

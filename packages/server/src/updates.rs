@@ -178,13 +178,79 @@ pub fn local_now() -> Option<(time::Date, u32)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
     Open,
-    /// `busy`: closed by a till (counts toward the alarm), not by the clock or the settings.
-    Closed { reason: String, busy: bool },
+    /// `busy`: closed by a till (counts toward the alarm), not by the clock or the settings. `by`: what an owner does about it.
+    Closed { reason: String, busy: bool, by: By },
 }
+
+/// FR-20.146: what kept a maintenance window from an update, by the one thing its owner does about it ([`what_to_do`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// A till left open.
+    Tills,
+    /// A till whose desktop app is older than the version needs.
+    Desktop,
+    /// No backup could be made.
+    Backup,
+    /// `UPDATE_AUTO=off`.
+    Off,
+    Other,
+}
+
+impl By {
+    /// As the status says it (`inTheWay.by`): lgrai.app and the server's own page have words for each in every language.
+    pub fn word(self) -> &'static str {
+        match self {
+            By::Tills => "tills",
+            By::Desktop => "desktop",
+            By::Backup => "backup",
+            By::Off => "off",
+            By::Other => "other",
+        }
+    }
+}
+
+/// The one thing the owner does, for the log and `lgr-server status`; `by` is [`By::word`]'s.
+pub fn what_to_do(by: &str) -> &'static str {
+    match by {
+        "tills" => "Close the tills at night",
+        "desktop" => "Update the desktop app on that till, or revoke a till that is gone",
+        "backup" => "Put right what the backup says: the rest follows by itself",
+        "off" => "Turn automatic updates on, or restart the server at a quiet moment",
+        _ => "Restart the server at a quiet moment",
+    }
+}
+
+/// What was in the way at one look. `weight`: within one night the heavier is kept, a try that failed (2) over a till (1) over
+/// the rest (0): with the gate open once that night, a till at another hour was not what kept the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cause {
+    pub by: By,
+    pub why: String,
+    pub weight: u8,
+}
+
+impl Cause {
+    pub fn failed(by: By, why: impl Into<String>) -> Self {
+        Cause { by, why: why.into(), weight: FAILED }
+    }
+}
+/// The weight of a try that failed.
+const FAILED: u8 = 2;
 
 impl Gate {
     fn closed(reason: impl Into<String>) -> Self {
-        Gate::Closed { reason: reason.into(), busy: false }
+        Gate::Closed { reason: reason.into(), busy: false, by: By::Other }
+    }
+    fn busy(by: By, reason: impl Into<String>) -> Self {
+        Gate::Closed { reason: reason.into(), busy: true, by }
+    }
+
+    /// What shut it.
+    pub fn cause(&self) -> Option<Cause> {
+        match self {
+            Gate::Open => None,
+            Gate::Closed { reason, busy, by } => Some(Cause { by: *by, why: reason.clone(), weight: u8::from(*busy) }),
+        }
     }
 }
 
@@ -312,7 +378,7 @@ pub fn gate(f: &GateFacts) -> Gate {
 /// The questions both gates ask, and whether a till is open, which the restart's asks alone.
 fn asked(f: &GateFacts, closed_tills: bool) -> Gate {
     if !f.auto {
-        return Gate::closed("automatic updates are off (UPDATE_AUTO=off)");
+        return Gate::Closed { reason: "automatic updates are off (UPDATE_AUTO=off)".into(), busy: false, by: By::Off };
     }
     if !f.in_window {
         return Gate::closed("outside the maintenance window");
@@ -321,21 +387,21 @@ fn asked(f: &GateFacts, closed_tills: bool) -> Gate {
         return Gate::closed(format!("the network changed {} minutes ago", s / 60));
     }
     match if closed_tills { f.pos_open } else { Some(0) } {
-        None => return Gate::Closed { reason: "the API cannot say whether a till is open".into(), busy: true },
-        Some(n) if n > 0 => return Gate::Closed { reason: format!("{n} POS session(s) open"), busy: true },
+        None => return Gate::busy(By::Other, "the API cannot say whether a till is open"),
+        Some(n) if n > 0 => return Gate::busy(By::Tills, format!("{n} POS session(s) open")),
         _ => {}
     }
     match f.fiscal_in_flight {
-        None => return Gate::Closed { reason: "the API cannot say whether a fiscal command is in flight".into(), busy: true },
-        Some(n) if n > 0 => return Gate::Closed { reason: "a fiscal command is in flight".into(), busy: true },
+        None => return Gate::busy(By::Other, "the API cannot say whether a fiscal command is in flight"),
+        Some(n) if n > 0 => return Gate::busy(By::Other, "a fiscal command is in flight"),
         _ => {}
     }
     // B56 (row 84): a till in its turn holds the gate, 15 minutes at most from its install; shut, as
     // for a busy till, when the API cannot say.
     match f.till_turn {
-        None => return Gate::Closed { reason: "the API cannot say whether a till holds its turn".into(), busy: true },
+        None => return Gate::busy(By::Other, "the API cannot say whether a till holds its turn"),
         Some(t) if t.holds() => {
-            return Gate::Closed { reason: "a till is updating in its turn".into(), busy: true };
+            return Gate::busy(By::Other, "a till is updating in its turn");
         }
         _ => {}
     }
@@ -343,15 +409,14 @@ fn asked(f: &GateFacts, closed_tills: bool) -> Gate {
     match &f.desktop {
         // B47 mend 3 (F-E): a line that cannot be read holds the gate, as busy, naming the file (as N2
         // refuses the helper's reads): never read as a release that needs nothing.
-        Some(Err(why)) => Gate::Closed { reason: format!("the desktop app the version to install needs is not known: {why}"), busy: true },
-        Some(Ok(DesktopNeed { release, need, below: None })) => Gate::Closed {
-            reason: format!("{release} needs desktop app {need} or newer, and the API cannot say which desktop app each till runs"),
-            busy: true,
-        },
-        Some(Ok(DesktopNeed { release, need, below: Some(below) })) if !below.is_empty() => Gate::Closed {
-            reason: format!("{release} needs desktop app {need} or newer, and {} run(s) older: update the desktop app there, or revoke a till that is gone", named(below)),
-            busy: true,
-        },
+        Some(Err(why)) => Gate::busy(By::Other, format!("the desktop app the version to install needs is not known: {why}")),
+        Some(Ok(DesktopNeed { release, need, below: None })) => {
+            Gate::busy(By::Other, format!("{release} needs desktop app {need} or newer, and the API cannot say which desktop app each till runs"))
+        }
+        Some(Ok(DesktopNeed { release, need, below: Some(below) })) if !below.is_empty() => Gate::busy(
+            By::Desktop,
+            format!("{release} needs desktop app {need} or newer, and {} run(s) older: update the desktop app there, or revoke a till that is gone", named(below)),
+        ),
         _ => Gate::Open,
     }
 }
@@ -547,6 +612,18 @@ pub fn spawn_wake(root: Option<Root>, serving: Arc<Serving>, data: PathBuf) -> O
     Some(tokio::spawn(wake_while_marked(root, serving, data, own)))
 }
 
+/// One look of [`wake_while_marked`]: whether any mark of the update state wakes a run now. `alone`: the supervisor watches the
+/// version handed over to alone ([`crate::supervisor::ApiWatch::watches_alone`]). `named`: the version the service names.
+fn any_mark_wakes(state: Option<&UpdateState>, owed: Option<&follows::Owed>, running: &str, own: &install::SupervisorRun, alone: bool, named: &dyn Fn() -> Option<String>, since_last: Option<Duration>) -> bool {
+    if left_to_the_supervisor(state, running, alone) || follows::mark_left_alone(owed, state, alone) {
+        return false;
+    }
+    mark_wake_due(state, running, own, since_last)
+        || apply_wake_due(state, running, named, since_last)
+        || handover_wake_due(state, running, named, since_last)
+        || (follows::mark_wanted(owed, state) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY))
+}
+
 /// B47: the loop of [`mark_wake_due`], for as long as the supervisor runs.
 async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own: install::SupervisorRun) {
     let mut last: Option<Instant> = None;
@@ -557,12 +634,8 @@ async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own
         let alone = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
         // FR-20.146 (row 72): the supervisor's own way back, marked at once and then left to its gate.
         let owed = follows::owed(state.as_ref(), &serving.home(), &running);
-        if left_to_the_supervisor(state.as_ref(), &running, alone) || follows::mark_left_alone(owed.as_ref(), state.as_ref(), alone) {
-            tokio::time::sleep(MARK_LOOK).await;
-            continue;
-        }
         let named = || crate::pointer::service_version(&root);
-        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &named, since_last) || handover_wake_due(state.as_ref(), &running, &named, since_last) || (follows::mark_wanted(owed.as_ref(), state.as_ref()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)) {
+        if any_mark_wakes(state.as_ref(), owed.as_ref(), &running, &own, alone, &named, since_last) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -581,12 +654,41 @@ fn gate_json(gate: &Gate) -> serde_json::Value {
     }
 }
 
-/// The windows an available version was kept from by open sessions (`state/update-deferrals.json`).
+/// The windows an available version was kept from by open sessions (`state/update-deferrals.json`), or the restart that follows a
+/// handover by anything.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Deferrals {
     pub version: String,
     pub windows: Vec<String>,
+    /// FR-20.146: what was in the way in the last of them, said when nobody could see it (by day the gate is shut by the clock).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_the_way: Option<InTheWay>,
+}
+
+/// A [`Cause`], as it is kept.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InTheWay {
+    pub by: String,
+    pub why: String,
+    /// The night, and [`Cause::weight`].
+    pub day: String,
+    pub weight: u8,
+}
+
+impl InTheWay {
+    /// A try was made that night, and failed.
+    pub fn was_tried(&self) -> bool {
+        self.weight >= FAILED
+    }
+}
+
+/// A maintenance window that is open: the day it began on, and when (Unix seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Night {
+    pub day: time::Date,
+    pub began: i64,
 }
 
 impl Deferrals {
@@ -594,13 +696,45 @@ impl Deferrals {
     /// last month's release never count against an unrelated one.
     pub fn record(&mut self, version: &str, day: time::Date) -> usize {
         if self.version != version {
-            *self = Deferrals { version: version.to_string(), windows: vec![] };
+            *self = Deferrals { version: version.to_string(), ..Default::default() };
         }
         let d = day.to_string();
         if !self.windows.contains(&d) {
             self.windows.push(d);
         }
         self.windows.len()
+    }
+
+    /// What was in the way in `day`'s window, of a window that counts: the last seen that night, unless something heavier was.
+    pub fn note(&mut self, version: &str, day: time::Date, cause: &Cause) {
+        let day = day.to_string();
+        let heavier = self.in_the_way.as_ref().is_some_and(|w| w.day == day && w.weight > cause.weight);
+        if self.version == version && self.windows.contains(&day) && !heavier {
+            self.in_the_way = Some(InTheWay { by: cause.by.word().into(), why: cause.why.clone(), day, weight: cause.weight });
+        }
+    }
+
+    /// `v`'s windows, whether they alarm, and what was in the way in the last of them, for the status of `version`.
+    pub fn say(&self, version: &str, v: &mut serde_json::Value) {
+        let windows = if self.version == version { self.windows.len() } else { 0 };
+        v["blockedWindows"] = windows.into();
+        v["alarm"] = (windows >= ALARM_WINDOWS).into();
+        if let Some(w) = self.in_the_way.as_ref().filter(|_| windows > 0) {
+            v["inTheWay"] = serde_json::json!({ "by": w.by, "why": w.why });
+        }
+    }
+}
+
+/// What `lgr-server status` adds to an update that waits, or to its last step, once it alarms: for how many windows, what was in
+/// the way in the last of them, and the one thing the owner does. Empty with no alarm.
+pub fn alarm_words(update: &serde_json::Value) -> String {
+    if update["alarm"] != true {
+        return String::new();
+    }
+    let windows = update["blockedWindows"].as_u64().unwrap_or(0);
+    match (update["inTheWay"]["by"].as_str(), update["inTheWay"]["why"].as_str()) {
+        (Some(by), Some(why)) => format!("  ALARM: for {windows} windows; in the last: {why}. {}", what_to_do(by)),
+        _ => format!("  ALARM: for {windows} windows"),
     }
 }
 
@@ -930,7 +1064,10 @@ fn update_status(l: &Look) -> serde_json::Value {
         });
     }
     // FR-20.20: the windows open tills kept it out, counted whatever else is said.
-    let blocked = if l.deferrals.version == *v { l.deferrals.windows.len() } else { 0 };
+    let counted = |mut said: serde_json::Value| {
+        l.deferrals.say(v, &mut said);
+        said
+    };
     let reason = match l.gate {
         Gate::Open => None,
         Gate::Closed { reason, .. } => Some(reason.as_str()),
@@ -951,7 +1088,7 @@ fn update_status(l: &Look) -> serde_json::Value {
     }
     // #952: the last attempt failed for it. `reason` is why it is not tried now, when it is not.
     if let Some(f) = l.failure {
-        return serde_json::json!({
+        return counted(serde_json::json!({
             "state": "failing",
             "running": l.running,
             "supto": l.supto,
@@ -960,23 +1097,19 @@ fn update_status(l: &Look) -> serde_json::Value {
             "failedAt": rfc3339(f.at),
             "nextTryAt": l.next_try.and_then(rfc3339),
             "reason": reason,
-            "blockedWindows": blocked,
-            "alarm": blocked >= ALARM_WINDOWS,
             "checkedAt": l.checked_at,
-        });
+        }));
     }
     match reason {
         None => serde_json::json!({ "state": "installing", "running": l.running, "supto": l.supto, "available": v, "checkedAt": l.checked_at }),
-        Some(reason) => serde_json::json!({
+        Some(reason) => counted(serde_json::json!({
             "state": "deferred",
             "running": l.running,
             "supto": l.supto,
             "available": v,
             "reason": reason,
-            "blockedWindows": blocked,
-            "alarm": blocked >= ALARM_WINDOWS,
             "checkedAt": l.checked_at,
-        }),
+        })),
     }
 }
 
@@ -1026,13 +1159,22 @@ pub struct Updates {
     desktop_file: PathBuf,
     network: Mutex<(Vec<std::net::IpAddr>, Option<Instant>)>,
     pub status: Arc<Mutex<serde_json::Value>>,
+    /// How the helper is woken for the restart that follows (`pointer::wake_helper`; a test's own).
+    wake: fn(&std::path::Path) -> Result<()>,
+}
+
+/// What this supervisor's watch says of the version handed over to: it served its clean minutes, or why it failed.
+#[derive(Debug, Clone, Default)]
+struct Watched {
+    clean: bool,
+    failed: Option<String>,
 }
 
 impl Updates {
     pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), serving: Arc<Serving>, root: Option<Root>) -> Self {
         let deferrals_file = registrar.data.join("state").join("update-deferrals.json");
         let desktop_file = registrar.data.join("state").join("update-desktop-need.json");
-        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)) }
+        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)), wake: crate::pointer::wake_helper }
     }
 
     fn network_changed_secs_ago(&self) -> Option<u64> {
@@ -1069,9 +1211,8 @@ impl Updates {
     /// The gates as they are now: the clock, the settings, the network, and the API's tills; B47: and the
     /// desktop app the version to install needs (`candidate`: the offer, when the loop asks). `second_api`:
     /// [`Supervisor::second_api`].
-    pub async fn gates_now(&self, api: ApiControl, second_api: SecondApi, candidate: Option<&str>) -> (Gates, Option<time::Date>) {
+    pub async fn gates_now(&self, api: ApiControl, second_api: SecondApi, candidate: Option<&str>) -> (Gates, Option<Night>) {
         let local = local_now();
-        let in_window = local.map(|(_, m)| in_window(m, self.settings.window)).unwrap_or(false);
         // The API's own account of its tills; none (not started, no answer in 2 s) is a busy till.
         let api: serde_json::Value = match api {
             Some((socket, secret)) => match crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await {
@@ -1080,18 +1221,23 @@ impl Updates {
             },
             None => serde_json::Value::Null,
         };
-        let facts = GateFacts {
+        let night = local.and_then(|(d, m)| crate::night_restart::night_of(d, m, self.settings.window)).map(|(day, open)| Night { day, began: install::now_secs() - open as i64 });
+        (Gates::of(&self.facts(&api, local, candidate), second_api), night)
+    }
+
+    /// What the gates ask, by the API's status `api` and the machine's clock.
+    fn facts(&self, api: &serde_json::Value, local: Option<(time::Date, u32)>, candidate: Option<&str>) -> GateFacts {
+        GateFacts {
             auto: self.settings.auto,
-            in_window,
+            in_window: local.is_some_and(|(_, m)| in_window(m, self.settings.window)),
             network_changed_secs_ago: self.network_changed_secs_ago(),
             pos_open: api["posOpen"].as_u64(),
             fiscal_in_flight: api["fiscalInFlight"].as_u64(),
             // FR-20.146: the restart that follows brings no version that a till could be below.
-            desktop: if self.owed().is_some() { None } else { self.desktop_need(&api, candidate) },
-            till_turn: till_turn_from(&api),
-            background_tasks: tasks_running(&api, local, self.settings.window),
-        };
-        (Gates::of(&facts, second_api), local.and_then(|(d, m)| window_day(d, m, self.settings.window)))
+            desktop: if self.owed().is_some() { None } else { self.desktop_need(api, candidate) },
+            till_turn: till_turn_from(api),
+            background_tasks: tasks_running(api, local, self.settings.window),
+        }
     }
 
     /// FR-20.146: the restart that this server owes after a handover.
@@ -1099,43 +1245,61 @@ impl Updates {
         follows::owed(self.root.as_ref().and_then(|r| UpdateState::load(r).ok()).as_ref(), &self.serving.home(), &self.serving.version())
     }
 
-    /// Counts a window of `day` under `name`: how many there are now, and whether this one is new.
-    fn count_window(&self, deferrals: &mut Deferrals, name: &str, day: time::Date) -> (usize, bool) {
+    /// Counts a window of `day` under `name` where `count` says so, and keeps what was in its way: how many there are now, and
+    /// whether this one is new.
+    fn count_window(&self, deferrals: &mut Deferrals, name: &str, day: time::Date, count: bool, cause: Option<&Cause>) -> (usize, bool) {
         let before = deferrals.clone();
-        let windows = deferrals.record(name, day);
-        if let Some(dir) = self.deferrals_file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if count {
+            deferrals.record(name, day);
         }
-        let _ = std::fs::write(&self.deferrals_file, serde_json::to_string(&deferrals).unwrap_or_default());
-        (windows, *deferrals != before)
+        if let Some(cause) = cause {
+            deferrals.note(name, day, cause);
+        }
+        if *deferrals != before {
+            if let Some(dir) = self.deferrals_file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&self.deferrals_file, serde_json::to_string(&deferrals).unwrap_or_default());
+        }
+        (deferrals.windows.len(), count && (deferrals.version != before.version || deferrals.windows.len() != before.windows.len()))
     }
 
     /// FR-20.146: one look while the restart that follows is owed: the helper woken at the restart's gate, or the window counted
     /// against it, and the status. ⚠ No offer is looked at meanwhile: none installs before this version is confirmed.
-    fn look_for_the_restart(&self, owed: &follows::Owed, clean: bool, (gate, day): (&Gate, Option<time::Date>), deferrals: &mut Deferrals, last: &mut Option<(String, Instant)>, checked_at: &str) {
+    fn look_for_the_restart(&self, owed: &follows::Owed, watched: &Watched, (gates, night): (&Gates, Option<Night>), deferrals: &mut Deferrals, last: &mut Option<(String, Instant)>, checked_at: &str) {
+        // ⚠ The restart's, never the handover's, which a till may hold open.
+        let gate = &gates.restart;
+        let mut cause = gate.cause();
         let since = last.as_ref().filter(|(v, _)| *v == owed.serves).map(|(_, at)| at.elapsed());
-        let mut step = if clean { follows::step(gate, day.is_some(), since) } else { Default::default() };
+        let mut step = if watched.clean { follows::step(gate, night.is_some(), since) } else { Default::default() };
         if step.wake {
             tracing::info!(version = %owed.serves, home = %owed.home, "the version handed over to serves under the supervisor of another, and nothing is in the way of its restart: waking the update helper");
-            match crate::pointer::wake_helper(&self.registrar.data) {
+            match (self.wake)(&self.registrar.data) {
                 Ok(()) => *last = Some((owed.serves.clone(), Instant::now())),
                 Err(e) => {
-                    step.count = day.is_some();
+                    step.count = night.is_some();
+                    cause = Some(Cause::failed(By::Other, format!("the update helper could not be woken: {e:#}")));
                     tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken");
                 }
             }
         }
         let attempt = self.root.as_ref().and_then(LastAttempt::load);
-        if let Some(day) = day.filter(|_| step.count) {
-            let (windows, new) = self.count_window(deferrals, &follows::counted_as(owed), day);
-            if new && windows >= ALARM_WINDOWS {
-                tracing::error!(version = %owed.serves, windows, "the last step of an update, a restart of the server, has waited through {windows} maintenance windows: no newer version installs before it. Close the tills at night, or restart the service at a quiet moment");
+        if let Some(night) = night.filter(|_| watched.clean) {
+            // A try that failed in this window: it did not bring it, whatever shuts the gate now.
+            if let Some(failed) = follows::failed_try(owed, attempt.as_ref(), Some(night.began)) {
+                step.count = true;
+                cause = Some(failed);
+            }
+            let cause = cause.or_else(|| step.count.then(|| Cause { by: By::Other, why: "the update helper was woken for it, and it did not come".into(), weight: 1 }));
+            let (windows, new) = self.count_window(deferrals, &follows::counted_as(owed), night.day, step.count, cause.as_ref());
+            if let Some(w) = deferrals.in_the_way.as_ref().filter(|_| new && windows >= ALARM_WINDOWS) {
+                tracing::error!(version = %owed.serves, windows, "the last step of an update, a restart of the server, has waited through {windows} maintenance windows: no newer version installs before it. In the last: {}. {}", w.why, what_to_do(&w.by));
             } else if new {
                 tracing::warn!(version = %owed.serves, windows, "the last step of an update, a restart of the server, waits: `lgr-server status` says for what");
             }
         }
         let supto = self.serving.supto();
-        let mut said = follows::status_of(&follows::Look { owed, clean, auto: self.settings.auto, gate, deferrals, last: attempt.as_ref(), supto: &supto, checked_at });
+        let mut said = follows::status_of(&follows::Look { owed, clean: watched.clean, failed: watched.failed.as_deref(), auto: self.settings.auto, gate, deferrals, last: attempt.as_ref(), supto: &supto, checked_at });
         let state = self.root.as_ref().and_then(|r| UpdateState::load(r).ok());
         let way_back = way_back_of(state.as_ref(), &owed.serves, local_now().map(|(d, _)| d));
         if !way_back.is_null() {
@@ -1252,10 +1416,14 @@ impl Updates {
                 tokio::time::sleep(TICK).await;
                 continue;
             }
-            let (gates, day) = self.gates_now(sup.api_control(), sup.second_api(), candidate.as_ref().map(|c| c.version.as_str())).await;
+            let (gates, night) = self.gates_now(sup.api_control(), sup.second_api(), candidate.as_ref().map(|c| c.version.as_str())).await;
             if let Some(owed) = self.owed() {
-                let clean = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
-                self.look_for_the_restart(&owed, clean, (&gates.restart, day), &mut deferrals, &mut last_follow, &now);
+                let watched = {
+                    let watch = crate::supervisor::process_api_watch();
+                    let w = watch.lock().unwrap_or_else(|p| p.into_inner());
+                    Watched { clean: w.watches_alone(), failed: w.why_it_failed().map(str::to_string) }
+                };
+                self.look_for_the_restart(&owed, &watched, (&gates, night), &mut deferrals, &mut last_follow, &now);
                 tokio::time::sleep(TICK).await;
                 continue;
             }
@@ -1292,10 +1460,10 @@ impl Updates {
                     }
                 }
                 OfferStep::Count(v) => {
-                    if let Some(day) = day {
-                        let (blocked, _) = self.count_window(&mut deferrals, v, day);
-                        if blocked >= ALARM_WINDOWS {
-                            tracing::error!(version = %v, windows = blocked, "open sessions have kept this update from installing through {blocked} maintenance windows: close the tills at night");
+                    if let Some(night) = night {
+                        let (blocked, _) = self.count_window(&mut deferrals, v, night.day, true, gate.cause().as_ref());
+                        if let Some(w) = deferrals.in_the_way.as_ref().filter(|_| blocked >= ALARM_WINDOWS) {
+                            tracing::error!(version = %v, windows = blocked, "this update has been kept from installing through {blocked} maintenance windows. In the last: {}. {}", w.why, what_to_do(&w.by));
                         }
                     }
                 }
@@ -1538,18 +1706,165 @@ mod tests {
         task.abort();
         // The seven windows, each once, and each of them new.
         let owed = u.owed().unwrap();
-        let (gate, mut kept, mut last) = (Gate::Closed { reason: "a till is updating in its turn".into(), busy: true }, Deferrals::default(), None);
+        let (restart, mut kept, mut last) = (Gate::Closed { reason: "a till is updating in its turn".into(), busy: true, by: By::Other }, Deferrals::default(), None);
         for d in 1..=7 {
             for _ in 0..2 {
-                u.look_for_the_restart(&owed, true, (&gate, Some(date(2026, 12, d))), &mut kept, &mut last, "now");
+                // The handover's gate is open: a till in its turn holds the restart's alone.
+                let gates = Gates { restart: restart.clone(), handover: Some(Ok(Gate::Open)) };
+                u.look_for_the_restart(&owed, &clean(), (&gates, night(d)), &mut kept, &mut last, "now");
             }
             let said = u.status.lock().unwrap().clone();
             assert_eq!((said["blockedWindows"].as_u64(), said["alarm"].as_bool()), (Some(u64::from(d)), Some(d == 7)), "{said}");
         }
         assert!(last.is_none(), "a till in its turn: no helper is woken");
+        assert_eq!(kept.in_the_way.as_ref().map(|w| w.why.as_str()), Some("a till is updating in its turn"), "nor tried to be");
         let kept: Deferrals = serde_json::from_str(&std::fs::read_to_string(&u.deferrals_file).unwrap()).unwrap();
-        assert_eq!((kept.version.as_str(), kept.windows.len()), ("2.0.0 restart", 7));
+        assert_eq!((kept.version.as_str(), kept.windows.len()), ("2.0.0 restart 1", 7));
+        // What a till's desktop app would have to be is asked for a version to install, never for this restart.
+        std::fs::write(root.version_dir("3.0.0").join("HOME.json"), r#"{"version":"3.0.0","oldestDesktop":"9.9.9"}"#).unwrap();
+        let api = serde_json::json!({ "desktopApps": [{ "name": "Till 1", "version": "0.1.0" }] });
+        assert!(u.facts(&api, None, Some("3.0.0")).desktop.is_none());
+        UpdateState { current: "2.0.0".into(), last_known_good: "2.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        sup.set_home("2.0.0".into(), Some(root.clone()));
+        assert!(u.owed().is_none() && u.facts(&api, None, Some("3.0.0")).desktop.is_some());
         sup.serving().forget();
+    }
+
+    /// FR-20.146: a server that owes the restart, whose helper is woken by `wake`.
+    fn owing(dir: &std::path::Path, wake: fn(&std::path::Path) -> Result<()>) -> (Updates, follows::Owed) {
+        let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::through("127.0.0.1", 9, None))).unwrap();
+        let registrar = Arc::new(Registrar { data: dir.join("data"), client, wake: tokio::sync::Notify::new() });
+        let u = Updates::new(registrar, Settings::default(), (0, String::new()), Supervisor::new(Default::default()).serving(), Some(Root(dir.to_path_buf())));
+        (Updates { wake, ..u }, follows::Owed { serves: "2.0.0".into(), home: "1.0.0".into(), way_back: false, since: 1 })
+    }
+    fn both(gate: Gate) -> Gates {
+        Gates { restart: gate.clone(), handover: Some(Ok(gate)) }
+    }
+
+    /// FR-20.146: nobody is woken before the version served its clean minutes, nor is a window counted; a helper that cannot be
+    /// woken counts the window at once and is what was in the way; one woken an hour ago with nothing to show counts too.
+    #[tokio::test]
+    async fn a_wake_that_fails_counts_the_window_and_none_is_made_before_the_clean_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (u, owed) = owing(dir.path(), |_| anyhow::bail!("Access is denied"));
+        let (mut kept, mut last) = (Deferrals::default(), None);
+        u.look_for_the_restart(&owed, &Watched::default(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+        assert_eq!(kept, Deferrals::default(), "young: nothing is asked and nothing is counted");
+        u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+        let w = kept.in_the_way.clone().unwrap();
+        assert_eq!((kept.windows.len(), last.is_none(), w.by.as_str(), w.was_tried()), (1, true, "other", true));
+        assert!(w.why.contains("Access is denied"), "{}", w.why);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (u, owed) = owing(dir.path(), |_| Ok(()));
+        let (mut kept, mut last) = (Deferrals::default(), None);
+        u.look_for_the_restart(&owed, &Watched::default(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+        assert!(last.is_none());
+        u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+        assert!(last.is_some() && kept.windows.is_empty());
+        // The run it woke failed: the night counts at once, not an hour later.
+        LastAttempt::failed("2.0.0", "no backup: the disk is full").save(u.root.as_ref().unwrap()).unwrap();
+        u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+        assert_eq!((kept.windows.len(), kept.in_the_way.as_ref().map(|w| w.by.as_str())), (1, Some("backup")));
+        std::fs::remove_file(LastAttempt::file(u.root.as_ref().unwrap())).unwrap();
+        kept = Deferrals::default();
+        // An hour ago. ⚠ On Windows no such time is known within an hour of the machine's start.
+        if let Some(ago) = Instant::now().checked_sub(WAKE_EVERY) {
+            last = Some(("2.0.0".into(), ago));
+            u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(1)), &mut kept, &mut last, "now");
+            assert_eq!((kept.windows.len(), kept.in_the_way.map(|w| w.by)), (1, Some("other".into())));
+        }
+    }
+
+    /// FR-20.146: by day, with the gate shut by the clock, the alarm says what was in the way in the nights: a till left open, or
+    /// a backup that failed, with its reason, over a till at another hour of the same night; and the one thing to do.
+    #[tokio::test]
+    async fn the_alarm_says_by_day_what_was_in_the_way_at_night_and_what_to_do() {
+        let day = both(Gate::closed("outside the maintenance window"));
+        let tills = both(gate(&GateFacts { pos_open: Some(2), ..facts() }));
+        for backup in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (u, owed) = owing(dir.path(), |_| Ok(()));
+            let root = u.root.clone().unwrap();
+            let (mut kept, mut last) = (Deferrals::default(), None);
+            // One of an earlier night: not what kept this one.
+            LastAttempt { at: install::now_secs() - 90_000, ..LastAttempt::failed("2.0.0", "no backup: an old one") }.save(&root).unwrap();
+            for d in 1..=7 {
+                u.look_for_the_restart(&owed, &clean(), (&tills, night(d)), &mut kept, &mut last, "now");
+                assert_eq!(kept.in_the_way.as_ref().map(|w| (w.by.as_str(), w.why.as_str())), Some(("tills", "2 POS session(s) open")));
+                if backup {
+                    LastAttempt::failed("2.0.0", "no backup: the disk is full").save(&root).unwrap();
+                    u.look_for_the_restart(&owed, &clean(), (&both(Gate::Open), night(d)), &mut kept, &mut last, "now");
+                    u.look_for_the_restart(&owed, &clean(), (&tills, night(d)), &mut kept, &mut last, "now");
+                    LastAttempt { at: install::now_secs() - 90_000, ..LastAttempt::failed("2.0.0", "no backup: the disk is full") }.save(&root).unwrap();
+                }
+                u.look_for_the_restart(&owed, &clean(), (&day, None), &mut kept, &mut last, "now");
+                let said = u.status.lock().unwrap().clone();
+                let tried = if backup && d < 7 { "; the last try: no backup: the disk is full" } else { "" };
+                assert_eq!(said["reason"], format!("outside the maintenance window{tried}"), "night {d}");
+            }
+            let said = u.status.lock().unwrap().clone();
+            let (by, why, act) = if backup { ("backup", "no backup: the disk is full", "Put right what the backup says") } else { ("tills", "2 POS session(s) open", "Close the tills at night") };
+            assert_eq!(said["inTheWay"], serde_json::json!({ "by": by, "why": why }));
+            let line = follows::status_line(&said).unwrap();
+            assert!(line.contains(&format!("ALARM: for 7 windows; in the last: {why}. {act}")), "{line}");
+            // Kept over a start of the supervisor.
+            let read: Deferrals = serde_json::from_str(&std::fs::read_to_string(&u.deferrals_file).unwrap()).unwrap();
+            assert_eq!(read, kept);
+        }
+    }
+
+    /// FR-20.146: the same of an update that waits: one rule, by what an owner does about it.
+    #[test]
+    fn an_update_that_waits_says_what_was_in_the_way_too() {
+        let c = candidate("0.1.913");
+        let day = Gate::closed("outside the maintenance window");
+        let old_till = DesktopNeed { release: "0.1.913".into(), need: "0.2.0".into(), below: Some(vec!["Till 2 (desktop app 0.1.9)".into()]) };
+        for (f, by) in [
+            (GateFacts { pos_open: Some(1), ..facts() }, "tills"),
+            (GateFacts { desktop: Some(Ok(old_till)), ..facts() }, "desktop"),
+            (GateFacts { pos_open: None, ..facts() }, "other"),
+            (GateFacts { fiscal_in_flight: Some(1), ..facts() }, "other"),
+        ] {
+            let (mut d, cause) = (Deferrals::default(), gate(&f).cause().unwrap());
+            for n in 1..=7 {
+                d.record("0.1.913", date(2026, 12, n));
+                d.note("0.1.913", date(2026, 12, n), &cause);
+            }
+            let said = status_of(&look(Some(&c), &day, &d, None, None));
+            assert_eq!((said["inTheWay"]["by"].as_str(), said["inTheWay"]["why"].as_str()), (Some(by), Some(cause.why.as_str())));
+            assert_eq!(alarm_words(&said), format!("  ALARM: for 7 windows; in the last: {}. {}", cause.why, what_to_do(by)));
+            // Another version's windows are none of this one's, nor is what was in their way.
+            let newer = candidate("0.1.914");
+            let other = status_of(&look(Some(&newer), &day, &d, None, None));
+            assert_eq!((other["blockedWindows"].as_u64(), other.get("inTheWay")), (Some(0), None));
+        }
+        assert_eq!(gate(&GateFacts { auto: false, ..facts() }).cause().map(|c| c.by), Some(By::Off));
+        // A file from before it, and no alarm.
+        let old: Deferrals = serde_json::from_str(r#"{"version":"0.1.913","windows":["1","2","3","4","5","6","7"]}"#).unwrap();
+        assert_eq!(alarm_words(&status_of(&look(Some(&c), &day, &old, None, None))), "  ALARM: for 7 windows");
+        assert_eq!(alarm_words(&status_of(&look(Some(&c), &day, &Deferrals::default(), None, None))), "");
+    }
+
+    /// FR-20.146 (row 72): the supervisor's own way back wakes a run to be marked, and none once it is marked and watched alone.
+    #[test]
+    fn the_own_way_back_wakes_a_run_for_its_mark_and_none_after_it() {
+        let own = install::SupervisorRun { pid: 1, started: Some(1) };
+        let state = UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() };
+        let wakes = |s: &UpdateState, alone: bool, since: Option<Duration>| any_mark_wakes(Some(s), follows::owed(Some(s), "2.0.0", "1.0.0").as_ref(), "1.0.0", &own, alone, &|| Some("1.0.0".into()), since);
+        assert!(wakes(&state, true, None) && wakes(&state, true, Some(MARK_WAKE_EVERY)));
+        assert!(!wakes(&state, true, Some(MARK_WAKE_EVERY / 2)));
+        let marked = state.going_back_marked(install::GoingBack { left: "2.0.0".into(), to: "1.0.0".into(), by: follows::OWN.into(), ..Default::default() });
+        assert!(!wakes(&marked, true, None), "it waits for its gate");
+        assert!(wakes(&marked, false, None), "it failed, or is young: a run judges it");
+    }
+
+    fn clean() -> Watched {
+        Watched { clean: true, failed: None }
+    }
+    /// The night of a day of December 2026, begun an hour ago.
+    fn night(d: u8) -> Option<Night> {
+        Some(Night { day: date(2026, 12, d), began: install::now_secs() - 3_600 })
     }
 
     #[test]
@@ -1563,6 +1878,17 @@ mod tests {
         assert_eq!(d.windows.len(), ALARM_WINDOWS);
         // Another version starts from none.
         assert_eq!(d.record("0.2.1", date(2026, 11, 1)), 1);
+        assert_eq!(d.in_the_way, None);
+        // Within a night the heavier stays, whatever is seen after it; the next night's own is taken; one not counted has none.
+        let cause = |weight: u8| Cause { by: By::Other, why: weight.to_string(), weight };
+        let noted = |d: &mut Deferrals, day: u8, weight: u8| {
+            d.note("0.2.1", date(2026, 11, day), &cause(weight));
+            d.in_the_way.as_ref().map(|w| w.weight)
+        };
+        assert_eq!([1, 0, 2, 1].map(|w| noted(&mut d, 1, w)), [Some(1), Some(1), Some(2), Some(2)]);
+        assert_eq!(noted(&mut d, 2, 0), Some(2), "not counted");
+        d.record("0.2.1", date(2026, 11, 2));
+        assert_eq!(noted(&mut d, 2, 0), Some(0));
     }
 
     #[test]
@@ -1598,7 +1924,7 @@ mod tests {
         assert_eq!(installed_by_package_waiting(None, "0.1.912"), None);
 
         let (offer, newer, d) = (candidate("0.1.913"), candidate("0.1.914"), Deferrals::default());
-        let busy = Gate::Closed { reason: "1 POS session(s) open".into(), busy: true };
+        let busy = Gate::Closed { reason: "1 POS session(s) open".into(), busy: true, by: By::Tills };
         for (c, gate) in [(None, &Gate::Open), (Some(&offer), &Gate::Open), (Some(&newer), &Gate::Open), (Some(&offer), &busy)] {
             let s = status_of(&Look { waiting: Some("0.1.913"), ..look(c, gate, &d, None, None) });
             assert_eq!((s["state"].as_str(), s["available"].as_str(), s["running"].as_str()), (Some("deferred"), Some("0.1.913"), Some("0.1.912")), "{s}");
@@ -1687,8 +2013,8 @@ mod tests {
         assert!(s["reason"].is_null(), "{s}");
         assert!(!holds_night_restart(&s), "a failing update never holds the night restart");
         // Outside the window it still says it is failing, and why it waits; the tills' count stays.
-        let closed = Gate::Closed { reason: "outside the maintenance window".into(), busy: false };
-        let seven = Deferrals { version: "0.1.913".into(), windows: (1..=7).map(|d| format!("2026-11-{d:02}")).collect() };
+        let closed = Gate::Closed { reason: "outside the maintenance window".into(), busy: false, by: By::Other };
+        let seven = Deferrals { version: "0.1.913".into(), windows: (1..=7).map(|d| format!("2026-11-{d:02}")).collect(), in_the_way: None };
         let s = status_of(&look(Some(&c), &closed, &seven, Some(&failed), None));
         assert_eq!((s["state"].as_str(), s["reason"].as_str()), (Some("failing"), Some("outside the maintenance window")));
         assert_eq!((s["blockedWindows"].as_u64(), s["alarm"].as_bool()), (Some(7), Some(true)));
@@ -1734,7 +2060,7 @@ mod tests {
     #[test]
     fn a_newer_offer_is_skipped_while_the_way_back_is_open() {
         let c = candidate("0.1.914");
-        let busy = Gate::Closed { reason: "a till is open".into(), busy: true };
+        let busy = Gate::Closed { reason: "a till is open".into(), busy: true, by: By::Tills };
         assert_eq!(offer_step(Some(&c), &Gate::Open, true, None), OfferStep::Nothing);
         assert_eq!(offer_step(Some(&c), &busy, true, None), OfferStep::Nothing);
         // Not held: woken at an open gate, at most hourly for one version; a till's window is counted.
@@ -1850,7 +2176,7 @@ mod tests {
     #[test]
     fn the_next_try_is_the_next_wake_or_the_next_window() {
         let s = Settings::default();
-        let closed = |busy| Gate::Closed { reason: "x".into(), busy };
+        let closed = |busy| Gate::Closed { reason: "x".into(), busy, by: By::Other };
         // Open: an hour after the last wake, or now when none was made (it is made this look).
         assert_eq!(next_try(&Gate::Open, s, Some(23 * 60), 10_000, Some(9_000)), Some(9_000 + 3600));
         assert_eq!(next_try(&Gate::Open, s, Some(23 * 60), 20_000, Some(9_000)), Some(20_000));
@@ -1902,15 +2228,16 @@ mod tests {
             closed,
             Gate::Closed {
                 reason: "0.1.17 needs desktop app 0.2.0 or newer, and the tills Каса 3 (desktop app not known), Каса 2 (desktop app 0.1.9) run(s) older: update the desktop app there, or revoke a till that is gone".into(),
-                busy: true
+                busy: true,
+                by: By::Desktop,
             }
         );
-        assert!(matches!(gate(&need(None)), Gate::Closed { busy: true, reason } if reason.contains("cannot say which desktop app each till runs")));
+        assert!(matches!(gate(&need(None)), Gate::Closed { busy: true, reason, by: By::Other } if reason.contains("cannot say which desktop app each till runs")));
         assert_eq!(gate(&need(Some(vec![]))), Gate::Open);
         assert_eq!(gate(&GateFacts { desktop: None, ..facts() }), Gate::Open);
         // Each such closure counts toward the alarm, the till named in the status's reason.
         let c = candidate("0.1.17");
-        let d = Deferrals { version: "0.1.17".into(), windows: (1..=7).map(|n| format!("2026-12-{n:02}")).collect() };
+        let d = Deferrals { version: "0.1.17".into(), windows: (1..=7).map(|n| format!("2026-12-{n:02}")).collect(), in_the_way: None };
         assert!(matches!(offer_step(Some(&c), &closed, false, None), OfferStep::Count(v) if v == "0.1.17"));
         let st = status_of(&look(Some(&c), &closed, &d, None, None));
         assert_eq!((st["state"].as_str(), st["alarm"].as_bool(), st["blockedWindows"].as_u64()), (Some("deferred"), Some(true), Some(7)));
@@ -1957,7 +2284,7 @@ mod tests {
         let why = desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.18")).unwrap().unwrap_err();
         assert!(why.contains("HOME.json") && why.contains("0.1.18"), "{why}");
         let shut = gate(&GateFacts { desktop: Some(Err(why)), ..facts() });
-        assert!(matches!(&shut, Gate::Closed { busy: true, reason } if reason.contains("is not known") && reason.contains("HOME.json")), "{shut:?}");
+        assert!(matches!(&shut, Gate::Closed { busy: true, reason, by: By::Other } if reason.contains("is not known") && reason.contains("HOME.json")), "{shut:?}");
         // Removed from disk: the kept line holds for its own offer only.
         std::fs::remove_dir_all(root.versions()).unwrap();
         assert_eq!(desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.17")), Some(Ok(line.clone())));

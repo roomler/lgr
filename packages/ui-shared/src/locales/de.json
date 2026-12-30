@@ -6593,6 +6593,14 @@
     "updateAlarm": "seit {n} Nächten durch offene Kassen aufgehalten",
     "updateLastStep": "{version} läuft; der letzte Schritt des Updates, ein Neustart des Servers, wartet: {reason}",
     "updateLastStepAlarm": "seit {n} Nächten: vorher wird keine neuere Version installiert",
+    "updateAlarmNights": "seit {n} Nächten",
+    "updateInTheWay": {
+      "tills": "in der letzten dieser Nächte war eine Kasse offen geblieben. Schließen Sie die Kassen am Abend",
+      "desktop": "in der letzten dieser Nächte hatte eine Kasse eine ältere Desktop-App ({why}). Aktualisieren Sie sie dort, oder widerrufen Sie eine Kasse, die es nicht mehr gibt",
+      "backup": "in der letzten dieser Nächte konnte keine Sicherung erstellt werden ({why}). Beheben Sie das, der Rest folgt von selbst",
+      "off": "automatische Updates sind ausgeschaltet. Schalten Sie sie ein, oder starten Sie den Server in einem ruhigen Moment neu",
+      "other": "im Weg in der letzten dieser Nächte: {why}. Starten Sie den Server in einem ruhigen Moment neu"
+    },
     "updateFailing": "{version} lässt sich nicht installieren: {error}",
     "updateNextTry": "nächster Versuch {when}",
     "returnFailed": "{from} lief nach dem Zurückgehen nicht, und {version} ist nach der Rückkehr ebenfalls fehlgeschlagen: Der Server bleibt auf {version} und ändert nichts von selbst. Beheben Sie am Server-Computer die Ursache und starten Sie den Dienst neu, oder installieren Sie eine neuere Version",

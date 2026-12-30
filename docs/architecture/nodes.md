@@ -672,7 +672,7 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
 - **The states** (`update.state` in the status and the health frame, `updates.rs#status_of`):
   `up-to-date` (nothing newer is offered), `installing` (offered, the gate is open, and no attempt
   failed for it since the helper was last woken), `deferred` (the gate is closed: `reason`,
-  `blockedWindows`, `alarm`; or a SUPTO version waits, `suptoWaiting`), `failing` (#952, below),
+  `blockedWindows`, `alarm`, and `inTheWay`, what kept the last of them, FR-20.146; or a SUPTO version waits, `suptoWaiting`), `failing` (#952, below),
   `not-versioned`, and `image` / `manual` where nothing here installs (FR-20.12).
 - **An attempt that failed says so** (#952). The helper writes its last attempt to
   `update/last-attempt.json` (whole: a temporary file, flushed, renamed; `install::LastAttempt`):
@@ -933,7 +933,7 @@ and removed none, and in that run mongod 7.0.24 opened the data again and still 
 server at 7.0 reaches 8.2 only through a version that carries 8.0, which is the "more than one
 release ahead" row of the table above.
 
-### On macOS (FR-20.141)
+### On macOS (FR-20.147)
 
 The server runs under launchd by the same rules: the update helper, its watch and its way back are the same code, and
 `packages/server/src/launchd.rs` answers for launchd what `pointer.rs` asks of systemd and of the Windows service manager.

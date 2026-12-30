@@ -35,6 +35,34 @@ use std::sync::OnceLock;
 pub const STATE_FILE: &str = "state.json";
 /// The helper's last attempt at an update under `update/` (#952).
 pub const LAST_ATTEMPT_FILE: &str = "last-attempt.json";
+
+/// A start of the service that the helper owes (`update/start-owed`): there from before each stop or restart of its own until the
+/// service is started. Where the restart is a stop and then a start (Windows), a helper killed in between leaves a stopped
+/// service that nothing starts, and its next run would watch it and fail a version that ran well. ⚠ Beside the update state and
+/// never in it: a run compares that state whole with the one it decided on.
+pub struct StartOwed;
+
+impl StartOwed {
+    fn file(root: &Root) -> PathBuf {
+        root.update().join("start-owed")
+    }
+    /// Lost, it changes nothing about the stop: without it the next run does what it did before.
+    pub fn note(root: &Root) {
+        if let Err(e) = std::fs::create_dir_all(root.update()).and_then(|()| std::fs::write(Self::file(root), now_secs().to_string())) {
+            tracing::warn!(error = %e, "that a start of the service is owed could not be written");
+        }
+    }
+    pub fn is_there(root: &Root) -> bool {
+        Self::file(root).exists()
+    }
+    pub fn made(root: &Root) {
+        if let Err(e) = std::fs::remove_file(Self::file(root)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(error = %e, "that the service was started could not be written");
+            }
+        }
+    }
+}
 /// What the package installs the bootstrap and its bundle into.
 pub const INSTALLER_DIR: &str = "installer";
 pub const VERSIONS_DIR: &str = "versions";

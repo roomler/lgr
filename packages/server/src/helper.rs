@@ -829,12 +829,30 @@ trait World {
 /// This machine: its service manager, and the supervisor that runs on it.
 struct Live;
 
+/// Whether the service runs, by what the service manager says of it. One that cannot be asked (systemd's bus away) says nothing
+/// of the server: the server's own answer does, so one that serves is never taken for stopped.
+fn runs(observed: Result<bool>, answers: &dyn Fn() -> bool) -> bool {
+    observed.unwrap_or_else(|_| answers())
+}
+
+/// Every stop of the service by the helper, and every start: that the start is owed is written first ([`install::StartOwed`]).
+fn stop_for_switch(root: &Root, world: &dyn World) -> Result<()> {
+    install::StartOwed::note(root);
+    world.stop_for_switch()
+}
+fn restart(root: &Root, world: &dyn World) -> Result<()> {
+    install::StartOwed::note(root);
+    world.restart()?;
+    install::StartOwed::made(root);
+    Ok(())
+}
+
 impl World for Live {
     fn service_version(&self, root: &Root) -> Option<String> {
         pointer::service_version(root)
     }
     fn running(&self) -> bool {
-        pointer::observe().map(|o| o.running).unwrap_or(false)
+        runs(pointer::observe().map(|o| o.running), &|| self.answering().is_some())
     }
     fn answering(&self) -> Option<String> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
@@ -1074,7 +1092,7 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
         // runs to wake a later run. Started on what the service names, said loudly; the run then ends.
         Err(e) => {
             if looks_down() {
-                let started = world.restart().map_err(|e| format!("{e:#}"));
+                let started = restart(root, world).map_err(|e| format!("{e:#}"));
                 tracing::error!(error = %format!("{e:#}"), ?started, "THE UPDATE STATE CANNOT BE READ after a stop of the update helper's own: the service is started on the version it names all the same");
             }
             return Err(e);
@@ -1129,7 +1147,7 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
         let seen = "no version runs".to_string();
         said_unrecorded("THE RETURN'S RESTART", restarted_for_return(&seen));
         tracing::warn!(version = %starts, wanted = %want, "nothing runs after a stop of the update helper's own: starting the service");
-        match world.restart() {
+        match restart(root, world) {
             Ok(()) => {
                 fault.refused = None;
                 fault.restarted = None;
@@ -1183,7 +1201,7 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
                 } else {
                     restarted_for_return(&seen)?;
                     tracing::warn!(%runs, wanted = %want, lost = after.lost, "another version runs than the update state names: restarting the service");
-                    match world.restart() {
+                    match restart(root, world) {
                         Ok(()) => {
                             fault.refused = None;
                             if after.lost {
@@ -1216,6 +1234,10 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
             }
         }
     };
+    // Something runs: no start is owed. ⚠ Not where its start was refused, which the next run makes.
+    if !matches!(ensured, Ensured::Waits { .. }) && install::StartOwed::is_there(root) {
+        install::StartOwed::made(root);
+    }
     // Written only when it changed: a look that finds all well writes nothing.
     let fault = Some(fault).filter(install::ServingFault::stands);
     if fault != before {
@@ -1324,7 +1346,7 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reco
             world.quiet();
         }
         let stopped = if stop {
-            match world.stop_for_switch() {
+            match stop_for_switch(root, world) {
                 Ok(()) => Some(true),
                 Err(e) => {
                     faults.push(format!("the service could not be stopped ({e:#})"));
@@ -2032,7 +2054,7 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
     };
     // #590: stopped first, so every till sees its connections close before the firewall rule moves.
     // B47 mend 6 (F4): from the stop on, no error ends this before `ensure_serving`.
-    if let Err(e) = world.stop_for_switch() {
+    if let Err(e) = stop_for_switch(root, world) {
         ensure_serving(root, world, &After { ran: Some(state.current.clone()), ..After::default() }, &install::now_secs)?;
         return not_made(format!("the service could not be stopped ({e:#})"));
     }
@@ -2228,7 +2250,8 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
     // anything is watched, unless `reconcile` has just looked. A way back and a return look first in
     // their own watch. Another version that runs is restarted here only when nothing is watched: an
     // attempt's lost restart is `restart_lost`'s, at an open gate.
-    if made.ensured.is_none() && !watches_itself && UpdateState::load(root)?.serving.as_ref().is_some_and(|f| f.refused.is_some()) {
+    // FR-20.146: and one owed by a run that was killed between its stop and its start.
+    if made.ensured.is_none() && !watches_itself && (install::StartOwed::is_there(root) || UpdateState::load(root)?.serving.as_ref().is_some_and(|f| f.refused.is_some())) {
         let after = After { restart_other: matches!(resumed, Resumed::Nothing | Resumed::WayBack(_)), ..After::default() };
         made.ensured = Some(ensure_serving(root, world, &after, &install::now_secs)?);
     }
@@ -2648,7 +2671,7 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     // most, and not at all when the API gives no answer. Asked right before the stop: a command that
     // begins after the question is the API's stop's to wait for.
     world.quiet();
-    if let Err(e) = world.stop_for_switch() {
+    if let Err(e) = stop_for_switch(root, world) {
         ensure_serving(root, world, &After { ran: Some(attempt.version.clone()), ..After::default() }, &install::now_secs)?;
         return Err(e.context("the service could not be stopped to go back: the next run of the helper goes back"));
     }
@@ -2765,7 +2788,7 @@ fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: 
             let data = data_dir()?;
             world.quiet();
             // B47 mend 5 (F2), mend 6: from the stop on, no error ends the run before `ensure_serving`.
-            if let Err(e) = world.stop_for_switch() {
+            if let Err(e) = stop_for_switch(root, world) {
                 ensure_serving(root, world, &After { ran: Some(mark.to.clone()), ..After::default() }, now)?;
                 return Err(e.context("the service could not be stopped for the return: the next run of the helper makes it"));
             }
@@ -3466,6 +3489,8 @@ struct Serving {
     uptime_secs: u64,
     /// Its API, since it last began to serve.
     api_serving_secs: u64,
+    /// The supervisor is another version's (`homeVersion`): the restart that follows the handover has not come.
+    under: Option<String>,
 }
 
 /// B46: the version whose API serves now, by the supervisor's own account (`apiVersion`, B52, which a
@@ -3480,7 +3505,7 @@ fn serving_version_at(endpoint: &str) -> Option<Serving> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     let status = status_at(&rt, endpoint)?;
     let h = health_from(&status)?;
-    Some(Serving { version: status["apiVersion"].as_str().map(str::to_string).or(h.version)?, uptime_secs: h.uptime_secs, api_serving_secs: h.api_serving_secs? })
+    Some(Serving { version: status["apiVersion"].as_str().map(str::to_string).or(h.version)?, uptime_secs: h.uptime_secs, api_serving_secs: h.api_serving_secs?, under: status["homeVersion"].as_str().filter(|_| h.handed_over).map(str::to_string) })
 }
 
 /// B46: why [`try_update`] asks global for nothing now: the way back from the version known good is
@@ -3733,7 +3758,7 @@ fn settle_with(root: &Root, now: i64, asked: &Asked) -> Result<String> {
 /// confirmed it, so the record says `unproven` (B46-W3). Refused, under the update lock and with no
 /// helper run in progress ([`settle_with`]), while anything says a switch may be in flight or the
 /// version has not proven itself: no API serves; the service's pointer cannot be read; it names
-/// another version than the one that serves; the version that serves is not whole on disk; or it
+/// another version than the one that serves; that one serves under another's supervisor; it is not whole on disk; or it
 /// has not run clean by the watch's own test ([`ran_clean`]: its supervisor and its API, each the
 /// watch's clean seconds).
 fn settle_missing(root: &Root, now: i64, asked: &Asked) -> Result<String> {
@@ -3746,6 +3771,9 @@ fn settle_missing(root: &Root, now: i64, asked: &Asked) -> Result<String> {
     };
     if p != v {
         anyhow::bail!("the update state is missing, and the service is pointed at {p} while {v} serves: a switch may be in flight; restart the service, and settle the version that serves after that");
+    }
+    if let Some(home) = &s.under {
+        anyhow::bail!("the update state is missing, and {v} serves under the supervisor of {home}: the restart that follows its handover has not come, so nothing has shown that the whole of {v} runs; not settled, restart the service at a quiet moment, and settle it after that");
     }
     install::verify_home(&root.version_dir(&v)).with_context(|| format!("the update state is missing, and {v}, the version that serves, is not whole on disk: not settled"))?;
     if !ran_clean(&asked.tuning, s.uptime_secs, Some(s.api_serving_secs)) {
@@ -5760,6 +5788,10 @@ mod tests {
         during_backup: Box<dyn Fn()>,
         /// FR-20.146: from the backup on, the supervisor's status and the version the service names.
         after_backup: Option<(serde_json::Value, String)>,
+        /// And from the restart on: what it says while it stops, for how many seconds, and then.
+        after_restart: Option<(serde_json::Value, u64, serde_json::Value)>,
+        /// The helper is killed here: after the stop of a switch, or inside a restart that stops first.
+        killed: Option<&'static str>,
         asked: std::cell::RefCell<Vec<(String, bool)>>,
         /// FR-20.130: each time a package's install set Windows' active hours, and whether as a first one.
         hours: std::cell::RefCell<Vec<bool>>,
@@ -5824,6 +5856,8 @@ mod tests {
                 backup: Ok(()),
                 during_backup: Box::new(|| {}),
                 after_backup: None,
+                after_restart: None,
+                killed: None,
                 asked: Default::default(),
                 hours: Default::default(),
                 state: std::cell::RefCell::new(std::fs::read(root.state_file()).ok()),
@@ -5949,12 +5983,14 @@ mod tests {
         }
         fn stop_for_switch(&self) -> Result<()> {
             self.note("stop");
+            assert!(install::StartOwed::is_there(&self.root), "a stop with nothing written of the start it owes");
             if self.fail_stop {
                 anyhow::bail!("the service did not stop");
             }
             if !self.linux {
                 self.ran.set(Some(false));
             }
+            assert_ne!(self.killed, Some("stop"), "killed");
             Ok(())
         }
         fn point_service(&self, _root: &Root, version: &str, _data: &Path, first: bool) -> Result<()> {
@@ -5976,6 +6012,11 @@ mod tests {
         }
         fn restart(&self) -> Result<()> {
             self.note("restart");
+            assert!(install::StartOwed::is_there(&self.root), "a restart with nothing written of the start it owes");
+            if self.killed == Some("restart") {
+                self.ran.set(Some(false));
+                panic!("killed");
+            }
             if self.fail_restart {
                 if self.restart_stops {
                     self.ran.set(Some(false));
@@ -6027,6 +6068,9 @@ mod tests {
             self.handover_gate[n.min(self.handover_gate.len() - 1)].clone()
         }
         fn says(&self) -> serde_json::Value {
+            if let Some((stops, secs, then)) = self.after_restart.as_ref().filter(|_| self.asked.borrow().iter().any(|(what, _)| what == "restart")) {
+                return if self.paused.get().as_secs() < *secs { stops } else { then }.clone();
+            }
             self.pipe.as_ref().map_or_else(|| self.since_the_backup().map_or(&self.says, |(says, _)| says).clone(), |at| asks(at).unwrap_or_default())
         }
         fn api(&self) -> by_handover::Api {
@@ -6917,7 +6961,7 @@ mod tests {
     /// version that serves and its seconds (the supervisor's and its API's), and the version the
     /// service is pointed at.
     fn settle_as(root: &Root, now: i64, serving: Option<(&str, u64, u64)>, pointed: Option<&str>) -> Result<String> {
-        let serving = serving.map(|(v, up, api)| Serving { version: v.into(), uptime_secs: up, api_serving_secs: api });
+        let serving = serving.map(|(v, up, api)| Serving { version: v.into(), uptime_secs: up, api_serving_secs: api, under: None });
         let pointed = pointed.map(str::to_string);
         settle_with(root, now, &Asked { serving: &|| serving.clone(), pointed: &|| pointed.clone(), tuning: Tuning::default(), by: BY, patience: Duration::ZERO })
     }
@@ -7029,7 +7073,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(600));
             drop(run);
         });
-        let serving = Some(Serving { version: "1.1.0".into(), uptime_secs: 300, api_serving_secs: 300 });
+        let serving = Some(Serving { version: "1.1.0".into(), uptime_secs: 300, api_serving_secs: 300, under: None });
         let asked = Asked { serving: &|| serving.clone(), pointed: &|| Some("1.1.0".into()), tuning: Tuning::default(), by: BY, patience: LET_GO };
         let began = Instant::now();
         assert!(settle_with(&root, 30, &asked).is_ok());
@@ -7097,8 +7141,8 @@ mod tests {
         let nowhere = if cfg!(windows) { r"\\.\pipe\lgr-server-nobody-serves".to_string() } else { std::env::temp_dir().join("lgr-server-nobody-serves.sock").display().to_string() };
         assert_eq!(serving_version_at(&nowhere), None);
         // B46-W3: with its seconds, the supervisor's and its API's, which `update settle` reads.
-        let serving = Serving { version: "1.1.0".into(), uptime_secs: 400, api_serving_secs: 390 };
-        let handed_over = Serving { version: "1.2.0".into(), ..serving.clone() };
+        let serving = Serving { version: "1.1.0".into(), uptime_secs: 400, api_serving_secs: 390, under: None };
+        let handed_over = Serving { version: "1.2.0".into(), under: Some("1.1.0".into()), ..serving.clone() };
         for (i, (api_ok, api_version, want)) in [(true, None, Some(serving)), (true, Some("1.2.0"), Some(handed_over)), (false, Some("1.2.0"), None)].into_iter().enumerate() {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
             let endpoint = if cfg!(windows) {
