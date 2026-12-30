@@ -56,6 +56,7 @@ const IN_THE_WAY: Record<string, string> = {
   desktop: 'servers.updateInTheWay.desktop',
   backup: 'servers.updateInTheWay.backup',
   backupRuns: 'servers.updateInTheWay.backupRuns',
+  backupHangs: 'servers.updateInTheWay.backupHangs',
   off: 'servers.updateInTheWay.off',
 }
 

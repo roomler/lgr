@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pruneUploads } from './backup-uploads.js'
-import { backupBegins } from './backups-in-work.js'
+import { asABackup, backupBegins } from './backups-in-work.js'
 import { buildBundle, bundleDir, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { pruneBundles } from './backup-retention.js'
 import { isNoRoom, NoRoomError, roomForBackup, roomOfNights, whyItFailed, type BackupRoom } from './backup-room.js'
@@ -213,15 +213,9 @@ async function takeBack(orgId: string, made: MadeSoFar, noRoom: boolean): Promis
  * Returns `null` when another runner holds the claim — the caller treats that as "not mine",
  * not as an error.
  */
-export const runBackupForOrg: typeof takeBackup = async (orgId, date, opts) => {
+export const runBackupForOrg: typeof takeBackup = (orgId, date, opts) =>
   // FR-20.150: counted while it runs, but for the one an update waits for itself.
-  const over = opts?.reason === 'pre-update' ? undefined : backupBegins()
-  try {
-    return await takeBackup(orgId, date, opts)
-  } finally {
-    over?.()
-  }
-}
+  opts?.reason === 'pre-update' ? takeBackup(orgId, date, opts) : asABackup(() => takeBackup(orgId, date, opts))
 
 async function takeBackup(
   orgId: string,

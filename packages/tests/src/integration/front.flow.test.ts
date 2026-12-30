@@ -376,12 +376,12 @@ describe('the control socket (FR-20.16, FR-20.23)', () => {
     expect(after).toMatchObject({ backgroundTasks: 0, backgroundTaskSecs: [] })
   }, 60_000)
 
-  test('status: the backups at work are said, which an update by a handover waits for before it begins (FR-20.150)', async () => {
+  test('status: the backups at work are said, which an update waits for before it begins (FR-20.150)', async () => {
     const said = async (n: number) => {
       let now: any
       for (let i = 0; i < 100 && now !== n; i++) {
         await Bun.sleep(50)
-        now = (await (await control('/status')).json()).backupsInWork
+        now = (await (await control('/status')).json()).backupsInWorkSecs.length
       }
       return now
     }

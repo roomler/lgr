@@ -168,8 +168,8 @@ describe('a server\'s own status page (FR-20.130)', () => {
       const t = wordsOf(lang)
       for (const lastStep of [true, false]) {
         const u = { state: 'deferred', available: '0.1.20', reason: 'outside the maintenance window', lastStep, blockedWindows: 7, alarm: true }
-        const lines = ['tills', 'desktop', 'backup', 'off', 'other', 'backupRuns'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
-        expect(new Set(lines).size).toBe(6)
+        const lines = ['tills', 'desktop', 'backup', 'off', 'other', 'backupRuns', 'backupHangs'].map(by => updateLine({ ...u, inTheWay: { by, why } }, t))
+        expect(new Set(lines).size).toBe(7)
         for (const [i, line] of lines.entries()) {
           expect(line).toContain('7')
           expect(line).not.toContain('servers.')

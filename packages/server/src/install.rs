@@ -709,10 +709,29 @@ pub struct Held {
 /// How the helper says that a handover was not made (`helper/by_handover.rs`), and what follows is why.
 pub const NOT_HANDED_OVER: &str = "was not handed over to: ";
 
+/// FR-20.150: the API's names (`GET /work`) of what it counts as a backup at work (`backups-in-work.ts`): the night's, one that a
+/// person asked for, an upload, a restore, and `lgr-server backup now`.
+/// ⚠ These and no other: a try that one of them held is made again at the first look after it, which only the gate can find. Work
+/// that the gate does not know would be tried at each look. `unit/backups-an-update-waits-for.test.ts` holds the two together.
+pub const BACKUPS: [(&str, &str); 7] = [
+    ("run", "backup"),
+    ("task", "backup-create"),
+    ("request", "POST /api/org/:id/backup/run"),
+    ("request", "POST /api/org/:id/backup/upload"),
+    ("request", "POST /api/org/:id/backup/restore/inspect"),
+    ("request", "POST /api/org/:id/backup/restore/apply"),
+    ("control", "/backup"),
+];
+
+/// Whether work of this name is one of [`BACKUPS`].
+pub fn is_a_backup(what: &str, name: &str) -> bool {
+    BACKUPS.contains(&(what, name))
+}
+
 impl Preparing {
-    /// FR-20.150: whether a backup held the last try, a scheduled one or one that a person asked for.
-    pub fn held_by_a_backup(&self) -> bool {
-        self.held.iter().any(|h| h.name.contains("backup"))
+    /// FR-20.150: whether a backup held the last try, and since when it runs.
+    pub fn held_by_a_backup(&self) -> Option<Option<i64>> {
+        self.held.iter().find(|h| is_a_backup(&h.what, &h.name)).map(|h| h.since)
     }
 
     /// FR-20.140 (row 60): a try in the update window of `day` begins. What was still at work at the last call-off of a

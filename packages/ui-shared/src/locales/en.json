@@ -6608,6 +6608,7 @@
       "desktop": "in the last of these nights a till had an older desktop app ({why}). Update it there, or revoke a till that is gone",
       "backup": "in the last of these nights no backup could be made ({why}). Put that right, and the rest follows by itself",
       "backupRuns": "in the last of these nights a backup was still running, and the update waited for it. Move the backup to an hour outside the update hours, or make those hours longer",
+      "backupHangs": "in the last of these nights a backup had been running for more than a day: it hangs. Restart the server at a quiet moment: that ends it, and the next one is made at its hour",
       "off": "automatic updates are off. Turn them on, or restart the server at a quiet moment",
       "other": "in the way in the last of these nights: {why}. Restart the server at a quiet moment",
       "otherUpdate": "in the way in the last of these nights: {why}. Restart the server at a quiet moment: the update then installs by itself at night, once nothing is in its way"

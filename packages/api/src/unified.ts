@@ -267,9 +267,10 @@ if (config.front.controlSocket && config.front.secret) {
     // #980: what a watched update held of the migrations, released by the supervisor once it is confirmed.
     migrations: { release: async () => ({ ...(await import('migrations/start')).releaseHeld() }) },
     // FR-20.20: what the update helper asks for before it switches versions.
-    backup: async () => {
-      const { backupBeforeUpdate } = await import('services/biz/backup/pre-update-backup.service')
-      const result = await backupBeforeUpdate()
+    // FR-20.150: or a person, whose backup an update waits for.
+    backup: async byHand => {
+      const { backupBeforeUpdate, backupByHand } = await import('services/biz/backup/pre-update-backup.service')
+      const result = await (byHand ? backupByHand() : backupBeforeUpdate())
       logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
       return { ...result }
     },
@@ -319,8 +320,8 @@ if (config.front.controlSocket && config.front.secret) {
         misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
         backgroundTasks: taskSecs.length,
         backgroundTaskSecs: taskSecs,
-        // FR-20.150: the backups at work, which an update by a handover waits for before it begins.
-        backupsInWork: (await import('services/biz/backup/backups-in-work')).backupsInWork(),
+        // FR-20.150: for how long each backup at work has run, a restore among them: an update waits for it before it begins.
+        backupsInWorkSecs: (await import('services/biz/backup/backups-in-work')).backupsInWorkSecs(),
         pendingRequests: app.server?.pendingRequests ?? 0,
         pendingWebSockets: app.server?.pendingWebSockets ?? 0,
         schedulers: schedulerHealth(),

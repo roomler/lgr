@@ -1502,6 +1502,11 @@ impl Supervisor {
         crate::standby::enough_memory(free, api)
     }
 
+    /// [`crate::switch_asks::Beside::a_window_ago`].
+    pub fn a_window_ago(&self) -> Option<Duration> {
+        self.beside.lock().unwrap().as_ref().and_then(crate::switch_asks::Beside::a_window_ago)
+    }
+
     /// FR-20.137: what the handover's gate asks of this machine. `None`, one gate, is a supervisor's from before
     /// [`crate::updates::RESTART_THAT_FOLLOWS`].
     pub fn second_api(&self) -> Option<Result<(), String>> {
@@ -1671,12 +1676,13 @@ impl Supervisor {
                         }
                         Request::LicenceImport { jws } => { let _ = reply.send(self.import_licence(&jws)); }
                         // FR-20.20: the API backs every home org up, which can take minutes: off this loop.
-                        Request::BackupNow => {
+                        Request::BackupNow { by_hand } => {
                             match self.api_control() {
                                 None => { let _ = reply.send(Response::error("the API is not running: no backup can be taken")); }
                                 Some((socket, secret)) => {
+                                    let ask = if by_hand { "/backup?byHand=1" } else { "/backup" };
                                     tokio::spawn(async move {
-                                        let answer = match crate::control::call(&socket, &secret, "POST", "/backup", Duration::from_secs(2 * 3600)).await {
+                                        let answer = match crate::control::call(&socket, &secret, "POST", ask, Duration::from_secs(2 * 3600)).await {
                                             Ok((code, body)) => backup_answer(code, &body),
                                             Err(e) => Response::error(format!("{e:#}")),
                                         };

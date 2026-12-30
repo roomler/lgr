@@ -265,26 +265,28 @@ impl Drop for Hold {
 }
 
 /// FR-20.140 (row 60): what a drain does not count, since it held every try of the update window before: what began by this
-/// unix second. It is cut by the stop, as any stop cuts it.
+/// unix second. And FR-20.150: what has run for so long that it held the whole window before, as the gate counts it: a backup
+/// that hangs shuts the gate for a window, so no try was made that could have named it. It is cut by the stop, as any stop cuts it.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Past(Option<i64>);
+pub struct Past(Option<i64>, Option<Duration>);
 
 impl Past {
-    fn of(state: Option<anyhow::Result<UpdateState>>, version: &str) -> Self {
-        Past(state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes))
+    fn of(state: Option<anyhow::Result<UpdateState>>, version: &str, held_a_window: Option<Duration>) -> Self {
+        Past(state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes), held_a_window)
     }
 
-    /// ⚠ None for a time that is not past (the clock was set back since): nothing is left out then.
+    /// ⚠ Never by a time that is not past (the clock was set back since): nothing is left out for it then.
     fn age(self) -> Option<Duration> {
-        let secs = u64::try_from(crate::install::now_secs() - self.0?).ok().filter(|secs| *secs > 0)?;
-        Some(Duration::from_secs(secs))
+        let named = self.0.and_then(|by| u64::try_from(crate::install::now_secs() - by).ok()).filter(|secs| *secs > 0).map(Duration::from_secs);
+        named.into_iter().chain(self.1).min()
     }
 
-    /// What is left of `work`. ⚠ Only a scheduled run, a background task and a request are ever left out: never a receipt,
-    /// nor a move, nor what has no time to tell it by.
+    /// What is left of `work`. ⚠ Only a scheduled run, a background task, a request and the backup that the control socket was asked
+    /// for are ever left out: never a receipt, nor a move, nor what has no time to tell it by.
     pub fn leaves(self, work: Vec<Value>) -> Vec<Value> {
         let Some(age) = self.age() else { return work };
-        let past = |w: &Value| matches!(w["what"].as_str(), Some("run" | "task" | "request")) && w["ms"].as_u64().is_some_and(|ms| Duration::from_millis(ms) >= age);
+        let may = |w: &Value| matches!(w["what"].as_str(), Some("run" | "task" | "request")) || crate::install::is_a_backup(w["what"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default());
+        let past = |w: &Value| may(w) && w["ms"].as_u64().is_some_and(|ms| Duration::from_millis(ms) >= age);
         work.into_iter().filter(|w| !past(w)).collect()
     }
 }
@@ -447,7 +449,8 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
     let api = Asked { socket, secret };
     let way = sup.way().ok_or_else(|| CalledOff::attempt("no ingress is open yet"))?;
     let back = marked(sup.update_state(), version, &sup.serving().version())?;
-    let past = Past::of(sup.update_state(), version);
+    // A way back is no update: by what was named alone.
+    let past = Past::of(sup.update_state(), version, sup.a_window_ago().filter(|_| !back));
     let Some((runs, start)) = sup.child_now(API_CHILD).filter(|(runs, _)| *runs || back) else { return Err(CalledOff::attempt("the API does not run")) };
     match no_move(&api).await {
         // A way back is owed though the API that failed says nothing: nothing can be waited for then.
@@ -831,9 +834,15 @@ mod tests {
         let of = |what: &str, ms: u64| json!({ "what": what, "name": what, "ms": ms });
         let work = vec![of("request", 300), of("task", 2000), of("run", 50_000_000), of("fiscal", 50_000_000)];
         let now = crate::install::now_secs();
-        let left = |by: Option<i64>| Past(by).leaves(work.clone()).len();
+        let left = |by: Option<i64>| Past(by, None).leaves(work.clone()).len();
         assert_eq!((left(None), left(Some(now + 40_000)), left(Some(now + 1)), left(Some(now - 40_000))), (4, 4, 4, 3));
-        assert_eq!((Past(Some(now + 40_000)).age(), Past(Some(now)).age().is_none_or(|age| age.as_secs() == 1)), (None, true));
+        assert_eq!((Past(Some(now + 40_000), None).age(), Past(Some(now), None).age().is_none_or(|age| age.as_secs() == 1)), (None, true));
+        // FR-20.150: by its age, whatever the clock did: what held the whole window before, `backup now` among it, and no other ask.
+        let old = |what: &str, name: &str| json!({ "what": what, "name": name, "ms": 100_000_000 });
+        let work = vec![old("run", "backup"), old("control", "/backup"), old("control", "/serve"), old("fiscal", "fiscal"), of("run", 50_000_000)];
+        let left = |by: Option<i64>, secs: u64| Past(by, Some(Duration::from_secs(secs))).leaves(work.clone()).iter().map(|w| w["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(left(Some(now + 40_000), 90_000), ["/serve", "fiscal", "run"]);
+        assert_eq!(left(None, 100_001).len(), 5, "one that began in the window before is counted");
     }
 
     /// Row 81: the API that runs exits by itself in the hold. It is not started again beside the new one, which serves.
