@@ -1934,7 +1934,8 @@ fn start_status(app: &AppHandle) -> Option<status::UpdateStart> {
     let running = app.package_info().version.to_string();
     let runs = update::change_turn(app, |t| start_install::awaited(t, &running).map(|h| h.version.clone()));
     let next = app.state::<AppState>().pending.request().map(|r| r.version).filter(|v| start_installs(app, v));
-    (runs.is_some() || next.is_some()).then_some(status::UpdateStart { runs, next })
+    let stands_still = outside::stands_still();
+    (runs.is_some() || next.is_some() || stands_still).then_some(status::UpdateStart { runs, next, stands_still })
 }
 
 /// B57: the running version's check, while a person has something to know of it.

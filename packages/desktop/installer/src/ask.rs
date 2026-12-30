@@ -47,11 +47,15 @@ pub enum State {
     Alone = 5,
     /// The installer gave up waiting.
     GaveUp = 6,
+    /// The installer changes files from here, whoever let it go on. No till sells before its object is gone.
+    Changing = 7,
+    /// A shell took the word back before anything was changed: the installer ends, and changes nothing.
+    TakenBack = 8,
 }
 
 impl State {
     fn of(n: u32) -> Option<State> {
-        [State::Asked, State::Acknowledged, State::GoOn, State::TryLater, State::Alone, State::GaveUp].into_iter().find(|s| *s as u32 == n)
+        [State::Asked, State::Acknowledged, State::GoOn, State::TryLater, State::Alone, State::GaveUp, State::Changing, State::TakenBack].into_iter().find(|s| *s as u32 == n)
     }
 }
 
@@ -95,10 +99,16 @@ pub fn wait(word: &AtomicU32, clock: &dyn Clock) -> Installer {
             }
             Some(State::GoOn) => return Installer::GoesOn { shell: true },
             Some(State::TryLater) => return Installer::TriesLater("the till is not free"),
-            Some(State::Alone | State::GaveUp) | None => return Installer::TriesLater("its question to LGR Desktop was changed by another program"),
+            Some(State::Alone | State::GaveUp | State::Changing | State::TakenBack) | None => return Installer::TriesLater("its question to LGR Desktop was changed by another program"),
         }
         clock.sleep(Duration::from_millis(200));
     }
+}
+
+/// Right before the installer's first change. ⚠ An error: a shell took its word back, or the word cannot be read, and
+/// nothing may be changed. It decides against [`take_back`] in one step: files are changed, or the till sells.
+pub fn begins(word: &AtomicU32) -> Result<(), State> {
+    change(word, State::GoOn, State::Changing).or_else(|_| change(word, State::Alone, State::Changing))
 }
 
 // --- the shell's end -------------------------------------------------------------------------------------------------
@@ -162,6 +172,67 @@ pub fn answer(word: &AtomicU32, version: &str, question: &str, hub: &dyn Hub, ti
     hub.give_back(question);
     let _ = change(word, State::Acknowledged, State::TryLater);
     Answered::TryLater(why)
+}
+
+/// How long an installer that was let on may take to its first change. ⚠ Then the word is taken back: too short costs an
+/// install that is tried again, too long a till that stays shut behind a window of the installer nobody answers.
+/// Measured (`test-installers.ps1`, "on a slow PC"): see the rule file.
+pub const BEGINS: Duration = Duration::from_secs(120);
+/// How long its changes may take before the person at the till is told. ⚠ Only told: the till stays shut, since an
+/// installer that stands still may go on at any moment.
+pub const CHANGES: Duration = Duration::from_secs(600);
+
+/// A shell takes back what let the installer go on. An error: files are changed already, or it is over anyway.
+pub fn take_back(word: &AtomicU32) -> Result<(), State> {
+    change(word, State::GoOn, State::TakenBack).or_else(|_| change(word, State::Alone, State::TakenBack))
+}
+
+/// What the shell that let an installer go on does at one look. `state`: the word now, `None` when it cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Waits,
+    /// The person at the till is told to restart the PC, once.
+    Tells,
+    /// Nothing was changed and nothing will be: the till sells again.
+    TakenBack,
+}
+
+/// That shell's wait. The installer's end is the caller's to see (`Ask::there`).
+#[derive(Default)]
+pub struct Waiting {
+    since: Option<Duration>,
+    changing: Option<Duration>,
+    told: bool,
+}
+
+impl Waiting {
+    pub fn look(&mut self, word: Option<&AtomicU32>, now: Duration) -> Look {
+        let since = *self.since.get_or_insert(now);
+        // ⚠ What cannot be read is read as "it changes files".
+        let state = word.and_then(|w| State::of(w.load(Ordering::SeqCst))).unwrap_or(State::Changing);
+        match state {
+            State::TakenBack => return Look::TakenBack,
+            State::GoOn | State::Alone => {
+                if now - since >= BEGINS && word.is_some_and(|w| take_back(w).is_ok()) {
+                    return Look::TakenBack;
+                }
+                return Look::Waits;
+            }
+            _ => {}
+        }
+        let changing = *self.changing.get_or_insert(now);
+        if now - changing >= CHANGES && !std::mem::replace(&mut self.told, true) {
+            return Look::Tells;
+        }
+        Look::Waits
+    }
+}
+
+/// What a shell does that gave this installer no word: it started too late, or another user's shell answered. `true`: the
+/// till may sell. ⚠ It takes back at once what has changed nothing yet, so that no file is changed while this till sells.
+pub fn sells_beside(word: Option<&AtomicU32>) -> bool {
+    let Some(word) = word else { return false };
+    take_back(word).is_ok() || !matches!(State::of(word.load(Ordering::SeqCst)), Some(State::Changing) | None)
 }
 
 // --- the shell's object while the till sells ---------------------------------------------------------------------------

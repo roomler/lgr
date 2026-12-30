@@ -22,10 +22,18 @@ $release = New-Item -ItemType Directory -Force (Join-Path $env:CARGO_TARGET_DIR 
 # The same actions with no InstallExecute after them: what Windows Installer says to the plain order.
 $plain = Join-Path $here 'wix/keep-previous.plain.wxs'
 
-function New-Installer([string]$name, [string]$version, [string]$fragment) {
+function New-Installer([string]$name, [string]$version, [string]$fragment, [int]$megabytes = 0) {
   # The program's own bytes tell the versions apart.
   $program = Join-Path $release 'lgr-desktop.exe'
   Copy-Item "$here/target/release/stand-in.exe" $program -Force
+  if ($megabytes) {
+    # As large as a real one, and nothing the package could make smaller.
+    $bytes = [byte[]]::new($megabytes * 1MB)
+    [Random]::new(1).NextBytes($bytes)
+    $file = [IO.File]::Open($program, 'Append')
+    $file.Write($bytes, 0, $bytes.Length)
+    $file.Close()
+  }
   Add-Content -LiteralPath $program -Value "stand-in $name" -NoNewline
   # No fragment: X as it is released today, with nothing of its own in its installer.
   $wix = if ($fragment) {
@@ -50,6 +58,7 @@ try {
   New-Installer 'Y' '0.0.2' 'keep-previous.wxs'
   New-Installer 'Yplain' '0.0.2' 'keep-previous.plain.wxs'
   New-Installer 'Z' '0.0.3' 'keep-previous.wxs'
+  New-Installer 'Zlarge' '0.0.4' 'keep-previous.wxs' 40
 } finally { Remove-Item $plain -ErrorAction SilentlyContinue }
 
 # The order the linker made of it.
@@ -78,15 +87,18 @@ function Registered {
   $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
   @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'LGR Desktop' } | ForEach-Object DisplayVersion) -join ','
 }
+# The line that starts the kept program at a sign-in, after an install that was cut off (`net.rs`).
+function Net { (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').'LGR Desktop after an install that was cut off' }
 function Kept { @(Get-ChildItem (Join-Path $folder 'previous') -Name -ErrorAction SilentlyContinue) -join ',' }
 
-# A management tool's install: msiexec run by SYSTEM, in session 0, with no screen.
-function Invoke-AsSystem([string]$label, [string]$arguments) {
+# A management tool's install: msiexec run by SYSTEM, in session 0, with no screen. $meanwhile: run once it has begun.
+function Invoke-AsSystem([string]$label, [string]$arguments, [scriptblock]$meanwhile) {
   $log = Join-Path $Out "$label.log"
   $task = "lgr-b59-$label"
   $action = New-ScheduledTaskAction -Execute 'msiexec.exe' -Argument "$arguments /qn /norestart /l*v `"$log`""
   Register-ScheduledTask -TaskName $task -Action $action -User 'NT AUTHORITY\SYSTEM' -RunLevel Highest -Force | Out-Null
   Start-ScheduledTask -TaskName $task
+  if ($meanwhile) { & $meanwhile | Out-Host }
   $until = (Get-Date).AddMinutes(3)
   do {
     Start-Sleep -Milliseconds 500
@@ -146,6 +158,7 @@ Check 'it had kept X by then, and the rollback took that back' ((At $run 'KeepPr
 $run = Invoke-AsSystem 'y-over-x' "/i `"$Out\Y.msi`""
 Check 'Y is installed, alone' ($run.Code -eq 0 -and (Same $exe 'Y') -and (Registered) -eq '0.0.2')
 Check 'X is in previous\, and nothing else' ((Same $previous 'X') -and (Kept) -eq 'lgr-desktop.exe')
+Check 'and no line for a cut install is left' (-not (Net))
 $kept = At $run 'KeepPrevious: kept'
 $removed = At $run 'Action start .*: RemoveExistingProducts\.'
 Check "X was kept (log line $kept) before its removal began (line $removed)" ($kept -ge 0 -and $removed -gt $kept)
@@ -167,6 +180,14 @@ $run = Invoke-AsSystem 'z-not-free' "/i `"$Out\Z.msi`""
 Start-Sleep 2
 Show-Till $shell
 Check 'no install when the shell says so, 7 seconds after it acknowledged' ($run.Code -eq 1603 -and (At $run 'was not updated, .*the till is not free') -ge 0 -and (Same $exe 'Y') -and (Registered) -eq '0.0.2')
+
+# The installer stands still before its first change, as behind a window nobody answers, and the till waits no longer.
+$shell = Start-Till $exe 'takes-back'
+$run = Invoke-AsSystem 'z-taken-back' "/i `"$Out\Z.msi`" LGR_TEST_WAIT=1"
+Start-Sleep 1
+Show-Till $shell
+Check 'an installer whose word was taken back changes nothing' ($run.Code -eq 1603 -and (At $run 'KeepPrevious FAILED: the till did not wait any longer') -ge 0 -and (Same $exe 'Y') -and (Same $previous 'X') -and (Registered) -eq '0.0.2' -and -not (Net))
+Check 'and the till was told so by its own step' ((Get-Content -Raw $shell.Log) -match 'took it back')
 
 # Over a Y that runs and says yes, and an X that runs from previous\, as on a till that went back.
 $shell = Start-Till $exe 'yes'
@@ -202,6 +223,45 @@ $back | Where-Object { -not $_.HasExited } | Stop-Process -Force
 Start-Sleep 1
 $run = Invoke-AsSystem 'uninstall-again' "/x `"$Out\Z.msi`""
 Check 'an uninstall leaves nothing again' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '')
+
+# Killed midway: Y is gone, and Z's file is not there yet. As after a cut of the power.
+$run = Invoke-AsSystem 'x-third' "/i `"$Out\X.msi`""
+$run = Invoke-AsSystem 'y-third' "/i `"$Out\Y.msi`""
+$run = Invoke-AsSystem 'z-cut' "/i `"$Out\Z.msi`" LGR_TEST_HANG=1" {
+  $until = (Get-Date).AddSeconds(60)
+  while ((Test-Path $exe) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
+  Start-Sleep 2
+  Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 2
+}
+"  the disk holds: $(@(Get-ChildItem $folder -Recurse -Name) -join ', '); registered: $(Registered)"
+"  at a sign-in: $(Net)"
+Check 'an installer ended midway leaves no program, and Y whole in previous\' (-not (Test-Path $exe) -and (Same $previous 'Y'))
+$file, $rest = (Net) -split ' ', 2
+Start-Process $file -ArgumentList $rest -Credential $till -WorkingDirectory $public.FullName
+Start-Sleep 3
+$back = Get-Process lgr-desktop -ErrorAction SilentlyContinue | Where-Object Path -eq $previous
+Check "the next sign-in starts it ($($back.Path)), with a standard user's rights" ([bool]$back)
+$run = Invoke-AsSystem 'z-after-the-cut' "/i `"$Out\Z.msi`""
+"  after it: $(@(Get-ChildItem $folder -Recurse -Name) -join ', '); registered: $(Registered)"
+Check 'the install run again brings Z, and Y stays in previous\' ($run.Code -in 0, 3010 -and (Same $exe 'Z') -and (Same $previous 'Y') -and (Registered) -eq '0.0.3')
+Check 'with no line left' (-not (Net))
+$back | Where-Object { -not $_.HasExited } | Stop-Process -Force
+
+# How long it takes on a slow PC: a program as large as a real one, and four times as much work as the PC has cores for.
+$shell = Start-Till $exe 'yes'
+$busy = 1..(4 * [Environment]::ProcessorCount) | ForEach-Object {
+  Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "`$b = [byte[]]::new(8MB); while (`$true) { [IO.File]::WriteAllBytes('$Out\busy$_', `$b); foreach (`$i in 1..200000) { `$n = `$i * `$i } }" -PassThru
+}
+Start-Sleep 5
+$run = Invoke-AsSystem 'z-large-on-a-slow-pc' "/i `"$Out\Zlarge.msi`""
+$busy | Stop-Process -Force
+Show-Till $shell
+Check 'an install on a slow PC' ($run.Code -in 0, 3010 -and (Same $exe 'Zlarge'))
+$shell | Where-Object { -not $_.HasExited } | Stop-Process -Force
+Start-Sleep 1
+$run = Invoke-AsSystem 'uninstall-last' "/x `"$Out\Zlarge.msi`""
+Check 'an uninstall leaves nothing, a third time' ($run.Code -eq 0 -and -not (Test-Path $folder) -and (Registered) -eq '' -and -not (Net))
 
 if ($script:failed) { throw "$script:failed check(s) failed" }
 'all hold'

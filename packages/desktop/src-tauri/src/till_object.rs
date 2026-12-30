@@ -23,6 +23,13 @@ pub fn wanted() -> bool {
     cfg!(windows) && !crate::update::detect_install_kind_here().may_self_install()
 }
 
+/// No sale is under way, as far as this shell knows: what the object says, at one look.
+#[cfg(windows)]
+pub fn quiet(bridge: &crate::bridge::BridgeState) -> bool {
+    let long_ago = bridge.secs_since_last_command().is_none_or(|s| s.max(0) as u64 >= ask::AFTER_COMMAND.as_secs());
+    long_ago && !bridge.is_busy() && !HUB_SAYS.load(Ordering::SeqCst)
+}
+
 /// The `desktop:auth` of a shell. ⚠ `sells` only when it is wanted: a hub sends nothing unasked, and an older one
 /// ignores it.
 pub fn auth(token: &str, wanted: bool) -> serde_json::Value {

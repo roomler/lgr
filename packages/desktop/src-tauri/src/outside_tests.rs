@@ -209,3 +209,17 @@ fn a_programs_version_is_read_from_its_file() {
     assert_eq!(crate::rollback::file_version(&std::env::current_exe().unwrap()).as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(crate::rollback::file_version(Path::new(r"C:\Windows\no-such.exe")), None);
 }
+
+#[test]
+fn an_installer_that_stood_still_is_called_off_and_the_till_carries_again_while_it_is_there() {
+    let t = Till::new();
+    assert_eq!(t.answers(true), Answered::GoOn);
+    // Another question's name moves nothing.
+    call_off(&t.path, Some("another"));
+    assert_eq!(t.held().map(|h| h.step), Some(HeldStep::Installing));
+    ask::take_back(&t.word).unwrap();
+    call_off(&t.path, None);
+    assert!(matches!(t.word(X, "", false), Next::Say(w) if w.step == WordStep::GiveBack), "with the installer's object still there");
+    assert!(!update::read_turn(&t.path).refuses());
+    assert_eq!(ask::begins(&t.word), Err(State::TakenBack));
+}

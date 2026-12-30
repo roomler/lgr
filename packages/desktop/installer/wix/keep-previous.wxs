@@ -20,6 +20,11 @@
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
+    <!-- ⚠ The shell ends itself once this is over, and may sell again before that (`State::TakenBack`): Windows
+         Installer closes no program for it, and starts no PC again under a till that sells. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
     <Binary Id="LgrDesktopMsi" SourceFile="$(sys.SOURCEFILEDIR)..\target\release\lgr_desktop_msi.dll" />
     <CustomAction Id="AskShell" BinaryKey="LgrDesktopMsi" DllEntry="AskShell" Execute="immediate" Return="check" />
     <CustomAction Id="KeepPlan" BinaryKey="LgrDesktopMsi" DllEntry="KeepPlan" Execute="immediate" Return="check" />

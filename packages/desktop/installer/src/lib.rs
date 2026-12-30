@@ -8,3 +8,4 @@ mod in_use;
 mod keep;
 #[cfg(windows)]
 mod msi;
+mod net;

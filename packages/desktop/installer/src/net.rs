@@ -1,0 +1,73 @@
+//! What starts a till after an install that was cut off (FR-20 B59, #1290).
+//!
+//! From the moment Y's installer removes X until Y's file is there, the disk holds no program, and the login item and the
+//! shortcut name a file that is gone. An installer that is ended there, or the PC's power, leaves a till that nothing
+//! starts. X is whole in `previous\` by then. So the installer writes one line before its first change: at a sign-in,
+//! start that one if no program is installed. It goes with the install's end, good or bad, and with an uninstall.
+//!
+//! ⚠ In `cmd`, not in the shell: the X of the first update knows nothing of this block.
+//! ⚠ It asks nobody for rights: whoever signs in starts it as themselves.
+
+use crate::keep::{FOLDER, PROGRAM};
+use std::path::Path;
+
+/// The machine's, as whoever installs is not the one who signs in.
+pub const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+pub const NAME: &str = "LGR Desktop after an install that was cut off";
+
+/// ⚠ An error for a folder that `cmd` would read otherwise, or that is longer than Windows takes for such a line.
+pub fn line(install_dir: &Path) -> Result<String, String> {
+    let installed = install_dir.join(PROGRAM).display().to_string();
+    let kept = install_dir.join(FOLDER).join(PROGRAM).display().to_string();
+    if installed.contains(['%', '"', '^']) {
+        return Err(format!("{installed} cannot be written down"));
+    }
+    let line = format!(r#"cmd.exe /d /c if not exist "{installed}" if exist "{kept}" start "" "{kept}""#);
+    // Windows' own limit for a line of this key.
+    if line.chars().count() > 260 {
+        return Err(format!("{installed} is too long"));
+    }
+    Ok(line)
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+pub fn arm(install_dir: &Path) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
+    let line = wide(&line(install_dir)?);
+    match unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, wide(KEY).as_ptr(), wide(NAME).as_ptr(), REG_SZ, line.as_ptr().cast(), (line.len() * 2) as u32) } {
+        0 => Ok(()),
+        e => Err(format!("error {e}")),
+    }
+}
+
+#[cfg(windows)]
+pub fn disarm() -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_LOCAL_MACHINE};
+    match unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, wide(KEY).as_ptr(), wide(NAME).as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => Ok(()),
+        e => Err(format!("the line for a cut install stays: error {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_starts_the_kept_program_only_where_none_is_installed() {
+        let folder = Path::new(r"C:\Program Files\LGR Desktop");
+        let (installed, kept) = (folder.join(PROGRAM), folder.join(FOLDER).join(PROGRAM));
+        assert_eq!(
+            line(folder).unwrap(),
+            format!(r#"cmd.exe /d /c if not exist "{}" if exist "{}" start "" "{}""#, installed.display(), kept.display(), kept.display())
+        );
+        assert!(line(Path::new(r"C:\100% till")).is_err());
+        assert!(line(Path::new(&format!(r"C:\{}", "a".repeat(120)))).is_err());
+    }
+}

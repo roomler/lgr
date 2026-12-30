@@ -8,9 +8,11 @@
 //! |---|---|
 //! | the installer, before "go on" | carries commands at once, gives the yes back |
 //! | the installer, after it | the object is gone: what is on the disk is started, or, with nothing new there, this shell carries on |
+//! | nothing: it stands still before its first change | after `ask::BEGINS` the word is taken back, the till sells, and the installer may change nothing any more |
+//! | nothing: it stands still while it changes files | the till stays shut, and after `ask::CHANGES` says that the PC is to be started again |
 //! | the shell | its next start waits for the installer, starts what is on the disk, and says how it ended |
 //! | the hub | no yes or no acknowledgement: "try later"; after "go on" the word is said until it is heard |
-//! | the PC | the object is gone with it: as the shell |
+//! | the PC | the object is gone with it: as the shell. With no program on the disk, the next sign-in starts the kept one (`installer/src/net.rs`) |
 //!
 //! ⚠ SYSTEM's install does not end this program, so this shell starts the new one itself, and leaves only once that one
 //! runs: it waits for this one's end (`AFTER`) before it opens anything.
@@ -26,6 +28,13 @@ use std::time::Duration;
 /// What the installer left is looked at, and nothing is to be started: the kept question's word may be decided.
 /// ⚠ False at every start: a start may still have to start the version on the disk.
 static SETTLED: AtomicBool = AtomicBool::new(false);
+
+/// An installer changes files for longer than one should: the Overview says what a person does.
+static STANDS_STILL: AtomicBool = AtomicBool::new(false);
+
+pub fn stands_still() -> bool {
+    STANDS_STILL.load(Ordering::SeqCst)
+}
 
 /// Whether the installer of a question kept here is over, for the word that ends it (`install::no_installer_of`).
 pub fn over() -> bool {
@@ -97,14 +106,8 @@ impl ask::Hub for Desk<'_> {
             && update::acknowledge_at(&self.path, self.bridge, question, update::now_unix(), (self.uptime)()).inspect_err(|e| (self.warn)(&format!("the installer is told to try later: {e}"))).is_ok()
     }
 
-    /// Its word is the turn's reporter's from here (`HeldTurn::next`), said until the hub has it.
     fn give_back(&self, question: &str) {
-        // ⚠ Called off after `installing`: no installer went on, and none will.
-        let _ = update::change_held_at(&self.path, question, |h| {
-            if h.step == HeldStep::Installing {
-                h.step = HeldStep::Confirmed;
-            }
-        });
+        call_off(&self.path, Some(question));
     }
 }
 
@@ -115,6 +118,16 @@ impl ask::Till for Desk<'_> {
     fn carry_on(&self) {
         self.bridge.release_hold();
     }
+}
+
+/// The yes is given back: its word is the turn's reporter's from here (`HeldTurn::next`), said until the hub has it.
+/// ⚠ After `installing` only where no installer went on and none will (`ask::take_back`).
+pub fn call_off(path: &Path, question: Option<&str>) {
+    let _ = update::change_turn_at(path, |t| {
+        if let Some(h) = t.held.as_mut().filter(|h| h.outside && h.step == HeldStep::Installing && question.is_none_or(|q| q == h.turn)) {
+            h.step = HeldStep::Confirmed;
+        }
+    });
 }
 
 /// What the installer left, looked at once it is over.
@@ -174,6 +187,11 @@ pub fn watch(app: &tauri::AppHandle) {
     if !crate::till_object::wanted() {
         return;
     }
+    // ⚠ Here, before a bridge opens: one that changes files already finds a till with no receipt open.
+    let mut at_start = there();
+    if at_start {
+        tauri::Manager::state::<crate::AppState>(app).bridge.hold_now();
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         // A question kept by the shell before: its installer may still be at work, or be over.
@@ -190,7 +208,13 @@ pub fn watch(app: &tauri::AppHandle) {
             looks = looks.wrapping_add(1);
             if let Some(asking) = ask::windows::Ask::open() {
                 here::answer(&app, asking);
+            } else if at_start && !there() {
+                here::carries_on(&app);
+            } else {
+                std::thread::sleep(ask::LOOK_EVERY);
+                continue;
             }
+            at_start = false;
             std::thread::sleep(ask::LOOK_EVERY);
         }
     });
@@ -244,17 +268,21 @@ mod here {
         match answered {
             Answered::GoOn => {
                 SETTLED.store(false, Ordering::SeqCst);
-                finish(app);
+                let taken_back = finish(app);
                 // Of a till no hub knows, nothing else lifts it.
                 if !desk.registered {
                     state.bridge.release_hold();
                 }
                 SETTLED.store(true, Ordering::SeqCst);
+                if taken_back {
+                    drop(_in_hand);
+                    beside(app);
+                }
             }
-            // ⚠ One that went on before this shell ran: this till sells meanwhile, so it is never started again for it.
+            // ⚠ This till may sell meanwhile, so it is never started again for that installer.
             Answered::Missed(_) | Answered::TryLater(_) => {
                 drop(_in_hand);
-                wait(app);
+                beside(app);
             }
         }
     }
@@ -281,18 +309,74 @@ mod here {
         }
     }
 
-    fn wait(app: &tauri::AppHandle) {
-        while there() && !stops(app) {
-            std::thread::sleep(Duration::from_millis(500));
+    /// The till carries commands, unless a turn it keeps refuses them.
+    pub fn carries_on(app: &tauri::AppHandle) {
+        if !update::change_turn(app, |t| t.refuses()) {
+            app.state::<crate::AppState>().bridge.release_hold();
         }
     }
 
-    /// The installer is waited for, then what it left is started. Returns when this shell carries on.
-    pub fn finish(app: &tauri::AppHandle) {
+    /// Until an installer is over that this shell did not let on, or that it took its word back from. ⚠ The till is shut
+    /// while that one changes files, but never between two commands of a receipt: `sells_beside` says why none is open then.
+    fn beside(app: &tauri::AppHandle) {
+        let state = app.state::<crate::AppState>();
+        let mut shut = true;
+        while there() && !stops(app) {
+            let asking = ask::windows::Ask::open();
+            let sells = ask::sells_beside(asking.as_ref().map(|a| a.word()));
+            drop(asking);
+            if sells && std::mem::replace(&mut shut, false) {
+                carries_on(app);
+            } else if !sells && !shut && crate::till_object::quiet(&state.bridge) && state.bridge.hold_when_idle(Duration::ZERO) {
+                shut = true;
+                state.logger.warn("update: an installer this shell did not let on changes files: the till is shut until it is over");
+            }
+            std::thread::sleep(ask::LOOK_EVERY);
+        }
+        carries_on(app);
+    }
+
+    /// The installer this shell let on. `true`: it stood still before it changed anything, and the word is taken back.
+    fn wait(app: &tauri::AppHandle) -> bool {
         let log = &app.state::<crate::AppState>().logger;
-        wait(app);
+        let (began, mut waiting) = (std::time::Instant::now(), ask::Waiting::default());
+        let taken_back = loop {
+            if !there() || stops(app) {
+                break false;
+            }
+            let asking = ask::windows::Ask::open();
+            let look = waiting.look(asking.as_ref().map(|a| a.word()), began.elapsed());
+            // ⚠ At once: while this shell has it open it is there.
+            drop(asking);
+            match look {
+                ask::Look::Waits => {}
+                ask::Look::TakenBack => break true,
+                ask::Look::Tells => {
+                    log.error("update: the installer changes files for longer than one should. The till stays shut: this PC is to be started again");
+                    STANDS_STILL.store(true, Ordering::SeqCst);
+                    crate::show_main(app, Some("overview"));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        STANDS_STILL.store(false, Ordering::SeqCst);
+        taken_back
+    }
+
+    /// The installer is waited for, then what it left is started. Returns when this shell carries on: `true` when it
+    /// took its word back.
+    pub fn finish(app: &tauri::AppHandle) -> bool {
+        let log = &app.state::<crate::AppState>().logger;
+        if wait(app) {
+            log.warn("update: the installer did not begin in its time: it may change nothing any more, and the till sells");
+            if let Ok(dir) = crate::paths::local_dir(app) {
+                call_off(&update::turn_path(&dir), None);
+            }
+            carries_on(app);
+            return true;
+        }
         if stops(app) {
-            return;
+            return false;
         }
         let program = std::env::current_exe().map(|p| installed(&p)).unwrap_or_default();
         let on_disk = crate::rollback::file_version(&program);
@@ -307,6 +391,7 @@ mod here {
                 }
             }
         }
+        false
     }
 
     /// ⚠ Returns only when the new one does not run: this shell is the till then.

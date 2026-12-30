@@ -230,3 +230,56 @@ fn both_ends_meet_in_the_objects() {
     drop(ask);
     assert!(Ask::open().is_none(), "gone with the installer");
 }
+
+// --- the wait after "go on" ---
+
+#[test]
+fn an_installer_that_changes_nothing_in_its_time_is_taken_back_and_may_change_nothing_any_more() {
+    for from in [State::GoOn, State::Alone] {
+        let (word, mut wait) = (AtomicU32::new(from as u32), Waiting::default());
+        assert_eq!(wait.look(Some(&word), s(7)), Look::Waits);
+        assert_eq!(wait.look(Some(&word), s(6) + BEGINS), Look::Waits);
+        assert_eq!(wait.look(Some(&word), s(7) + BEGINS), Look::TakenBack);
+        assert_eq!(begins(&word), Err(State::TakenBack), "{from:?}: no file is changed under a till that sells");
+    }
+}
+
+#[test]
+fn once_it_changes_files_the_till_stays_shut_and_a_person_is_told_once() {
+    let (word, mut wait) = (AtomicU32::new(State::GoOn as u32), Waiting::default());
+    assert_eq!(wait.look(Some(&word), s(0)), Look::Waits);
+    begins(&word).unwrap();
+    // Its own time begins with its first change.
+    assert_eq!(wait.look(Some(&word), BEGINS), Look::Waits);
+    assert_eq!(wait.look(Some(&word), BEGINS + CHANGES), Look::Tells);
+    for later in [1, 60, 86_400] {
+        assert_eq!(wait.look(Some(&word), BEGINS + CHANGES + s(later)), Look::Waits);
+    }
+    assert_eq!(take_back(&word), Err(State::Changing));
+}
+
+#[test]
+fn a_word_that_cannot_be_read_is_read_as_files_that_change() {
+    for word in [None, Some(AtomicU32::new(0)), Some(AtomicU32::new(77))] {
+        let mut wait = Waiting::default();
+        assert_eq!(wait.look(word.as_ref(), s(0)), Look::Waits);
+        assert_eq!(wait.look(word.as_ref(), BEGINS), Look::Waits);
+        assert_eq!(wait.look(word.as_ref(), CHANGES), Look::Tells);
+        assert!(!sells_beside(word.as_ref()));
+    }
+}
+
+#[test]
+fn a_shell_that_gave_no_word_sells_only_where_nothing_is_changed() {
+    for (stands_there, sells, after) in [
+        (State::Alone, true, State::TakenBack),
+        (State::GoOn, true, State::TakenBack),
+        (State::Changing, false, State::Changing),
+        (State::Acknowledged, true, State::Acknowledged),
+        (State::TryLater, true, State::TryLater),
+        (State::TakenBack, true, State::TakenBack),
+    ] {
+        let word = AtomicU32::new(stands_there as u32);
+        assert_eq!((sells_beside(Some(&word)), stands(&word)), (sells, after), "{stands_there:?}");
+    }
+}

@@ -1,9 +1,10 @@
 //! Stands in for the shell in the CI job's test installers (`test-installers.ps1`), with the shell's own end of the
 //! question (`ask.rs`) around a hub that is not there.
 //!
-//!   stand-in <seconds>            runs, and knows nothing of an installer: a shell from before this block
+//!   stand-in [<seconds>]          runs, and knows nothing of an installer: a shell from before this block
 //!   stand-in sells <log>          holds the shell's object, until it is ended
 //!   stand-in yes|no <log>         waits for an installer, answers it, and writes down when that installer is over
+//!   stand-in takes-back <log>     says yes, and takes it back 5 seconds later
 #[cfg(windows)]
 mod ask;
 
@@ -63,15 +64,26 @@ mod shell {
         loop {
             if let Some(installer) = object::Ask::open() {
                 let version = installer.version();
-                let hub = Hub(what == "yes");
+                let hub = Hub(what != "no");
                 let answered = ask::answer(installer.word(), &version, "stand-in", &hub, &hub, &clock);
                 say(format!("answered the installer of {version}: {answered:?}"));
                 break;
             }
             clock.sleep(ask::LOOK_EVERY);
         }
-        while object::Ask::open().is_some() {
-            clock.sleep(Duration::from_millis(100));
+        let let_on = clock.now();
+        let mut last = 0;
+        while let Some(installer) = object::Ask::open() {
+            if what == "takes-back" && clock.now() - let_on >= Duration::from_secs(5) && ask::take_back(installer.word()).is_ok() {
+                say("took it back".into());
+            }
+            let word = installer.word().load(std::sync::atomic::Ordering::SeqCst);
+            drop(installer);
+            if word != last {
+                last = word;
+                say(format!("the word is {word}, {:.1} s after the answer", (clock.now() - let_on).as_secs_f32()));
+            }
+            clock.sleep(Duration::from_millis(50));
         }
         say(format!("the installer is over, this still runs, and {:?} is on the disk", on_disk()));
     }
@@ -83,6 +95,6 @@ fn main() {
     if let [what, log] = &args[..] {
         return shell::run(what, log);
     }
-    let seconds = args.first().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let seconds = args.first().and_then(|s| s.parse().ok()).unwrap_or(60);
     std::thread::sleep(std::time::Duration::from_secs(seconds));
 }

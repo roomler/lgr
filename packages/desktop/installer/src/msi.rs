@@ -2,7 +2,7 @@
 //! anything is changed, and only an immediate action can read the properties. The others run in the script, as SYSTEM,
 //! with the folders `KeepPlan` wrote down for them.
 
-use crate::{ask, in_use, keep};
+use crate::{ask, in_use, keep, net};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -162,10 +162,16 @@ pub extern "system" fn KeepPlan(install: MSIHANDLE) -> u32 {
 #[no_mangle]
 pub extern "system" fn KeepPrevious(install: MSIHANDLE) -> u32 {
     guarded(install, "KeepPrevious", |data| {
+        // ⚠ First: from here no till sells, or a shell took its word back and nothing is changed.
+        let asking = ask::windows::Ask::open().ok_or("its object is gone, so no till can be told")?;
+        ask::begins(asking.word()).map_err(|stands| format!("the till did not wait any longer, and nothing was changed ({stands:?}). Try again later"))?;
+        drop(asking);
         let (from, to) = data.split_once('|').ok_or("its folders cannot be read")?;
+        // ⚠ A folder it cannot be written for is no reason to refuse the install.
+        let net = net::arm(Path::new(to)).map_or_else(|e| format!(", and NO till starts by itself after a cut: {e}"), |()| String::new());
         let runs = |kept: &Path| in_use::program_data().is_some_and(|dir| in_use::says(&dir, kept));
         match keep::keep(Path::new(from), Path::new(to), runs) {
-            Ok(keep::Did::Kept) => Ok(format!("kept {from}")),
+            Ok(keep::Did::Kept) => Ok(format!("kept {from}{net}")),
             Ok(keep::Did::Nothing) => Ok(format!("nothing to keep, no {from}")),
             Ok(keep::Did::Stays) => Ok(format!("this till runs the version in {to}{}, so that one stays", keep::FOLDER)),
             Err(e) => Err(e.to_string()),
@@ -176,17 +182,26 @@ pub extern "system" fn KeepPrevious(install: MSIHANDLE) -> u32 {
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "system" fn KeepUndo(install: MSIHANDLE) -> u32 {
-    guarded(install, "KeepUndo", |to| keep::undo(Path::new(to)).map(|()| "as it was".into()).map_err(|e| e.to_string()))
+    guarded(install, "KeepUndo", |to| {
+        keep::undo(Path::new(to)).map_err(|e| e.to_string())?;
+        net::disarm().map(|()| "as it was".into())
+    })
 }
 
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "system" fn KeepCommit(install: MSIHANDLE) -> u32 {
-    guarded(install, "KeepCommit", |to| keep::commit(Path::new(to)).map(|()| "done".into()).map_err(|e| e.to_string()))
+    guarded(install, "KeepCommit", |to| {
+        net::disarm()?;
+        keep::commit(Path::new(to)).map(|()| "done".into()).map_err(|e| e.to_string())
+    })
 }
 
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "system" fn ForgetPrevious(install: MSIHANDLE) -> u32 {
-    guarded(install, "ForgetPrevious", |own| keep::forget(Path::new(own)).map(|()| "gone".into()).map_err(|e| e.to_string()))
+    guarded(install, "ForgetPrevious", |own| {
+        net::disarm()?;
+        keep::forget(Path::new(own)).map(|()| "gone".into()).map_err(|e| e.to_string())
+    })
 }
