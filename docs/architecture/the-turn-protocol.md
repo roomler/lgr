@@ -269,7 +269,7 @@ hand, and the built wait for a command in flight, its own look), after the notic
 ### The second question of a till with no turn (FR-20.141, B59, #1290)
 
 A till that somebody else installs (the per-machine build) takes no turn. Its installer waits for the shell's word, and
-the shell asks this first (`outside.rs`, FR-20.143). **No installer that ships asks its shell yet.**
+the shell asks this first (`outside.rs`, FR-20.143). The first release after 0.1.18 carries such an installer.
 
 `{ "step": "confirm", "version": Y, "question": string(16 to 64), "seq": n, "window": … }`: `question` is a name the shell draws
 for this question, and there is no `turn`. The answers are those of section 3, `turn` in them being the question's name.

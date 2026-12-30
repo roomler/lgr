@@ -6,15 +6,19 @@ paths:
   - "packages/desktop/src-tauri/src/beside.rs"
   - "packages/desktop/src-tauri/tauri.conf.json"
   - ".github/workflows/desktop-installer.yml"
+  - ".github/workflows/desktop-msi.yml"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The per-machine installer of LGR Desktop
 
 Part of [`nodes.md`](../nodes.md), the rule of its area. Built: [`docs/history/nodes.md`](../../../docs/history/nodes.md), FR-20.142 to FR-20.145 (B59, #1290).
 
-- ⚠ **No release carries the fragment (`wix.fragmentPaths` in `tauri.conf.json`) before the shell answers it** (`ask::answer`): a shell that runs and
-  does not acknowledge in 5 seconds is taken for none, and the installer goes on. The release must also build the DLL with a static CRT and sign it
-  BEFORE the bundler runs, as the server's.
+- ⚠ **A fragment that no `featureRefs` names is left out without a word**, and that MSI installs over a till that sells. `check-msi.ps1` reads the MSI
+  that ships (actions, order, the DLL's C runtime and signature): the release ends without it. A new action goes into its list too.
+- ⚠ **Every MSI build needs the DLL first** (`cargo build --release` in `packages/desktop/installer`, static CRT), and the release signs it BEFORE the
+  bundler takes it in. `desktop-msi.yml` builds that MSI unsigned around the real shell: read it after a change of the shell's end.
+- ⚠ **A shell from before this block acknowledges nothing** and is taken for none after 5 seconds: the installer goes on over a till that sells, as it did.
+- **A till with such a yes is in its turn for a device too**: none is moved onto it (`till-yes-end.ts#yesesAloneOf`), and a new way to move one asks that.
 - ⚠ **A scripted action before `RemoveExistingProducts` needs an `InstallExecute` between them**, or the install ends with 2613. Its order is relative
   to Tauri's template: after a bump of the Tauri CLI, dispatch `desktop-installer.yml` and read the sequence it prints.
 - ⚠ **What must come before anything changes is before `InstallValidate`**, not before `InstallInitialize`: Windows closes programs in between.

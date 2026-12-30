@@ -1,9 +1,12 @@
 # FR-20 B59 (#1290): the part of `test-installers.ps1 -Real` that runs, dot-sourced by it: two builds of the real shell,
-# X (0.0.11) and Y (0.0.12), in the till's user's session, enrolled at the stub hub, while SYSTEM installs over them.
+# X (0.2.11) and Y (0.2.12), in the till's user's session, enrolled at the stub hub, while SYSTEM installs over them.
+# First with the released 0.1.18 for the version before (`Old.msi`): it knows nothing of all this, and it is signed, so the
+# start guard's own start of `previous\` is seen too.
 # Only on a CI runner: test-installers.ps1 refuses elsewhere.
 $hub = 'http://127.0.0.1:4099'
 $control = 'http://127.0.0.1:4100/__stub'
-$appLog = "C:\Users\b59till\AppData\Local\com.lgr.desktop\logs\lgr-desktop.log"
+$appData = 'C:\Users\b59till\AppData\Local\com.lgr.desktop'
+$appLog = "$appData\logs\lgr-desktop.log"
 
 function Version([string]$path) { if (Test-Path $path) { (Get-Item $path).VersionInfo.ProductVersion } else { 'none' } }
 function Hub { Invoke-RestMethod "$control/state" }
@@ -29,16 +32,78 @@ $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArgu
 New-Item -Path $policy -Force | Out-Null
 New-ItemProperty -Path $policy -Name 'lgr-desktop.exe' -Value '--remote-debugging-port=9222' -PropertyType String -Force | Out-Null
 
+function Start-Shell([string]$path) { Start-Process $path -Credential $till -LoadUserProfile -WorkingDirectory $public.FullName }
+# As a person at its first page. Then the version counts as one that works.
+function Enrol {
+  bun "$here/enrol-real-shell.ts" $hub | Out-Host
+  $LASTEXITCODE -eq 0
+}
+# What there is to read when a shell does not come up.
+function Say-Why {
+  "  processes: $(@(Get-CimInstance Win32_Process -Filter "Name='lgr-desktop.exe' OR Name='msedgewebview2.exe' OR Name='WerFault.exe'" | ForEach-Object { "$($_.Name) $($_.ProcessId) of $((Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User)" }) -join '; ')" | Out-Host
+  "  profiles: $((Get-ChildItem C:\Users -Name) -join ', ')" | Out-Host
+  Get-ChildItem C:\Users -Recurse -Force -Filter 'lgr-desktop*.log' -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.FullName)"; Get-Content $_.FullName -Tail 20 | ForEach-Object { "    $_" } } | Out-Host
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'lgr-desktop|webview' } | Select-Object -First 4 | ForEach-Object { "  event: $($_.Message -replace '\s+', ' ')" } | Out-Host
+}
+function State { if (Test-Path "$appData\update-state.json") { Get-Content -Raw "$appData\update-state.json" | ConvertFrom-Json } }
+
 $stub = Start-Process bun -ArgumentList (Join-Path $here '../../e2e/scripts/desktop-hub-stub.ts') -PassThru -RedirectStandardOutput "$Out/hub.log" -RedirectStandardError "$Out/hub-errors.log"
 try {
   Check 'the stub hub is up' (Until 30 { try { (Hub).online } catch { $false } })
 
+  # --- the version before knows nothing of this ---
+  $run = Invoke-AsSystem 'old' "/i `"$Out\Old.msi`""
+  Check 'the released 0.1.18 is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.1\.18')
+  Start-Shell $exe
+  Check 'it starts, is enrolled and counts as one that works' ((Until 60 { (App-Log) -match 'setup complete' }) -and (Enrol) -and (Until 90 { (State).lastKnownGood -eq '0.1.18' }))
+  if ($script:failed) { Say-Why; return }
+  $old = (Shells)[0].Id
+  Show
+
+  Tell-Hub 'sells' @{ sells = $true }
+  $run = Invoke-AsSystem 'y-over-old' "/i `"$Out\RealY.msi`""
+  Check 'its installer hears nobody and goes on, also while that till sells, as before this block' ($run.Code -in 0, 3010 -and (At $run 'no shell answers, going on') -ge 0 -and @((Hub).questions).Count -eq 0)
+  Check 'the old shell runs on, beside Y''s file, and is in previous\' ((Shells).Id -contains $old -and (Version $exe) -match '^0\.2\.12' -and (Version $previous) -match '^0\.1\.18')
+  Tell-Hub 'sells' @{ sells = $false }
+
+  # Y ends at each start before its page is up: its third start is the way back.
+  Shells | Stop-Process -Force
+  Start-Sleep 2
+  foreach ($n in 1, 2) {
+    Start-Shell $exe
+    Check "start $n of Y is counted, and ended" (Until 30 { (State).consecutiveFailedStarts -eq $n })
+    Shells | Stop-Process -Force
+    Start-Sleep 1
+  }
+  $began = Get-Date
+  Start-Shell $exe
+  Check 'the third starts 0.1.18 from previous\' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Path -eq $previous })
+  "  after $([int]((Get-Date) - $began).TotalSeconds) s" | Out-Host
+  Check 'and nobody was asked for rights' (-not (Get-Process consent -ErrorAction SilentlyContinue))
+  Check 'the hub hears 0.1.18' (Until 90 { (Hub).lastReport.appVersion -eq '0.1.18' })
+  "  its report: $((Hub).lastReport | ConvertTo-Json -Depth 6 -Compress)" | Out-Host
+  Show 25
+  Shells | Stop-Process -Force
+  Start-Sleep 2
+  Start-Shell $exe
+  Check 'a later start of Y goes there again' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Path -eq $previous })
+  $run = Invoke-AsSystem 'x-over-a-till-gone-back-to-old' "/i `"$Out\RealX.msi`""
+  Check 'the next installer leaves 0.1.18 in previous\, though that one told it nothing' ($run.Code -in 0, 3010 -and (Version $exe) -match '^0\.2\.11' -and (Version $previous) -match '^0\.1\.18')
+  Show
+  Shells | Stop-Process -Force
+  Start-Sleep 2
+  $run = Invoke-AsSystem 'old-uninstall' "/x `"$Out\RealX.msi`""
+  Check 'an uninstall leaves nothing of it' ($run.Code -eq 0 -and -not (Test-Path $folder))
+  Copy-Item $appLog "$Out/old-shell.log"
+  Remove-Item -Recurse -Force $appData
+
+  # --- both know it ---
   $run = Invoke-AsSystem 'real-x' "/i `"$Out\RealX.msi`""
-  Check 'X, the real shell, is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.0\.11')
-  Start-Process $exe -Credential $till -LoadUserProfile -WorkingDirectory $public.FullName
+  Check 'X, the real shell, is installed' ($run.Code -eq 0 -and (Version $exe) -match '^0\.2\.11')
+  Start-Shell $exe
   Check 'and starts as a standard user' (Until 60 { (App-Log) -match 'setup complete' })
-  bun "$here/enrol-real-shell.ts" $hub | Out-Host
-  Check 'it is enrolled, and asks to be told whether its till sells' ($LASTEXITCODE -eq 0 -and (Until 60 { (Hub).sellsAsked }))
+  Check 'it is enrolled, and asks to be told whether its till sells' ((Enrol) -and (Until 60 { (Hub).sellsAsked }))
+  if (-not (Shells)) { Say-Why; return }
   $x = (Shells)[0].Id
   Show
 
@@ -53,22 +118,22 @@ try {
   $run = Invoke-AsSystem 'real-y-no' "/i `"$Out\RealY.msi`""
   Show
   Check 'on the hub''s no it is told so too' ($run.Code -eq 1603 -and (At $run 'was not updated, .*the till is not free') -ge 0 -and @((Hub).questions).Count -eq 1)
-  Check 'and X runs on, its files untouched' ((Shells).Id -contains $x -and (Version $exe) -match '^0\.0\.11' -and -not (Test-Path $previous))
+  Check 'and X runs on, its files untouched' ((Shells).Id -contains $x -and (Version $exe) -match '^0\.2\.11' -and -not (Test-Path $previous))
   Check 'the question that got no yes is given back' (Until 90 { (Words) -eq 'give_back' })
 
   Tell-Hub 'turn' @{ answer = 'yes' }
   $run = Invoke-AsSystem 'real-y' "/i `"$Out\RealY.msi`""
-  Check 'on its yes Y is installed' ($run.Code -in 0, 3010 -and (At $run 'the shell says go on') -ge 0 -and (Version $exe) -match '^0\.0\.12')
-  Check 'with X in previous\' ((Version $previous) -match '^0\.0\.11')
+  Check 'on its yes Y is installed' ($run.Code -in 0, 3010 -and (At $run 'the shell says go on') -ge 0 -and (Version $exe) -match '^0\.2\.12')
+  Check 'with X in previous\' ((Version $previous) -match '^0\.2\.11')
   Check 'Y starts by itself, and X is gone' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Id -ne $x })
-  Check 'the hub hears `installing`, then `started`, of that question, the last from Y' ((Until 120 { (Words) -eq 'installing,started' }) -and @((Hub).words)[-1].runs -eq '0.0.12')
+  Check 'the hub hears `installing`, then `started`, of that question, the last from Y' ((Until 120 { (Words) -eq 'installing,started' }) -and @((Hub).words)[-1].runs -eq '0.2.12')
   Show
   $numbers = @((Hub).questions | ForEach-Object seq)
   Check "each question carries the shell's next number ($($numbers -join ', '))" ($numbers.Count -eq 2 -and $numbers[0] -gt 0 -and $numbers[1] -gt $numbers[0])
   $y = (Shells)[0].Id
 
   $run = Invoke-AsSystem 'real-fails' "/i `"$Out\RealXtest.msi`" LGR_TEST_FAIL=1"
-  Check 'an install that fails leaves Y on the disk, and running' ($run.Code -eq 1603 -and (Version $exe) -match '^0\.0\.12' -and (Until 30 { (App-Log) -match '0\.0\.12 carries on, the installed version is the one that runs' }) -and (Shells).Id -contains $y)
+  Check 'an install that fails leaves Y on the disk, and running' ($run.Code -eq 1603 -and (Version $exe) -match '^0\.2\.12' -and (Until 30 { (App-Log) -match '0\.2\.12 carries on, the installed version is the one that runs' }) -and (Shells).Id -contains $y)
   Check 'and the yes is given back' (Until 120 { (Words) -eq 'installing,give_back' })
   Show
 
@@ -80,8 +145,8 @@ try {
     Get-Process msiexec -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep 2
   }
-  Check 'an install that was cut off leaves no program, and Y whole in previous\' (-not (Test-Path $exe) -and (Version $previous) -match '^0\.0\.12')
-  Check 'the shell that ran through it carries on' ((Until 60 { (App-Log) -match '0\.0\.12 carries on, no program that can be read is installed' }) -and (Shells).Id -contains $y)
+  Check 'an install that was cut off leaves no program, and Y whole in previous\' (-not (Test-Path $exe) -and (Version $previous) -match '^0\.2\.12')
+  Check 'the shell that ran through it carries on' ((Until 60 { (App-Log) -match '0\.2\.12 carries on, no program that can be read is installed' }) -and (Shells).Id -contains $y)
   Show
   Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -Force
   Remove-Item $hang.FullName
@@ -97,10 +162,10 @@ try {
 
   $asked = @((Hub).questions).Count
   $run = Invoke-AsSystem 'real-after-the-cut' "/i `"$Out\RealXtest.msi`""
-  Check 'the install run again asks the shell in previous\, and goes on' ($run.Code -in 0, 3010 -and @((Hub).questions).Count -gt $asked -and (Version $exe) -match '^0\.0\.11')
+  Check 'the install run again asks the shell in previous\, and goes on' ($run.Code -in 0, 3010 -and @((Hub).questions).Count -gt $asked -and (Version $exe) -match '^0\.2\.11')
   Check 'which starts the installed one, and leaves' (Until 60 { (Shells).Count -eq 1 -and (Shells)[0].Path -eq $exe })
-  Check 'Y, the one that worked, is still in previous\, and no line is left' ((Version $previous) -match '^0\.0\.12' -and -not (Net))
-  Check 'the hub hears of it from the installed one' ((Until 120 { (Words) -eq 'installing,started' }) -and @((Hub).words)[-1].runs -eq '0.0.11')
+  Check 'Y, the one that worked, is still in previous\, and no line is left' ((Version $previous) -match '^0\.2\.12' -and -not (Net))
+  Check 'the hub hears of it from the installed one' ((Until 120 { (Words) -eq 'installing,started' }) -and @((Hub).words)[-1].runs -eq '0.2.11')
   Show 25
 
   Shells | Stop-Process -Force

@@ -231,7 +231,6 @@ person's or an administrator's word, and stays on it until a newer version is in
 - `beside.rs`: one route for every way back, the start guard's. A shell that runs asks the hub as before, starts itself again and leaves; the guard
   proves the kept file (its version and its publisher) and starts it. A kept version that does not start is said to the hub, not asked for again.
 - The login item names the installed program, also when `previous\` runs. The `lgr://` scheme is the installer's alone: nothing in the shell registers it.
-- **Not built yet:** the release's build. No installer that ships asks or keeps anything.
 
 ## The shell of a per-machine till answers its installer, and starts what it left (2026-12-30, FR-20.143, B59, #1290)
 
@@ -246,7 +245,6 @@ install was called off; and the version a till went back to stays in `previous\`
   the version it went back from there, or with a program that does not start, it carries commands on.
 - `in_use.rs`: a till that went back runs X from `previous\` while the Y that failed is installed; the next installer would have kept Y. The
   shell writes to `%ProgramData%` that it runs from there, and the installer leaves `previous\` as it is, also with no shell to ask.
-- **Not built with it:** the start guard's third way and a failed check's way back (FR-20.145), and the release's build.
 
 ## The per-machine installer keeps the version it replaces, and asks a shell that runs (2026-12-29, FR-20.142, B59, #1290)
 
@@ -262,8 +260,11 @@ once a shell has acknowledged its question: it goes on by that shell's word, or 
 - **Found there:** an install by SYSTEM does not end a program of the user's session, though its log says "Successfully shut down all
   applications". Y's file is put in place beside the running one. So the shell itself has to end and start again once the installer's object is gone.
 - The shell of a per-machine till holds its object while the hub says that the till sells, while a command is in flight and for 75 seconds after it.
-- **Not built yet:** the start guard's third way, and the line in
-  `tauri.conf.json` that puts the fragment into a release. No installer that ships asks or keeps anything.
+- **In the release's build** (`tauri.conf.json`, `desktop-release.yml`): the DLL is built with a static C runtime and signed before the bundler
+  takes it in, and `check-msi.ps1` refuses an MSI without the actions, in another order, or with a DLL that is not ours. The bundler leaves a
+  fragment out without a word when no feature names it. The per-user installer is the same script and the same files with it and without it.
+- **`desktop-msi.yml`** builds that MSI unsigned around two builds of the real shell and installs it as SYSTEM over the shell that runs, enrolled at
+  the stub hub.
 
 ## A late copy of "the way back was not made" ends no later way back (2026-12-28, FR-20.139, B57, #1724)
 

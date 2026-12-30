@@ -5,10 +5,10 @@
 # runner: the rest installs and removes "LGR Desktop" for real, over whatever is there.
 #
 #   pwsh -File test-installers.ps1 -Out <folder> [-BuildOnly]
-#   pwsh -File test-installers.ps1 -Out <folder> -Real <folder with X.exe 0.0.11 and Y.exe 0.0.12>
+#   pwsh -File test-installers.ps1 -Out <folder> -Real <folder with X.exe 0.2.11, Y.exe 0.2.12 and Old.msi>
 #
-# -Real: the same with two builds of the REAL shell, enrolled at the stub hub, in the MSI a release makes. Unsigned, so
-# the start of previous\ by the shell's own start guard, which asks for our signature, is not shown here.
+# -Real: the same with two builds of the REAL shell, enrolled at the stub hub, in the MSI a release makes but unsigned,
+# and with a released MSI from before this block (`test-real-shell.ps1`).
 #
 # It needs `cargo tauri` and the crate built (cargo build --release, static CRT).
 param([Parameter(Mandatory)][string]$Out, [switch]$BuildOnly, [string]$Real)
@@ -62,9 +62,10 @@ try {
   (Get-Content -Raw "$here/wix/keep-previous.wxs") -replace '<InstallExecute [^\n]*\n', "`n" -replace 'Before="InstallExecute"', 'Before="RemoveExistingProducts"' | Set-Content $plain
   if ((Get-Content -Raw $plain) -match '<InstallExecute ') { throw 'the plain order still has its InstallExecute' }
   if ($Real) {
-    New-Installer 'RealX' '0.0.11' 'as shipped' 0 "$Real/X.exe"
-    New-Installer 'RealY' '0.0.12' 'as shipped' 0 "$Real/Y.exe"
-    New-Installer 'RealXtest' '0.0.11' 'keep-previous.wxs' 0 "$Real/X.exe"
+    Copy-Item "$Real/Old.msi" "$Out/Old.msi" -Force
+    New-Installer 'RealX' '0.2.11' 'as shipped' 0 "$Real/X.exe"
+    New-Installer 'RealY' '0.2.12' 'as shipped' 0 "$Real/Y.exe"
+    New-Installer 'RealXtest' '0.2.11' 'keep-previous.wxs' 0 "$Real/X.exe"
   } else {
     New-Installer 'X' '0.0.1' ''
     New-Installer 'Shipped' '0.0.2' 'as shipped'
