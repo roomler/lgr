@@ -51,6 +51,7 @@ mod stop_limit;
 mod standby;
 mod supervisor;
 mod supto;
+mod switch_asks;
 mod tunnel;
 #[cfg(feature = "two-real")]
 mod two_real;
@@ -507,10 +508,10 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         // FR-20.86: a fresh node token for the API's outbox, never the node key.
                         sup.add_service(tokio::spawn(node_token::run(r.clone(), node_token::EVERY)));
                         // FR-20.20: when an update installs. The helper decides what, and checks it.
-                        match update_settings {
+                        match &update_settings {
                             Ok(settings) => {
                                 let egress = (front.egress_port, front.egress_secret.clone());
-                                let u = std::sync::Arc::new(updates::Updates::new(r.clone(), settings, egress, sup.serving(), install::Root::here()));
+                                let u = std::sync::Arc::new(updates::Updates::new(r.clone(), *settings, egress, sup.serving(), install::Root::here()));
                                 sup.set_updates(u.clone());
                                 sup.add_service(tokio::spawn(u.run(sup.clone())));
                             }
@@ -624,6 +625,10 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             sup.add_service(tokio::spawn(two_real::run(sup.clone(), paths.data.clone(), mongo_uri.clone())));
             held.extend(api.log.clone());
             let root = install::Root::here();
+            if let Some(root) = root.clone() {
+                let window = update_settings.as_ref().map_or(updates::Settings::default().window, |s| s.window);
+                sup.set_beside(switch_asks::Beside { sup: std::sync::Arc::downgrade(&sup), root, data: paths.data.clone(), supervisor: paths.home.clone(), mongo_uri: mongo_uri.clone(), window });
+            }
             let first = sup.serving().first(&front, &mut api.env, root.as_ref().map(install::UpdateState::load).as_ref());
             // #1642: both before its first start, which says it here when it finds its port taken.
             let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
@@ -973,6 +978,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                 }
                 // B44: the API's exits and time not served since the switch, and whether it is still under watch.
                 if let Some(line) = supervisor::api_watch_line(&status) {
+                    println!("{line}");
+                }
+                if let Some(line) = supervisor::error_answers_line(&status) {
                     println!("{line}");
                 }
                 // #370: a library the server runs on was replaced, and the restart that runs the new one. #356: another

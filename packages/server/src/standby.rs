@@ -12,8 +12,8 @@
 //! **Whose fault it is that there is none** ([`Fault`]): in doubt the attempt's, never the version's, so a port taken
 //! or a database away for a minute puts no good version on the failed list.
 //!
-//! It is handed over to by `handover.rs`. ⚠ Nothing asks for either yet (the helper will, B53): every update, switch and
-//! start is as it was.
+//! It is handed over to by `handover.rs`. Only the update helper asks for either (`switch_asks.rs`, B53), for an update and
+//! for its way back.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -43,14 +43,12 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// One ask of its status: its check reads every model, each for 5 s at most.
 const ASK: Duration = Duration::from_secs(20);
 
-/// How long the marked steps may run, from the standby's start.
-/// ⚠ Nothing names one yet: the helper's ask will (B53).
-#[allow(dead_code)]
+/// How long the marked steps may run, from the standby's start (`switch_asks.rs` names it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepsFor {
     /// An update: until its window ends, so long from now.
     Window(Duration),
-    /// A way back a person asked: [`STEPS_WAY_BACK`].
+    /// A way back: [`STEPS_WAY_BACK`].
     WayBack,
 }
 
@@ -209,6 +207,14 @@ async fn look(front: &Front, version: &str) -> Said {
     Said::Proven
 }
 
+const TOO_LITTLE_MEMORY: &str = "too little memory for a second API";
+const MEMORY_NOT_JUDGED: &str = "no second API, since the memory cannot be judged";
+
+/// Whether `why`, a supervisor's reason for no standby, is of memory ([`enough_memory`]): it says nothing of the version.
+pub fn for_memory(why: &str) -> bool {
+    why.starts_with(TOO_LITTLE_MEMORY) || why.starts_with(MEMORY_NOT_JUDGED)
+}
+
 /// The check of free memory (the design's "Memory and disk on the smallest machine"): one and a half times what the API
 /// that runs uses must be free. What cannot be read is a no.
 pub fn enough_memory(free: Option<u64>, api: Option<u64>) -> Result<(), String> {
@@ -216,10 +222,10 @@ pub fn enough_memory(free: Option<u64>, api: Option<u64>) -> Result<(), String> 
     let needed = api.filter(|&b| b > 0).map(|b| b.saturating_add(b / 2));
     match (free, needed) {
         (Some(free), Some(needed)) if free >= needed => Ok(()),
-        (Some(free), Some(needed)) => Err(format!("too little memory for a second API: {} MB free, {} MB needed", mb(free), mb(needed))),
+        (Some(free), Some(needed)) => Err(format!("{TOO_LITTLE_MEMORY}: {} MB free, {} MB needed", mb(free), mb(needed))),
         (free, needed) => {
             let say = |b: Option<u64>| b.map_or("cannot be read".to_string(), |b| format!("{} MB", mb(b)));
-            Err(format!("no second API, since the memory cannot be judged: free {}, needed {}", say(free), say(needed)))
+            Err(format!("{MEMORY_NOT_JUDGED}: free {}, needed {}", say(free), say(needed)))
         }
     }
 }
@@ -665,11 +671,21 @@ const { appendFileSync, existsSync, readFileSync, rmSync } = require('node:fs')
 const tells = () => existsSync('tells.json') ? JSON.parse(readFileSync('tells.json', 'utf8')) : {}
 let paused = false, serves = false, stopped = 0
 setInterval(() => { if (existsSync('dies.txt')) { appendFileSync('gone.txt', '1'); process.exit(9) } }, 50)
-// It serves from now on. Two that do at one time are written down.
+// It serves from now on. Two that do at one time are written down, each by its pid and its birth: Windows gives the pid of a
+// process that is gone to another program within seconds.
 const begins = () => {
-  const alive = p => { try { process.kill(p, 0); return true } catch { return false } }
-  for (const p of existsSync('../../serve.txt') ? readFileSync('../../serve.txt', 'utf8').split(' ').filter(Boolean).map(Number) : []) if (p !== process.pid && alive(p)) appendFileSync('../../two.txt', p + '+' + process.pid + ' ')
-  appendFileSync('../../serve.txt', process.pid + ' ')
+  const born = p => {
+    if (process.platform !== 'win32') { try { process.kill(p, 0); return '1' } catch { return '' } }
+    const { dlopen } = require('bun:ffi')
+    const k = dlopen('kernel32.dll', { OpenProcess: { args: ['u32', 'i32', 'u32'], returns: 'ptr' }, GetProcessTimes: { args: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr'], returns: 'i32' }, GetExitCodeProcess: { args: ['ptr', 'ptr'], returns: 'i32' }, CloseHandle: { args: ['ptr'], returns: 'i32' } }).symbols
+    const h = k.OpenProcess(0x1000, 0, p), at = new BigUint64Array(4), code = new Uint32Array(1)
+    if (!h) return ''
+    const runs = k.GetExitCodeProcess(h, code) && code[0] === 259 && k.GetProcessTimes(h, at, at.subarray(1), at.subarray(2), at.subarray(3))
+    k.CloseHandle(h)
+    return runs ? String(at[0]) : ''
+  }
+  for (const [p, was] of existsSync('../../serve.txt') ? readFileSync('../../serve.txt', 'utf8').split(' ').filter(Boolean).map(w => w.split(':')) : []) if (Number(p) !== process.pid && was && born(Number(p)) === was) appendFileSync('../../two.txt', p + '+' + process.pid + ' ')
+  appendFileSync('../../serve.txt', process.pid + ':' + born(process.pid) + ' ')
   serves = true
 }
 appendFileSync('starts.txt', process.pid + ' ')
@@ -698,6 +714,7 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
   if (path === '/fiscal' && t.fiscal === 'unclear') return new Response('{}', { status: 500 })
   if (path === '/fiscal') return Response.json({ fiscalInFlight: stopped && Date.now() - stopped < (t.fiscal ?? 0) ? 1 : 0 })
   if (path === '/die') process.exit(9)
+  if (t.hangs?.includes(path)) return new Promise(() => {})
   if (t.old?.includes(path)) return new Response('{}', { status: 404 })
   if (path === '/moves') return Response.json({ inWork: t.moves ?? [] })
   if (path === '/drain') { paused = !t.unpaused; return Response.json({ paused: true, leaseMs: 15000 }) }
@@ -748,7 +765,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         shop_kept_by(QUICKLY).await
     }
 
-    const QUICKLY: Policy = Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) };
+    pub(crate) const QUICKLY: Policy = Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) };
 
     pub(crate) async fn shop_kept_by(policy: Policy) -> Shop {
         shop_whose_front(policy, |_| ()).await.0
@@ -877,7 +894,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             // With the secret it has now: another one than its first once it moved (#1642).
             let secret = self.sup.serving().api().filter(|api| api.front.socket == self.serving.socket).map_or(self.serving.secret.clone(), |api| api.front.secret);
             let (_, body) = crate::control::call(&self.serving.socket, &secret, "GET", "/status", s(5)).await.ok()?;
-            serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64()
+            serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64().map(|pid| u64::from(known(pid as u32)))
         }
 
         pub fn plan(&self, does: &str, steps: StepsFor) -> Plan {
@@ -951,11 +968,73 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         panic!("not reached: {what}");
     }
 
-    pub(crate) fn alive(pid: u32) -> bool {
+    std::thread_local! {
+        /// The births of the processes this test knows by their pids, each a test's thread's own.
+        static BORN: std::cell::RefCell<std::collections::HashMap<u32, u64>> = Default::default();
+    }
+
+    /// `pid` is a process this test started, and runs now.
+    pub(crate) fn known(pid: u32) -> u32 {
+        if let Some(at) = born(pid) {
+            BORN.with(|b| b.borrow_mut().insert(pid, at));
+        }
+        pid
+    }
+
+    /// When the process began that runs under `pid`; None when none does. 1 where a pid is not given again within a test.
+    ///
+    /// ⚠ On Windows not that it can be opened: one that has exited is seen for as long as anyone holds a handle of it. It runs
+    /// while it has no exit code.
+    fn born(pid: u32) -> Option<u64> {
         #[cfg(target_os = "macos")]
-        return unsafe { libc::kill(pid as i32, 0) } == 0;
-        #[cfg(not(target_os = "macos"))]
-        crate::preflight::used_by(pid).is_some()
+        {
+            (unsafe { libc::kill(pid as i32, 0) } == 0).then_some(1)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            crate::preflight::used_by(pid).map(|_| 1)
+        }
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let (mut code, mut at, mut unused): (u32, FILETIME, [FILETIME; 3]) = std::mem::zeroed();
+            let [exit, kernel, user] = &mut unused;
+            let runs = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32 && GetProcessTimes(process, &mut at, exit, kernel, user) != 0;
+            CloseHandle(process);
+            runs.then(|| u64::from(at.dwHighDateTime) << 32 | u64::from(at.dwLowDateTime))
+        }
+    }
+
+    /// ⚠ Windows gives the pid of a process that is gone to another program within seconds: one this test knows is alive only
+    /// as the process it was.
+    pub(crate) fn alive(pid: u32) -> bool {
+        born(pid).is_some_and(|at| BORN.with(|b| b.borrow().get(&pid).is_none_or(|was| *was == at)))
+    }
+
+    /// FR-20.140: another process that has the pid of one that is gone is not that one.
+    #[test]
+    fn a_pid_given_to_another_process_is_not_the_one_that_had_it() {
+        let me = std::process::id();
+        assert!(alive(known(me)));
+        BORN.with(|b| b.borrow_mut().insert(me, 7));
+        assert!(!alive(me));
+    }
+
+    /// FR-20.140: a process that has exited is not alive, though this test still holds it.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_exited_is_not_alive_while_a_handle_of_it_is_held() {
+        let mut child = std::process::Command::new("cmd").args(["/C", "set /p x="]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert!(alive(child.id()));
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(!alive(child.id()), "its handle is `child`'s until here");
+        drop(child);
     }
 
     /// Ends a process at once, as a crash would.
@@ -969,7 +1048,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
     }
 
     fn pid_of(report: &serde_json::Value) -> u32 {
-        report["pid"].as_u64().unwrap() as u32
+        known(report["pid"].as_u64().unwrap() as u32)
     }
 
     #[tokio::test]
@@ -1490,12 +1569,12 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert!(main.contains("sup.serving().first(&front, &mut api.env,"), "and holds its contract steps by the switch's rule");
     }
 
-    /// Nothing asks for a standby or a handover yet, over the pipe or by itself: with today's versions nothing changes. The
-    /// part that will (B53) changes this test in its own pull request.
+    /// A standby and a handover are asked for in one place, which the pipe's two requests reach (B53, `switch_asks.rs`), and
+    /// those only the helper's switch by a handover sends: no start, no other switch.
     #[test]
-    fn no_start_switch_or_update_starts_a_standby() {
+    fn only_the_helpers_switch_by_a_handover_asks_for_a_standby() {
         for (file, text) in [("main.rs", include_str!("main.rs")), ("updates.rs", include_str!("updates.rs")), ("helper.rs", include_str!("helper.rs")), ("ipc.rs", include_str!("ipc.rs")), ("service.rs", include_str!("service.rs"))] {
-            for call in ["start_standby", "standby::", "switch_to(", "stand_by(", "sup.hand_over(", "handover::"] {
+            for call in ["start_standby", "standby::", "sup.stand_by(", "sup.hand_over(", " handover::", "Request::StandBy", "Request::HandOver"] {
                 assert!(!text.contains(call), "{file}: {call}");
             }
         }

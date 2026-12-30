@@ -213,6 +213,8 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
         "nightRestart": night_restart_of(&status["nightRestart"]),
         // FR-20 P1-2: mongod's version beside what its data is compatible with, and since when it lags.
         "database": database_of(&status["database"]),
+        // FR-20.140: the errors among the answers since a handover, beside those of the version before. Null with none.
+        "errorAnswers": status["errorAnswers"],
     });
     if let Some(lan) = lan.filter(|l| l["url"].is_string() && l["caFingerprint"].is_string()) {
         frame["lan"] = serde_json::json!({ "url": lan["url"], "caFingerprint": lan["caFingerprint"] });
@@ -917,7 +919,9 @@ mod tests {
         assert_eq!(f["nightRestart"], serde_json::json!({ "pending": true, "since": "2026-10-22T07:00:00Z", "waiting": "waits: 2 POS session(s) open", "blockedNights": 7, "alarm": true }));
         // Off Linux there is no watch; nothing waits, nothing is said.
         let quiet = health_frame(&serde_json::json!({ "addressCheck": null, "nightRestart": { "pending": false } }), Machine::default(), None);
-        assert!(quiet["address"].is_null() && quiet["nightRestart"].is_null());
+        assert!(quiet["address"].is_null() && quiet["nightRestart"].is_null() && quiet["errorAnswers"].is_null());
+        let errors = serde_json::json!({ "errors": 3, "answers": 300, "secs": 7200, "before": { "errors": 1, "answers": 900 }, "exits": 0 });
+        assert_eq!(health_frame(&serde_json::json!({ "errorAnswers": errors }), Machine::default(), None)["errorAnswers"], errors);
         // Watched, no conflict, and why not when it is off.
         let off = health_frame(&serde_json::json!({ "addressCheck": { "on": false, "reason": "no file capability", "conflict": null } }), Machine::default(), None);
         assert_eq!(off["address"], serde_json::json!({ "on": false, "reason": "no file capability", "conflict": null }));

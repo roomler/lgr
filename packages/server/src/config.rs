@@ -538,14 +538,19 @@ pub fn service_manager_runs_this() -> bool {
 /// ⚠ Read here, never by the API: Bun opens files without FILE_SHARE_DELETE on Windows, and a read
 /// overlapping the helper's save fails its rename over the file.
 fn update_env(env: &mut BTreeMap<String, String>, paths: &Paths, root: Option<&crate::install::Root>) {
-    use crate::migration_hold::{CONTRACT_ENV, FAILED_ENV};
+    use crate::migration_hold::{CONTRACT_ENV, FAILED_ENV, LEFT_ENV};
     let version = crate::updates::running_version(paths);
     env.remove(CONTRACT_ENV);
     env.remove(FAILED_ENV);
+    env.remove(LEFT_ENV);
     if let Some(root) = root {
         // B47 mend (F1): with the supervisor's record of a return's steps applied again and served.
         let done = crate::migration_hold::AgainDone::load(&crate::migration_hold::again_file(&paths.data));
-        let decision = crate::migration_hold::decide_after(&crate::install::UpdateState::load(root), &version, done.as_ref());
+        let state = crate::install::UpdateState::load(root);
+        let decision = crate::migration_hold::decide_after(&state, &version, done.as_ref());
+        if let Some(left) = crate::migration_hold::left_unasked(&state, &version) {
+            env.insert(LEFT_ENV.to_string(), left);
+        }
         env.insert(CONTRACT_ENV.to_string(), decision.contract().to_string());
         if !decision.failed.is_empty() {
             env.insert(FAILED_ENV.to_string(), decision.failed.join(","));
@@ -1052,7 +1057,7 @@ mod tests {
     #[test]
     fn the_api_is_told_its_version_and_what_the_update_holds() {
         use crate::install::{Attempt, Failure, UpdateState};
-        use crate::migration_hold::{CONTRACT_ENV, FAILED_ENV};
+        use crate::migration_hold::{CONTRACT_ENV, FAILED_ENV, LEFT_ENV};
         let (dir, paths) = layout();
         let root = crate::install::Root(dir.path().join("root"));
         // The home's manifest names the version; this layout has none, so the binary's own.
@@ -1077,6 +1082,22 @@ mod tests {
         .unwrap();
         update_env(&mut env, &paths, Some(&root));
         assert_eq!((env[CONTRACT_ENV].as_str(), env[FAILED_ENV].as_str()), ("hold", "0.0.9"));
+        assert!(!env.contains_key(LEFT_ENV));
+        // FR-20.140 (row 16): this version starts under the mark of a handover from it: what the other wrote may be misread,
+        // and is not applied again. Not once the service names that one, nor under a restart's mark.
+        for (handover, switched, left) in [(true, false, Some("9.0.0")), (true, true, None), (false, false, None)] {
+            UpdateState {
+                current: "9.0.0".into(),
+                last_known_good: v.into(),
+                attempting: Some(Attempt { version: "9.0.0".into(), from: v.into(), at: 1, by: "helper".into() }),
+                preparing: Some(crate::install::Preparing { version: "9.0.0".into(), handover, switched, ..Default::default() }),
+                ..Default::default()
+            }
+            .save(&root)
+            .unwrap();
+            update_env(&mut env, &paths, Some(&root));
+            assert_eq!((env.get(LEFT_ENV).map(String::as_str), env.contains_key(FAILED_ENV)), (left, false));
+        }
         // A state that cannot be read holds.
         std::fs::write(root.state_file(), "{ \"current\": \"0.1.1").unwrap();
         update_env(&mut env, &paths, Some(&root));

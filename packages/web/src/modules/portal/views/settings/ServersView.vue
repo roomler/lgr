@@ -188,6 +188,7 @@
             <span v-if="updateLine(item.health.update, t)" :class="updateAlarmed(item.health.update) ? 'text-error' : undefined" data-test="update-line"> · {{ updateLine(item.health.update, t) }}</span>
             <!-- #373: replaced libraries the night restart waits to load, once open tills kept it out seven nights. -->
             <span v-if="item.health.nightRestart?.alarm" class="text-error" data-test="restart-alarm"> · {{ $t(item.os?.platform === 'windows' ? 'servers.restartAlarmWindows' : 'servers.restartAlarm', { n: item.health.nightRestart.blockedNights }) }}</span>
+            <span v-if="errorsLine(item.health.errorAnswers, t)" data-test="error-answers"> · {{ errorsLine(item.health.errorAnswers, t) }}</span>
           </span>
           <span v-else class="text-medium-emphasis">—</span>
         </template>
@@ -482,6 +483,7 @@ import MoveBackWaiting from './MoveBackWaiting.vue'
 import MirrorCopy from './MirrorCopy.vue'
 import type { MirrorFiles, ServerRow } from './servers.types'
 import { updateAlarmed, updateLine } from './update-line'
+import { errorsLine } from './server-lines'
 
 /**
  * The Servers page (FR-20.2, plan step P2-1): the shop servers (masters) registered for this org,

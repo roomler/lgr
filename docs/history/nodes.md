@@ -2585,6 +2585,9 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
 - `.claude/rules/nodes/lan-ca.md`: the section on the LAN CA's rotation, moved whole out of `nodes/supervisor.md`
   to keep that part under 40 000 characters, with its row in `nodes.md`. The held-out question of
   `docs/tools/docs-find-heldout.tsv` that names it still names `nodes/supervisor.md`.
+- **A version gone back from that starts again** (2026-12-28, FR-20.140, found by B53's review). The helper marks its own way back, waits
+  for what is in flight, and only then stops the service. A power cut in between started the failed version by its own service, and
+  its contract steps ran, since nothing was attempted any more: the version before would then have met data it cannot read. They are held now.
 
 ## A request waits for the API (2026-12-19, FR-20.124, B49)
 
@@ -4725,6 +4728,80 @@ change for that. Nor for the automatic close, whose 2 minutes for a till to come
 - An API that started by itself after a crash still freed nothing: "An API that starts by itself frees the devices of the one before".
 - Proven by `integration/device-wait-handover.flow.test.ts`, and under the real supervisor by `two-real/handover-late.test.ts` (a word
   after 26 s) and `handover-switch.test.ts` (ended in the drain). No till with a real printer was behind either: the lane is owed.
+
+## What is not the version's fails no version (2026-12-28, FR-20.140, B53, #1284)
+
+The first review of the switch by a handover found two ways to harm a shop, before any shop had it.
+
+- **A good version could be failed for good**, by a machine that slept within five minutes of the handover, by one look missed every
+  five minutes, or by a clock set back. The watch's clock now stands still over a sleep, a second not served takes ten from the clean
+  run instead of beginning it again, and the helper takes the supervisor's word and never the API's own seconds. A version that does
+  not serve, exits again and again or never runs clean fails at the same times as before, awake.
+- **A handover called off could become a restart under open tills**, where the update state could not be written: the mark stood, and
+  the run went on to make the state true by a stop. The run ends now, and the supervisor wakes another each minute.
+- A version that served and was left for a fault of the machine has its marked steps applied again at its next start. No step is
+  marked yet, so none was ever missed.
+- A way back whose run ended before the service's pointer moved wakes another run. A start that takes over three minutes after a power
+  cut is not stopped and begun again. A clock set back leaves nothing out of a drain.
+
+The errors among the answers since a handover are counted beside those of the version before, for `lgr-server status` and the
+servers' pages of lgrai.app. A person reads them; no rule acts on them.
+
+The second review found what was left of it, mended the same day:
+
+- **A slow disk could still fail a good version**: a look with no answer about once a minute. One look alone with no answer costs only
+  its own time now. Of 400 runs in which 3 looks in 100 get none, 383 were failed before and none is.
+- **A supervisor that itself ran only every 16 s or more judged nothing.** A gap counts as 15 s. The helper's own watch has the same
+  rule: the supervisor's word, lost in the last look before a sleep and in the first after it, failed the version at once.
+- **The run of the marked steps in the hold could be whole again**, for a version that had served and was left: every till would have
+  waited for it.
+- **The count of errors compared a trading day with an hour of a closed shop**, counted the 503s the API means, read 0 for an API that
+  exits again and again, and gave the next version the errors of the one gone back from. It is of so many answers now.
+
+## The way back is the handover in reverse, and the supervisor's own watch (2026-12-28, FR-20.140, B53 step 3, #1284)
+
+A version switched to by a handover was gone back from by a restart. Now the version before's API stands by, takes over and is named
+by the service again with nothing stopped, as long as the supervisor that runs is its own.
+
+- **The helper** records the failure first. What is at work holds a try, and there is another every 10 s for 60 s. Any other failure,
+  or a supervisor of another version, is followed by the restart as before. An API that waits for its next start or answers nothing is
+  handed back from too (rows 11 and 12). A pointer that cannot be moved after a handover is handed back from the same way (row 52).
+- **A person** goes back the same way at the server (`lgr-server update back`), while the version is watched too (row 56). What is at
+  work holds it for a minute; then it is taken back, the person reads what held it, and a restart is offered with its gap said.
+  After the restart that follows it is a restart, as before.
+- **Its third review** (2026-12-28) found that the restart was offered whatever the reason was, also onto a version before that had just
+  failed to start: a yes left the shop with no server. It is offered only over something at work, onto a version proven a minute ago, and
+  should that one not run after all the helper returns once. A receipt in print is said in words; a way back made at once is said to be made.
+  A step a failed version left unfinished ran whole at the next start but one. An upload its client broke off counted as an error.
+- **Its fourth review** (2026-12-28) mended what comes after that return, to a version that is not confirmed. A return whose restart was
+  refused or lost, or whose stop failed, woke no run, and its restart waited for the night's gate: the shop had no server until somebody
+  restarted it. It is taken up now as after a confirmed version, a minute later. And when the version returned to failed its watch, the
+  helper went to the one that had failed minutes before, and removed the other. It stays on it, by the coordinator's ruling: both are
+  kept, the status, the log and the servers' pages (four languages) say what a person does, and a newer version still installs. Where
+  the memory has no room for a second API, `update back` says the way there is: a restart by hand, the confirmation, and the ask again.
+- **The supervisor** judges the version it handed over to by the helper's own numbers for as long as it runs it, says the verdict
+  (`apiWatch.failed`) and wakes the helper. Before, the helper's one run watched on for days, and its unit ends a run after hours.
+- **What held a whole update window** is not waited for in the next one: a scheduled run, a background task or a request (row 60).
+- **A start under the mark of a handover** lists the steps of the version that may have served before it, and applies none again (row 16).
+
+Proven with the helper's own code against a supervisor that runs, over its real pipe or socket, with two real processes for APIs
+(`helper/tests/by_handover_pipe.rs`). Before that test the pipe's two asks had never run. No shop sees it: no supervisor says the word
+of #1285.
+
+## The update helper switches by a handover (2026-12-27, FR-20.138, B53 step 2, #1284)
+
+The supervisor could hand over since FR-20.127, and nobody asked. Now the helper does, for a version it chose a handover for: the
+backup, the standby with the update lock let go, the mark, the handover, and the service's pointer moved with nothing stopped. A
+handover that is called off leaves in the update state why, what was at work and since when it runs; the version is tried again at the
+supervisor's next wake, from the disk. Three failed tries, or a step that is not marked, make it a restart. Told to serve and failed
+twice, it is on the failed list.
+
+A helper that ends between the mark and the pointer asks at its next start which version serves (rows 16, 52, 68). Found while it
+was built: the supervisor's answer may come later than the time a handover is given, because an API that prints is waited for, so
+the helper reads from the status that the handover is still at work and waits.
+
+No shop sees it: no supervisor says the word of #1285. What was not built then is above: the handover in
+reverse, row 60 and the list of row 16.
 
 ## The kind of a switch, and a gate for each (2026-12-27, FR-20.137, B53 steps 1 and 4, #1284)
 

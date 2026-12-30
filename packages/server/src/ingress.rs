@@ -34,7 +34,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -164,10 +164,64 @@ pub struct Way {
     held: AtomicUsize,
     held_tunnel: AtomicUsize,
     going: Arc<Mutex<Going>>,
+    errors: Mutex<ErrorAnswers>,
     budget: Duration,
     cap: usize,
     tunnel_cap: usize,
     connect: Connect,
+}
+
+/// FR-20.140: the requests an API was sent, and those of them it answered with an error of its own or did not answer at all.
+/// ⚠ A 503 is none: the API says it on purpose (a receipt that did not print, a VAT number that cannot be looked up now, a stop,
+/// a standby). Nor is what the ingress answers with no API there: the API's exits say that (`supervisor.rs#ApiWatch`). A request
+/// whose client broke its own body off is not counted at all, whatever became of it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Answers {
+    errors: u64,
+    answers: u64,
+}
+
+impl Answers {
+    fn json(self) -> serde_json::Value {
+        serde_json::json!({ "errors": self.errors, "answers": self.answers })
+    }
+}
+
+/// FR-20.140: [`Answers`] of the version handed over to, beside those of this supervisor's own version since it began. ⚠ Both
+/// are of so many answers: an hour in a closed shop and a trading day are not alike, one answer and another are. ⚠ For
+/// people: no rule goes back on it, since one broken report asked again and again would throw out a good version.
+#[derive(Default)]
+struct ErrorAnswers {
+    /// ⚠ Never those of a version gone back from: they would be the next one's "before".
+    own: Answers,
+    over: Option<(Instant, Answers)>,
+    /// How many times another API took over: a request is counted for the one it was sent to, or not at all.
+    turn: u64,
+}
+
+impl ErrorAnswers {
+    fn one(&mut self, turn: u64, error: bool) {
+        if turn != self.turn {
+            return;
+        }
+        let of = self.over.as_mut().map_or(&mut self.own, |(_, a)| a);
+        of.answers += 1;
+        of.errors += u64::from(error);
+    }
+
+    fn handed_over(&mut self, now: Instant, another: bool) {
+        self.turn += 1;
+        self.over = another.then(|| (now, Answers::default()));
+    }
+
+    /// `before` is null where nothing was counted before it.
+    fn json(&self, now: Instant) -> serde_json::Value {
+        let Some((at, since)) = self.over else { return serde_json::Value::Null };
+        let mut said = since.json();
+        said["secs"] = now.saturating_duration_since(at).as_secs().into();
+        said["before"] = if self.own.answers > 0 { self.own.json() } else { serde_json::Value::Null };
+        said
+    }
 }
 
 /// The requests on their way to the API, each since when, in the order they went.
@@ -334,6 +388,7 @@ impl Way {
             held: AtomicUsize::new(0),
             held_tunnel: AtomicUsize::new(0),
             going: Default::default(),
+            errors: Default::default(),
             budget,
             cap,
             tunnel_cap,
@@ -359,6 +414,21 @@ impl Way {
         *self.place.lock().unwrap_or_else(|p| p.into_inner()) = Place { port, secret: secret.into() };
     }
 
+    /// FR-20.140: another API serves from now on: of `another` version than the supervisor's, or its own, gone back to.
+    pub fn handed_over(&self, another: bool) {
+        self.errors.lock().unwrap_or_else(|p| p.into_inner()).handed_over(Instant::now(), another);
+    }
+
+    /// FR-20.140: the errors among the answers since the handover, for how many seconds, and those of the version before.
+    /// Null with no handover, or once gone back from it.
+    pub fn error_answers(&self) -> serde_json::Value {
+        self.errors.lock().unwrap_or_else(|p| p.into_inner()).json(Instant::now())
+    }
+
+    fn errors_turn(&self) -> u64 {
+        self.errors.lock().unwrap_or_else(|p| p.into_inner()).turn
+    }
+
     /// Hold every request from now on, until [`Way::release`].
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn hold(&self) {
@@ -379,6 +449,11 @@ impl Way {
     /// API may run it still, or read it from its socket only after the zero. Nor does Bun's `pendingRequests` hold it.
     pub fn on_the_way(&self) -> usize {
         self.going().since.len()
+    }
+
+    /// [`Way::on_the_way`], without those that are longer than `age` on their way (row 60).
+    pub fn on_the_way_for_less_than(&self, age: Duration) -> usize {
+        self.going().since.values().filter(|since| since.elapsed() < age).count()
     }
 
     /// Since when the one that is longest on its way is.
@@ -570,8 +645,11 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     let upgrade = is_websocket_upgrade(req.headers());
     let from_client = upgrade.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, incoming) = req.into_parts();
+    // The client broke its own request off, as it was sent on.
+    let cut = Arc::new(AtomicBool::new(false));
+    let cuts = cut.clone();
     let (stream, place, going, body) = match held.now().await {
-        Some((stream, place, going)) => (stream, place, going, incoming.boxed()),
+        Some((stream, place, going)) => (stream, place, going, incoming.inspect_err(move |_| cuts.store(true, Ordering::Relaxed)).boxed()),
         None => {
             // Its client's socket is watched for as long as it is held, and no longer.
             let watching = client.as_ref().map(|c| c.watching());
@@ -581,6 +659,12 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
             let Ok((stream, place, going)) = held.wait().await else { return not_sent(coded) };
             drop(watching);
             (stream, place, going, Full::new(whole).map_err(|never| match never {}).boxed())
+        }
+    };
+    let turn = way.errors_turn();
+    let count = |error: bool| {
+        if !cut.load(Ordering::Relaxed) {
+            way.errors.lock().unwrap_or_else(|p| p.into_inner()).one(turn, error);
         }
     };
     let mut headers = stamp(&parts.headers, source, peer.ip(), &place.secret, tls);
@@ -595,7 +679,11 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     };
     *outgoing.headers_mut() = headers;
 
-    let unavailable = || text(StatusCode::BAD_GATEWAY, "The server is starting or restarting. Try again in a moment.");
+    // The API took it and gave no answer: it ended, or closed the connection.
+    let unavailable = || {
+        count(true);
+        text(StatusCode::BAD_GATEWAY, "The server is starting or restarting. Try again in a moment.")
+    };
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await else { return unavailable() };
     tokio::spawn(async move {
         let _ = conn.with_upgrades().await;
@@ -604,6 +692,7 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     // Its answer begins, or none comes: no longer on its way (row 83).
     drop(going);
     let Ok(mut resp) = answered else { return unavailable() };
+    count(resp.status().is_server_error() && resp.status() != StatusCode::SERVICE_UNAVAILABLE);
 
     if let (StatusCode::SWITCHING_PROTOCOLS, Some(from_client)) = (resp.status(), from_client) {
         let from_api = hyper::upgrade::on(&mut resp);
@@ -2391,6 +2480,81 @@ pub(crate) mod tests {
     }
 
     const UPGRADE_ASK: &str = "GET /ws/tasks HTTP/1.1\r\nHost: kasa-1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+
+    /// FR-20.140: of how many answers, beside those of the version before; none of a version gone back from, and none for one's own.
+    #[test]
+    fn the_errors_of_a_version_are_counted_beside_those_of_the_version_before() {
+        let t = Instant::now();
+        let at = |secs: u64| t + Duration::from_secs(secs);
+        let mut e = ErrorAnswers::default();
+        let many = |e: &mut ErrorAnswers, errors: u64, answers: u64| (0..answers).for_each(|n| e.one(e.turn, n < errors));
+        e.handed_over(at(0), true);
+        assert_eq!(e.json(at(5)), serde_json::json!({ "errors": 0, "answers": 0, "secs": 5, "before": null }), "nothing is known of before");
+        e.handed_over(at(10), false);
+        assert!(e.json(at(11)).is_null());
+        many(&mut e, 3, 40);
+        // One that fails, gone back from; what it was sent and answered later is nobody's.
+        e.handed_over(at(100), true);
+        let sent = e.turn;
+        many(&mut e, 200, 210);
+        assert_eq!(e.json(at(7300)), serde_json::json!({ "errors": 200, "answers": 210, "secs": 7200, "before": { "errors": 3, "answers": 40 } }));
+        e.handed_over(at(7300), false);
+        e.one(sent, true);
+        many(&mut e, 0, 2);
+        e.handed_over(at(7400), true);
+        assert_eq!(e.json(at(7400))["before"], serde_json::json!({ "errors": 3, "answers": 42 }), "the next one's before is the version before's");
+    }
+
+    /// The API's own errors and its silence; never its 503s, nor what the ingress answers.
+    #[tokio::test]
+    async fn an_answer_of_the_api_is_an_error_but_for_its_503() {
+        let api = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let (lan, way) = held_ingress(api.local_addr().unwrap().port(), "w-errors", Duration::from_millis(300), 8).await;
+        way.handed_over(true);
+        for (answer, status) in [("500 Internal Server Error", 500), ("200 OK", 200), ("404 Not Found", 404), ("503 Service Unavailable", 503), ("", 502)] {
+            let asked = tokio::spawn(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n"));
+            let (mut s, _) = takes_one(&api).await;
+            if !answer.is_empty() {
+                s.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            }
+            drop(s);
+            assert_eq!(asked.await.unwrap().0, status);
+        }
+        let said = || (way.error_answers()["errors"].as_u64(), way.error_answers()["answers"].as_u64());
+        assert_eq!(said(), (Some(2), Some(5)));
+        way.hold();
+        assert_eq!(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.0, 503);
+        assert_eq!(said(), (Some(2), Some(5)), "the hold's own 503");
+    }
+
+    /// An upload its own client breaks off (a phone on weak wifi) is no silence of the API, nor is what the API says to it.
+    #[tokio::test]
+    async fn an_upload_its_client_breaks_off_is_no_error_of_the_api() {
+        let api = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let (lan, way) = held_ingress(api.local_addr().unwrap().port(), "w-cut", Duration::from_millis(300), 8).await;
+        way.handed_over(true);
+        let said = || (way.error_answers()["errors"].as_u64(), way.error_answers()["answers"].as_u64());
+        const HEAD: &str = "POST /api/files HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: 10\r\nConnection: close\r\n\r\n";
+        for _ in 0..3 {
+            let mut c = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+            c.write_all(format!("{HEAD}abc").as_bytes()).await.unwrap();
+            let (mut s, _) = takes_one(&api).await;
+            drop(c);
+            let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut vec![])).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(said(), (Some(0), Some(0)));
+        // One that came whole, with no answer or a 500, is the API's still.
+        for answer in ["", "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n"] {
+            let asked = tokio::spawn(async move { raw(lan, &format!("{HEAD}0123456789")).await });
+            let (mut s, _) = takes_one(&api).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            s.write_all(answer.as_bytes()).await.unwrap();
+            drop(s);
+            asked.await.unwrap();
+        }
+        assert_eq!(said(), (Some(2), Some(2)));
+    }
 
     #[tokio::test]
     async fn a_request_is_on_its_way_until_its_answer_begins_and_never_while_it_is_held() {

@@ -14,7 +14,8 @@
 //! ⚠ The update state is the helper's: the attempt's mark is read here and never written, and the service's pointer is not
 //! moved. Until the helper has moved it, every start of the service is the version before's.
 //!
-//! ⚠ Nothing asks for a handover yet: the helper will (B53).
+//! Only the update helper asks for a handover (`switch_asks.rs`, B53). In a way back (FR-20.140) the two versions change
+//! places, and an API that runs no more or answers nothing is waited for no longer.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -231,12 +232,13 @@ pub async fn no_move_in_work(sup: &Supervisor) -> Result<(), CalledOff> {
 }
 
 /// The attempt at `version` is marked: the helper's word that it knows of this handover. Without it no later start would
-/// know that the version is under watch.
-fn marked(state: Option<anyhow::Result<UpdateState>>, version: &str) -> Result<(), CalledOff> {
+/// know that the version is under watch. Or the state went back to `version` from the one that serves (FR-20.140): `true`.
+fn marked(state: Option<anyhow::Result<UpdateState>>, version: &str, serving: &str) -> Result<bool, CalledOff> {
     match state {
         None => Err(CalledOff::attempt("this server is no versioned install: it has no update state")),
         Some(Err(e)) => Err(CalledOff::attempt(format!("the update state cannot be read: {e:#}"))),
-        Some(Ok(s)) if s.attempting.as_ref().is_some_and(|a| a.version == version) => Ok(()),
+        Some(Ok(s)) if s.attempting.as_ref().is_some_and(|a| a.version == version) => Ok(false),
+        Some(Ok(s)) if s.current == version && s.went_back_from(serving) => Ok(true),
         Some(Ok(_)) => Err(CalledOff::attempt(format!("the update state does not mark an attempt at version {version}"))),
     }
 }
@@ -262,6 +264,31 @@ impl Drop for Hold {
     }
 }
 
+/// FR-20.140 (row 60): what a drain does not count, since it held every try of the update window before: what began by this
+/// unix second. It is cut by the stop, as any stop cuts it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Past(Option<i64>);
+
+impl Past {
+    fn of(state: Option<anyhow::Result<UpdateState>>, version: &str) -> Self {
+        Past(state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes))
+    }
+
+    /// ⚠ None for a time that is not past (the clock was set back since): nothing is left out then.
+    fn age(self) -> Option<Duration> {
+        let secs = u64::try_from(crate::install::now_secs() - self.0?).ok().filter(|secs| *secs > 0)?;
+        Some(Duration::from_secs(secs))
+    }
+
+    /// What is left of `work`. ⚠ Only a scheduled run, a background task and a request are ever left out: never a receipt,
+    /// nor a move, nor what has no time to tell it by.
+    pub fn leaves(self, work: Vec<Value>) -> Vec<Value> {
+        let Some(age) = self.age() else { return work };
+        let past = |w: &Value| matches!(w["what"].as_str(), Some("run" | "task" | "request")) && w["ms"].as_u64().is_some_and(|ms| Duration::from_millis(ms) >= age);
+        work.into_iter().filter(|w| !past(w)).collect()
+    }
+}
+
 /// How a drain ended that was not called off.
 #[derive(Debug, PartialEq)]
 enum Drained {
@@ -278,10 +305,11 @@ enum Seen {
 
 /// One look: the requests on their way first, then what the API says, then the requests again. An answer counts only when
 /// both counts were zero around it, and only from an API whose schedulers are still paused.
-async fn look(way: &Way, api: &Asked, first: bool) -> Result<Seen, CalledOff> {
+async fn look(way: &Way, api: &Asked, first: bool, past: Past) -> Result<Seen, CalledOff> {
     let on_the_way = || {
         let ms = way.longest_on_the_way().map(|t| t.as_millis() as u64);
-        (way.on_the_way() > 0).then(|| Seen::AtWork(vec![json!({ "what": "request", "name": "on its way to the API", "ms": ms })]))
+        let count = past.age().map_or_else(|| way.on_the_way(), |age| way.on_the_way_for_less_than(age));
+        (count > 0).then(|| Seen::AtWork(vec![json!({ "what": "request", "name": "on its way to the API", "ms": ms })]))
     };
     if let Some(busy) = on_the_way() {
         return Ok(busy);
@@ -305,14 +333,20 @@ async fn look(way: &Way, api: &Asked, first: bool) -> Result<Seen, CalledOff> {
         no_move(api).await?;
     }
     if !idle {
-        return Ok(Seen::AtWork(work));
+        // One that is counted and not named could be anything.
+        let named = said["count"].as_u64() == Some(work.len() as u64);
+        let left = past.leaves(work);
+        if !left.is_empty() || !named {
+            return Ok(Seen::AtWork(left));
+        }
     }
     Ok(on_the_way().unwrap_or(Seen::Empty))
 }
 
 /// The drain (the design's step 8): two empty looks in a row, `every` apart. ⚠ One is not enough: a request whose client
 /// went may wait unread in the API's socket.
-async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut Taken, version: &str, limits: &Limits) -> Result<Drained, CalledOff> {
+#[allow(clippy::too_many_arguments)]
+async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, (back, past): (bool, Past), taken: &mut Taken, version: &str, limits: &Limits) -> Result<Drained, CalledOff> {
     let mut exited = std::pin::pin!(taken.exited());
     let ends = Instant::now() + limits.drain;
     let mut empty = false;
@@ -323,6 +357,8 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut
         loop {
             match sup.child_now(API_CHILD) {
                 Some((true, starts)) if starts == start => tokio::time::sleep(limits.every).await,
+                // It exits again and again: what it did is gone, and its next start is stopped.
+                Some((true, _)) if back => return Ok(Drained::Gone),
                 Some((true, _)) => return Err(CalledOff::attempt("the API that runs was started again while it was drained")),
                 Some((false, _)) => return Ok(Drained::Gone),
                 None => return Err(CalledOff::attempt("this server is stopping")),
@@ -335,7 +371,7 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut
             // The one that stands by too: nobody is held for an API that is gone.
             _ = &mut exited => return Err(gone(version)),
             changed = changed() => return changed,
-            seen = tokio::time::timeout_at(ends, look(way, api, !empty)) => seen,
+            seen = tokio::time::timeout_at(ends, look(way, api, !empty, past)) => seen,
         };
         match seen {
             Ok(Ok(Seen::Empty)) if empty => return Ok(Drained::Empty),
@@ -345,7 +381,7 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut
             Err(_) => {}
         }
         if Instant::now() + limits.every >= ends {
-            let held = named_by_the_api(api, held).await;
+            let held = named_by_the_api(api, held, past).await;
             return Err(CalledOff::attempt(format!("something was still at work after {} s: {}", limits.drain.as_secs_f32(), names(&held))).holding(held));
         }
         tokio::time::sleep(limits.every).await;
@@ -354,12 +390,12 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut
 
 /// What held the drain to its end, with what the API itself says is at work, a receipt first: the ingress counts the sale
 /// it is printed for as a request, and has no name for it. The shop is held for no more than [`NAMING`] by the ask.
-async fn named_by_the_api(api: &Asked, held: Vec<Value>) -> Vec<Value> {
+async fn named_by_the_api(api: &Asked, held: Vec<Value>, past: Past) -> Vec<Value> {
     if held.iter().any(|w| w["what"] != "request") {
         return held;
     }
     let said = tokio::time::timeout(NAMING, api.ask("GET", "/work")).await;
-    let mut all = said.ok().and_then(Result::ok).and_then(|v| v["work"].as_array().cloned()).unwrap_or_default();
+    let mut all = past.leaves(said.ok().and_then(Result::ok).and_then(|v| v["work"].as_array().cloned()).unwrap_or_default());
     all.extend(held);
     all.sort_by_key(|w| w["what"] != "fiscal");
     all.dedup();
@@ -410,9 +446,14 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
     let (socket, secret) = sup.api_control().ok_or_else(|| CalledOff::attempt("no API serves"))?;
     let api = Asked { socket, secret };
     let way = sup.way().ok_or_else(|| CalledOff::attempt("no ingress is open yet"))?;
-    let Some((true, start)) = sup.child_now(API_CHILD) else { return Err(CalledOff::attempt("the API does not run")) };
-    marked(sup.update_state(), version)?;
-    no_move(&api).await?;
+    let back = marked(sup.update_state(), version, &sup.serving().version())?;
+    let past = Past::of(sup.update_state(), version);
+    let Some((runs, start)) = sup.child_now(API_CHILD).filter(|(runs, _)| *runs || back) else { return Err(CalledOff::attempt("the API does not run")) };
+    match no_move(&api).await {
+        // A way back is owed though the API that failed says nothing: nothing can be waited for then.
+        Err(off) if back && off.held.is_empty() => tracing::warn!(why = %off.reason, "the API gone back from does not answer"),
+        said => said?,
+    }
 
     let mut taken = take.await.map_err(CalledOff::attempt)?;
     // ⚠ Asked with the attempt marked, and before anything is held: only this can fail for the version's files.
@@ -420,22 +461,27 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
 
     // The pause before the hold: one that is refused has held nobody.
     at(report, "pausing");
-    if let Err(e) = api.ask("POST", "/drain").await {
+    let mut answers = runs;
+    if let (true, Err(e)) = (runs, api.ask("POST", "/drain").await) {
         // An ask with no answer may have been taken.
         let _ = api.ask("POST", "/drain/end").await;
         let fault = if e.is::<NotKnown>() { Fault::Restart } else { Fault::Attempt };
-        return Err(CalledOff::of(fault, format!("the schedulers could not be paused: {e:#}")));
+        if !back || fault == Fault::Restart {
+            return Err(CalledOff::of(fault, format!("the schedulers could not be paused: {e:#}")));
+        }
+        answers = false;
     }
 
     at(report, "draining");
     let hold = Hold::on(way.clone(), report.clone());
-    let stopped = match drain(sup, &way, &api, start, &mut taken, version, limits).await {
+    let drained = if answers { drain(sup, &way, &api, start, (back, past), &mut taken, version, limits).await } else { Ok(Drained::Gone) };
+    let stopped = match drained {
         Ok(drained) => {
             if drained == Drained::Gone {
-                tracing::warn!("the API that runs exited by itself in the hold: the handover goes on");
+                tracing::warn!("the API that runs exited by itself, or does not answer: the handover goes on");
             }
             at(report, "stopping");
-            match sup.halt(API_CHILD, limits.grace).await {
+            match sup.halt(API_CHILD, limits.grace, past).await {
                 Some(Ok(halted)) => Ok(halted),
                 Some(Err(work)) => Err(CalledOff::attempt(format!("something began before it was asked to stop: {}", names(&work))).holding(work)),
                 None => Err(CalledOff::attempt("this server is stopping")),
@@ -546,7 +592,7 @@ mod tests {
 
     async fn proven(shop: Shop) -> (Shop, u32) {
         shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK, PLENTY).unwrap();
-        let pid = shop.reaches("proven").await["pid"].as_u64().unwrap() as u32;
+        let pid = crate::standby::tests::known(shop.reaches("proven").await["pid"].as_u64().unwrap() as u32);
         shop.save(shop.marked());
         (shop, pid)
     }
@@ -641,6 +687,7 @@ mod tests {
         assert_eq!((status["apiVersion"].as_str(), status["handover"]["state"].as_str()), (Some("2.0.0"), Some("done")));
         assert!(status["handover"]["holdMs"].as_u64() >= Some(300));
         assert_eq!(status["apiWatch"]["underWatch"], true);
+        assert_eq!((status["errorAnswers"]["answers"].as_u64(), status["errorAnswers"]["exits"].as_u64()), (Some(0), Some(0)), "counted from the switch");
         let to = shop.wrote("1.0.0", "asked");
         let order: Vec<&str> = to.iter().map(String::as_str).filter(|p| ["/moves", "/drain", "/stop", "/drain/end"].contains(p)).collect();
         assert_eq!(order, ["/moves", "/drain", "/moves", "/stop"], "refused first, paused, asked again in the drain, stopped");
@@ -775,6 +822,18 @@ mod tests {
             shop.never_two();
             shop.sup.shutdown().await;
         }
+    }
+
+    /// FR-20.140 (row 60, the review's P4): a time of the window before that is not past (the clock was set back since) leaves
+    /// nothing out of a drain; one that is leaves out what began by it, and never a receipt.
+    #[test]
+    fn a_clock_set_back_leaves_nothing_out_of_a_drain() {
+        let of = |what: &str, ms: u64| json!({ "what": what, "name": what, "ms": ms });
+        let work = vec![of("request", 300), of("task", 2000), of("run", 50_000_000), of("fiscal", 50_000_000)];
+        let now = crate::install::now_secs();
+        let left = |by: Option<i64>| Past(by).leaves(work.clone()).len();
+        assert_eq!((left(None), left(Some(now + 40_000)), left(Some(now + 1)), left(Some(now - 40_000))), (4, 4, 4, 3));
+        assert_eq!((Past(Some(now + 40_000)).age(), Past(Some(now)).age().is_none_or(|age| age.as_secs() == 1)), (None, true));
     }
 
     /// Row 81: the API that runs exits by itself in the hold. It is not started again beside the new one, which serves.

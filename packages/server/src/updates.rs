@@ -513,6 +513,29 @@ pub fn apply_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn 
     unmade && s.serving.as_ref().is_none_or(|f| f.pointing.is_none()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY) && pointer().as_deref() == Some(running)
 }
 
+/// FR-20.140 (rows 21 and 52): what a run of the helper that ended early left of a handover or of its way back, woken for a
+/// minute apart as the other marks are. Nothing else would: the version the state names runs, or the attempt is of one that
+/// does not, and a start of the machine meanwhile starts the version the service still names.
+/// - The mark of a handover from the version that runs, not settled.
+/// - The way back made, and the service (`pointer`, asked only then; None, as when it cannot be read, never wakes) still
+///   names the version gone back from. A pointing that failed is [`mark_wake_due_at`]'s, once its wait has passed.
+pub fn handover_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn Fn() -> Option<String>, since_last: Option<Duration>) -> bool {
+    let Some(s) = state.filter(|_| since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)) else { return false };
+    if s.handover_unsettled() {
+        return s.attempting.as_ref().is_some_and(|a| a.from == running);
+    }
+    let made = s.attempting.is_none() && s.current == running && s.serving.as_ref().is_none_or(|f| f.pointing.is_none());
+    let left = |v: String| v != running && (s.has_failed(&v) || s.prepared(&v).is_some());
+    made && (!s.failed.is_empty() || s.preparing.is_some()) && pointer().is_some_and(left)
+}
+
+/// FR-20.140: the version handed over to is watched by this supervisor alone (`supervisor.rs#ApiWatch::watches_alone`), so
+/// its mark wakes no run of the helper, which would find just that, each minute for days. ⚠ Not before the service names the
+/// version, nor while something of the helper's own is not made right: both are a run's to make.
+pub fn left_to_the_supervisor(state: Option<&UpdateState>, running: &str, watches_alone: bool) -> bool {
+    watches_alone && state.is_some_and(|s| s.serving.is_none() && s.going_back.is_none() && s.attempting.as_ref().is_some_and(|a| a.version == running) && s.prepared(running).is_some_and(|p| p.switched))
+}
+
 /// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
 /// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
 /// or the boot nonce: a way back is made and watched with none of them.
@@ -530,7 +553,13 @@ async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own
         let running = serving.version();
         let state = UpdateState::load(&root).ok();
         let since_last = last.map(|t| t.elapsed());
-        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last) {
+        let alone = crate::supervisor::process_api_watch().lock().unwrap_or_else(|p| p.into_inner()).watches_alone();
+        if left_to_the_supervisor(state.as_ref(), &running, alone) {
+            tokio::time::sleep(MARK_LOOK).await;
+            continue;
+        }
+        let named = || crate::pointer::service_version(&root);
+        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &named, since_last) || handover_wake_due(state.as_ref(), &running, &named, since_last) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -1853,7 +1882,7 @@ mod tests {
         assert!(mark_wake_due(Some(&marked), "0.1.17", &me, None), "a way back marked and not made");
         assert!(!mark_wake_due(Some(&marked), "0.1.16", &me, None), "a way back made");
         let open = install::confirmed(&attempt, attempt.attempting.as_ref().unwrap());
-        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None };
+        let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None, over: None, by_restart: false };
         let back = open.going_back_marked(mark.clone());
         assert!(mark_wake_due(Some(&back), "0.1.16", &me, None) && mark_wake_due(Some(&back), "0.1.17", &me, None));
         // The status says the way back watched, then the return, loudly, and the count.

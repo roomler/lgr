@@ -23,9 +23,19 @@ export interface ServerRow {
     diskFreeBytes?: number
     apiOk?: boolean
     /** #952: `failing` carries the helper's last `error`, `failedAt` and `nextTryAt` (none from an older server). */
-    update?: { state?: string; available?: string; reason?: string; blockedWindows?: number; alarm?: boolean; error?: string; failedAt?: string; nextTryAt?: string }
+    update?: { state?: string; available?: string; reason?: string; blockedWindows?: number; alarm?: boolean; error?: string; failedAt?: string; nextTryAt?: string; returnFailed?: { version: string; from: string } }
     nightRestart?: { since?: string; waiting?: string; blockedNights?: number; alarm?: boolean }
+    errorAnswers?: ErrorAnswers
   } | null
+}
+
+/** FR-20.140: the errors among the answers since an update by a handover, its API's exits, and the version before's when known. */
+export interface ErrorAnswers {
+  errors: number
+  answers: number
+  secs: number
+  exits: number
+  before?: { errors: number; answers: number }
 }
 
 /** FR-20.69 (P3-3): an org's files and records on lgrai.app while one of its servers is its home. */

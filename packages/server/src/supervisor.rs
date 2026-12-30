@@ -7,6 +7,7 @@
 
 use crate::backoff::{Policy, Reaction};
 use crate::child::{self, ChildSpec};
+use crate::helper::LONGEST_GAP;
 use crate::ipc::{self, Call, Request, Response};
 use crate::serving::{Api, Serving};
 use serde::Serialize;
@@ -114,6 +115,58 @@ pub struct ApiWatch {
     /// B44 (the fresh review's F3): how many times a stop was asked or ended. A look whose ask began
     /// before the latest of them ([`ApiWatch::look_ticket`]) says nothing of the API that runs now.
     stop_marks: u64,
+    /// FR-20.140: the numbers the update helper watches by, of which this keeps the watch of a version handed over to.
+    rules: crate::helper::Tuning,
+    /// Since when another version's API runs under this supervisor, the time of its asked stops left out.
+    over: Option<u64>,
+    /// Why that version failed its watch. Said until another serves.
+    failed: Option<String>,
+    /// FR-20.140: its seconds served since its last exit, less [`MISSED_COSTS`] for each one not served, and up to when they
+    /// are counted. Clean once they reach `clean_secs`: a look missed now and then does not begin them again.
+    ran: u64,
+    ran_to: u64,
+    /// One look alone that got no answer: its seconds, which cost only themselves until the next look is not served either,
+    /// and when it ended.
+    alone: Option<(u64, u64)>,
+    /// FR-20.140: when the time was last read, and how long this watch's clock stood still ([`ApiWatch::tick`]).
+    read_at: u64,
+    stood_still: u64,
+}
+
+/// FR-20.140: what a second not served takes from the clean run of a version handed over to. An API that does not serve one
+/// second in eleven never runs clean. ⚠ One look alone with no answer in its time costs only its own seconds: so does a good
+/// API on a machine whose disk is busy. A refusal, an answer that says no, or a second look with none costs the ten.
+const MISSED_COSTS: u64 = 10;
+
+/// How long one look at the API waits for its answer.
+const LOOK_WAITS: Duration = Duration::from_secs(2);
+
+/// What a look takes before it asks ([`ApiWatch::look_ticket`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Ticket {
+    marks: u64,
+    began: u64,
+}
+
+/// What one ask of the API's status came to ([`ApiWatch::looked_since`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Serves,
+    /// It is not there, or its answer says that it does not serve.
+    Refuses,
+    /// No answer within [`LOOK_WAITS`].
+    Silent,
+}
+
+impl Look {
+    fn of(answer: &anyhow::Result<(u16, String)>, took: Duration) -> Self {
+        match answer {
+            a if says_it_serves(a) => Look::Serves,
+            // The system's own timeout may end a tick of its clock early.
+            Err(_) if took + Duration::from_millis(100) >= LOOK_WAITS => Look::Silent,
+            _ => Look::Refuses,
+        }
+    }
 }
 
 /// B44: a stop of the API the supervisor asked for: since when, until when at most the stop itself
@@ -155,13 +208,24 @@ impl ApiWatch {
             asked: None,
             start_secs: crate::helper::Tuning::default().down_secs,
             stop_marks: 0,
+            rules: Default::default(),
+            over: None,
+            failed: None,
+            ran: 0,
+            ran_to: 0,
+            alone: None,
+            read_at: 0,
+            stood_still: 0,
         }
     }
 
     /// B52: another version's API serves from `now` on, by its own word. What was counted was the one before's: an exit
     /// of that one held against this one would send the shop back from a good version. It is under watch from here, and
     /// a look begun before says nothing of it.
-    pub fn handed_over(&mut self, now: u64) {
+    ///
+    /// `another`: than this supervisor's own. It is judged here ([`ApiWatch::judge`]) until the restart that follows, and
+    /// one's own version, gone back to, is not: there is nothing to go back to from it.
+    pub fn handed_over(&mut self, now: u64, another: bool) {
         *self = Self {
             base: self.base,
             clean_secs: self.clean_secs,
@@ -169,13 +233,76 @@ impl ApiWatch {
             stop_marks: self.stop_marks.wrapping_add(1),
             served: true,
             serving_since: Some(now),
+            rules: self.rules,
+            over: another.then_some(now),
+            ran_to: now,
+            read_at: self.read_at,
+            stood_still: self.stood_still,
             ..Self::new()
         };
     }
 
+    /// As if the machine had slept for `secs`, for as long as the supervisor runs.
+    #[cfg(test)]
+    fn sleeps(&mut self, secs: u64) {
+        self.base = self.base.checked_sub(Duration::from_secs(secs)).unwrap();
+    }
+
+    pub fn set_rules(&mut self, rules: crate::helper::Tuning) {
+        self.rules = rules;
+    }
+
+    /// FR-20.140 (rows 11, 12 and 80): the watch of the version handed over to, by the update helper's numbers, for as long
+    /// as this supervisor runs it: in a shop that never closes, for days. The verdict is said in the status (`failed`), and
+    /// the helper, woken for it (`updates.rs#wake_while_marked`), goes back.
+    ///
+    /// ⚠ After a look, never before one (FR-20.140), and by this watch's own clock: a verdict has no way off the failed list,
+    /// so a machine that slept, or one look missed now and then, must not make one.
+    pub fn judge(&mut self, now: u64) {
+        let Some(over) = self.over.filter(|_| self.failed.is_none()) else { return };
+        self.settle(now);
+        let r = &self.rules;
+        let exits = self.exit_at.iter().filter(|at| now.saturating_sub(**at) < r.crash_window_secs).count();
+        let away = self.not_serving_since.map_or(0, |since| self.asked.map_or(now, |a| a.since).saturating_sub(since));
+        self.failed = if exits as u32 >= r.crash_limit {
+            Some(format!("its API exited {exits} times within {} s", r.crash_window_secs))
+        } else if away >= r.down_secs {
+            Some(format!("its API has not served for {away} s"))
+        } else if !self.clean && self.asked.is_none() && now.saturating_sub(over) >= r.deadline_secs {
+            Some(format!("it did not run cleanly for {} s within {} s", self.clean_secs, r.deadline_secs))
+        } else {
+            None
+        };
+        if let Some(why) = &self.failed {
+            tracing::error!(%why, "THE VERSION HANDED OVER TO FAILED ITS WATCH: the update helper goes back from it");
+        }
+    }
+
+    /// Whether the API is asked each second: under watch, and after it for as long as [`ApiWatch::judge`] may fail it.
+    fn looks(&self) -> bool {
+        self.failed.is_none() && (!self.clean || self.over.is_some())
+    }
+
+    /// The version handed over to has served its clean time, and is watched here alone from then on: no run of the update
+    /// helper is needed before it fails or the service starts again.
+    pub fn watches_alone(&self) -> bool {
+        self.clean && self.over.is_some() && self.failed.is_none()
+    }
+
     /// Seconds on this watch's clock.
-    pub fn now(&self) -> u64 {
-        self.base.elapsed().as_secs()
+    pub fn now(&mut self) -> u64 {
+        self.tick(self.base.elapsed().as_secs())
+    }
+
+    /// [`ApiWatch::now`] at `real` seconds since the base. FR-20.140: while a version handed over to is judged, a time in
+    /// which nobody looked counts as [`LONGEST_GAP`] seconds: Windows counts a machine's sleep, in which nothing is served and
+    /// nothing fails. ⚠ Never as none: where this supervisor itself runs only now and then, a bad version would not be judged.
+    fn tick(&mut self, real: u64) -> u64 {
+        let gap = real.saturating_sub(std::mem::replace(&mut self.read_at, real));
+        if gap > LONGEST_GAP && self.over.is_some() && self.looks() {
+            self.stood_still += gap - LONGEST_GAP;
+        }
+        real.saturating_sub(self.stood_still)
     }
 
     /// The clean time the update helper is tuned to (`update/helper.json`), so the word and the
@@ -230,8 +357,8 @@ impl ApiWatch {
     }
 
     /// B44: what a look takes before it asks the API, and gives [`ApiWatch::looked_since`].
-    pub fn look_ticket(&self) -> u64 {
-        self.stop_marks
+    pub fn look_ticket(&self, now: u64) -> Ticket {
+        Ticket { marks: self.stop_marks, began: now }
     }
 
     /// B44: how long an asked stop of a child with this `grace` stands the count still at most, when
@@ -250,6 +377,7 @@ impl ApiWatch {
     fn settle(&mut self, at: u64) {
         if let Some(asked) = self.asked.filter(|a| at >= a.until()) {
             self.asked = None;
+            self.ran = 0;
             if self.served {
                 self.not_serving_since = Some(self.not_serving_since.map_or(asked.since, |since| since.min(asked.since)));
             }
@@ -259,6 +387,7 @@ impl ApiWatch {
     /// The count goes on from where it stood when the stop was asked, with the time since left out.
     fn resume(&mut self, now: u64) {
         if let Some(asked) = self.asked.take() {
+            self.over = self.over.map(|over| over + now.saturating_sub(asked.since));
             self.not_serving_since = self.not_serving_since.map(|since| since + now.saturating_sub(asked.since));
         }
     }
@@ -274,10 +403,11 @@ impl ApiWatch {
         }
         // A clean stretch is one with no exit in it.
         self.serving_since = None;
+        (self.ran, self.ran_to, self.alone) = (0, now, None);
         // Under watch the supervisor asks each second, so the exit is when it stopped serving. Once
         // clean nothing asks for it: an exit then says nothing of how long it stays down (a restart
         // 5 s later may serve again), and the next ask that finds it not serving starts the time.
-        if self.served && !self.clean && self.not_serving_since.is_none() {
+        if self.served && (!self.clean || self.over.is_some()) && self.not_serving_since.is_none() {
             self.not_serving_since = Some(now);
         }
     }
@@ -285,26 +415,28 @@ impl ApiWatch {
     /// What one ask of the API's status said, the ask begun now: whether it serves. The tests' look.
     #[cfg(test)]
     pub fn looked(&mut self, now: u64, serving: bool) {
-        self.looked_since(self.stop_marks, now, serving);
+        self.looked_since(self.look_ticket(now), now, if serving { Look::Serves } else { Look::Refuses });
     }
 
     /// What one ask of the API's status said, whose `ticket` ([`ApiWatch::look_ticket`]) was taken
     /// before it asked. B44 (the fresh review of #1367, F3): an ask begun before the latest stop asked
     /// or ended is dropped, since the API that answered it may be the one stopped since; and while an
     /// asked stop runs, an answer that says it serves is the API being stopped, which clears nothing.
-    pub fn looked_since(&mut self, ticket: u64, now: u64, serving: bool) {
-        if ticket != self.stop_marks {
+    pub fn looked_since(&mut self, ticket: Ticket, now: u64, look: Look) {
+        if ticket.marks != self.stop_marks {
             return;
         }
-        let serving = serving && self.asked.is_none_or(|a| a.stopped.is_some());
+        let serving = look == Look::Serves && self.asked.is_none_or(|a| a.stopped.is_some());
         self.last_look = Some(now);
+        let was_asked = self.asked.is_some();
+        let served_before = self.not_serving_since.is_none();
         if serving {
             // An API asked to stop serves again: the stop and the start are over.
-            self.asked = None;
+            self.resume(now);
             self.served = true;
             self.not_serving_since = None;
             let since = *self.serving_since.get_or_insert(now);
-            if now.saturating_sub(since) >= self.clean_secs {
+            if self.over.is_none() && now.saturating_sub(since) >= self.clean_secs {
                 self.clean = true;
             }
         } else {
@@ -315,12 +447,32 @@ impl ApiWatch {
                 self.not_serving_since = Some(now);
             }
         }
+        // The time since the look before is served when both found it serving, and none of an asked stop's is counted.
+        let secs = now.saturating_sub(std::mem::replace(&mut self.ran_to, now));
+        let alone = self.alone.take();
+        // ⚠ The status asks too, on its own account (the helper's watch, each second): one hang that both met is one.
+        let same = alone.filter(|(_, ended)| ticket.began <= *ended);
+        self.ran = if was_asked && (serving || self.asked.is_some()) {
+            self.ran
+        } else if serving && served_before {
+            self.ran + secs
+        } else if look == Look::Silent && (served_before || same.is_some()) {
+            self.alone = Some(same.map_or((secs, now), |(before, ended)| (before + secs, ended)));
+            self.ran.saturating_sub(secs)
+        } else if serving && alone.is_some() {
+            self.ran.saturating_sub(secs)
+        } else {
+            // And what the look before it, no longer alone, was let off.
+            let let_off = alone.map_or(0, |(before, _)| before * (MISSED_COSTS - 1));
+            self.ran.saturating_sub(secs.saturating_mul(MISSED_COSTS).saturating_add(let_off))
+        };
+        self.clean |= serving && self.over.is_some() && self.ran >= self.clean_secs;
     }
 
     /// Whether it is time for the supervisor to ask the API: every second while it is under watch,
     /// never when the status asked it within that second, and never again once clean.
     fn due(&self, now: u64) -> bool {
-        !self.clean && self.last_look.is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY.as_secs())
+        self.looks() && self.last_look.is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY.as_secs())
     }
 
     /// Still under watch: the API has not yet served its clean time with no exit.
@@ -349,11 +501,13 @@ impl ApiWatch {
     ///   ([`ApiWatch::stop_ended`]), to its real end; then the start the down rule gives
     ///   (`Asked::until` less `since`), `null` with it;
     /// - `underWatch`: the version that runs is still under watch, its API has not yet served
-    ///   `cleanSecs` with no exit. A status with no `apiWatch` (a supervisor from before it) is
-    ///   unknown, never clean.
+    ///   `cleanSecs` with no exit; one handed over to, less ten seconds for each second it did not serve, a look alone with no answer but its own (FR-20.140). A status with no `apiWatch` (a supervisor from before it) is
+    ///   unknown, never clean;
+    /// - `failed`: why the version handed over to failed its watch ([`ApiWatch::judge`]), `null` while it has not. A status
+    ///   without the word is of a supervisor that does not judge: the update helper then watches on by itself.
     pub fn json(&self, now: u64) -> serde_json::Value {
         // Once clean, as far as the latest ask saw: no ask, no time.
-        let seen = if self.clean { self.last_look.unwrap_or(now).min(now) } else { now };
+        let seen = if self.clean && !self.looks() { self.last_look.unwrap_or(now).min(now) } else { now };
         // An asked stop whose pause ran out, as far as that time was seen.
         let mut me = self.clone();
         me.settle(seen);
@@ -368,6 +522,7 @@ impl ApiWatch {
             "cleanSecs": self.clean_secs,
             "stopAskedSecs": me.asked.map(|asked| now.saturating_sub(asked.since)),
             "stopAskedLimitSecs": me.asked.map(|asked| asked.until() - asked.since),
+            "failed": self.failed,
         })
     }
 }
@@ -404,6 +559,21 @@ pub fn api_watch_line(status: &serde_json::Value) -> Option<String> {
     Some(format!("  api      {serving}, {exits} exits since the start{watched}"))
 }
 
+/// FR-20.140: `lgr-server status`'s line for the errors since a handover, of how many answers, and what is known of before. None
+/// without a handover, nor before it answered or exited: a zero of nothing says nothing. ⚠ Its exits stand beside them: an
+/// API that is down answers no error.
+pub fn error_answers_line(status: &serde_json::Value) -> Option<String> {
+    let e = &status["errorAnswers"];
+    let of = |e: &serde_json::Value| Some((e["errors"].as_u64()?, e["answers"].as_u64()?));
+    let ((n, answers), secs, exits) = (of(e)?, e["secs"].as_u64()?, e["exits"].as_u64().unwrap_or(0));
+    if answers == 0 && exits == 0 {
+        return None;
+    }
+    let before = of(&e["before"]).map(|(n, answers)| format!("; before it {n} in {answers}")).unwrap_or_default();
+    let exits = if exits > 0 { format!("; its API ended by itself {exits} times") } else { String::new() };
+    Some(format!("  errors   {n} in {answers} answers in the {} min since the handover{before}{exits} (of all requests, those the pages make by themselves too: a few failed sales are a small share; a 503 is counted as no error)", secs / 60))
+}
+
 /// Whether the API's status says it serves: its own `ok`, which a stopping API says `false`.
 fn says_it_serves(answer: &anyhow::Result<(u16, String)>) -> bool {
     match answer {
@@ -421,26 +591,33 @@ pub(crate) async fn look_at_each_api(sup: Arc<Supervisor>) {
 }
 
 /// Ask the API whether it serves, each second while it is under watch, and end once it is clean:
-/// clean is for the rest of the process, and a reload's round ends here at once ([`ApiWatch`]).
+/// clean is for the rest of the process, and a reload's round ends here at once ([`ApiWatch`]). Another version's is asked
+/// until it fails or the process ends.
 async fn look_at_api(sup: &Supervisor) {
     loop {
         tokio::time::sleep(LOOK_EVERY).await;
-        let (clean, due) = {
-            let w = sup.api_watch.lock().unwrap();
-            (!w.under_watch(), w.due(w.now()))
+        let (looks, due, ticket) = {
+            let mut w = sup.api_watch.lock().unwrap();
+            let now = w.now();
+            (w.looks(), w.due(now), w.look_ticket(now))
         };
-        if clean {
+        if !looks {
             return;
         }
-        if !due {
-            continue;
-        }
-        let Some((socket, secret)) = sup.api_control() else { continue };
-        let ticket = sup.api_watch.lock().unwrap().look_ticket();
-        let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
+        let look = match sup.api_control().filter(|_| due) {
+            Some((socket, secret)) => {
+                let asked = Instant::now();
+                let answer = crate::control::call(&socket, &secret, "GET", "/status", LOOK_WAITS).await;
+                Some(Look::of(&answer, asked.elapsed()))
+            }
+            None => None,
+        };
         let mut w = sup.api_watch.lock().unwrap();
         let now = w.now();
-        w.looked_since(ticket, now, says_it_serves(&answer));
+        if let Some(look) = look {
+            w.looked_since(ticket, now, look);
+        }
+        w.judge(now);
     }
 }
 
@@ -461,6 +638,8 @@ pub struct Halted {
 
 struct Halt {
     grace: Duration,
+    /// What it is stopped in spite of.
+    past: crate::handover::Past,
     /// `Err`: it goes on, and this is at work in it.
     stopped: tokio::sync::oneshot::Sender<Result<(), Vec<serde_json::Value>>>,
     let_go: tokio::sync::oneshot::Receiver<std::convert::Infallible>,
@@ -503,6 +682,8 @@ struct Adopted {
     /// who serves is as it was.
     serves: Box<dyn FnOnce() + Send>,
     kept: tokio::sync::oneshot::Sender<()>,
+    /// It is of another version than this supervisor.
+    another: bool,
     /// The API before waits, stopped. ⚠ Last, so that it is let go after the process, when this is dropped unread.
     _before: Option<Halted>,
 }
@@ -520,7 +701,7 @@ impl Adopted {
         if let Some(w) = api {
             let mut w = w.lock().unwrap();
             let now = w.now();
-            w.handed_over(now);
+            w.handed_over(now, self.another);
         }
         let _ = self.kept.send(());
         (self.spec, Some(self.running))
@@ -634,8 +815,8 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                         let mut handover = None;
                         let cmd = match cmd {
                             Some(Ctl::Halt(h)) => match running.stop_if_idle(&spec.stop).await {
-                                child::IfIdle::AtWork(work) => {
-                                    let _ = h.stopped.send(Err(work));
+                                child::IfIdle::AtWork(work) if work.is_empty() || !h.past.leaves(work.clone()).is_empty() => {
+                                    let _ = h.stopped.send(Err(h.past.leaves(work)));
                                     continue;
                                 }
                                 said => {
@@ -764,6 +945,8 @@ pub struct Supervisor {
     look_again: tokio::sync::Notify,
     /// FR-20.20: when an update installs (`updates.rs`). None until registered and started.
     updates: Mutex<Option<std::sync::Arc<crate::updates::Updates>>>,
+    /// FR-20.138: what another version's API is started from ([`crate::switch_asks`]).
+    beside: Mutex<Option<crate::switch_asks::Beside>>,
     /// The front as the status shows it (never its secret).
     front: Mutex<serde_json::Value>,
     /// What the children use (the egress proxy): stopped last, after every child.
@@ -846,7 +1029,7 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), serving: Default::default(), look_again: tokio::sync::Notify::new(), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), serving: Default::default(), look_again: tokio::sync::Notify::new(), updates: Mutex::new(None), beside: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// The supervisor of one round of [`run`]: each round of this process, a reload's too, shares the
@@ -1006,9 +1189,14 @@ impl Supervisor {
             w.set_clean_secs(tuning.clean_secs);
             // B44: and a start after an asked stop is given the helper's down rule.
             w.set_start_secs(tuning.down_secs);
+            w.set_rules(tuning);
         }
         self.serving.set_home(&version);
         *self.home.lock().unwrap() = Some((version, root));
+    }
+
+    pub fn set_beside(&self, beside: crate::switch_asks::Beside) {
+        *self.beside.lock().unwrap() = Some(beside);
     }
 
     pub fn set_updates(&self, updates: std::sync::Arc<crate::updates::Updates>) {
@@ -1029,6 +1217,14 @@ impl Supervisor {
     #[cfg(test)]
     pub fn set_api_control(&self, socket: PathBuf, secret: String) {
         self.serving.started(Api::double("", socket, secret));
+    }
+
+    /// The watch's numbers, below the least the helper's tuning allows, and a sleep of the machine.
+    #[cfg(test)]
+    pub fn watch_by(&self, rules: crate::helper::Tuning, sleeps: u64) {
+        let mut w = self.api_watch.lock().unwrap();
+        w.set_rules(rules);
+        w.sleeps(sleeps);
     }
 
     /// The clean time, below the least the helper's tuning allows.
@@ -1056,6 +1252,14 @@ impl Supervisor {
         Some(crate::migration_hold::Held { version: api.version, start, socket: api.front.socket, secret: api.front.secret })
     }
 
+    fn error_answers(&self) -> serde_json::Value {
+        let mut said = self.way.lock().unwrap().as_ref().map_or(serde_json::Value::Null, |w| w.error_answers());
+        if said.is_object() {
+            said["exits"] = self.api_watch.lock().unwrap().exits.into();
+        }
+        said
+    }
+
     /// How many times the child `name` has started in this round, the first one included (#980: what
     /// tells one start of the API from the next).
     pub fn starts(&self, name: &str) -> Option<u32> {
@@ -1069,15 +1273,21 @@ impl Supervisor {
     /// sessions) when it can give one within 2 s.
     pub async fn status_with_api(&self) -> serde_json::Value {
         let Some((socket, secret)) = self.api_control() else { return self.status() };
-        let ticket = self.api_watch.lock().unwrap().look_ticket();
-        let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
+        let ticket = {
+            let mut w = self.api_watch.lock().unwrap();
+            let now = w.now();
+            w.look_ticket(now)
+        };
+        let asked = Instant::now();
+        let answer = crate::control::call(&socket, &secret, "GET", "/status", LOOK_WAITS).await;
+        let look = Look::of(&answer, asked.elapsed());
         // B44: every ask counts as a look of the watch, so the helper's do not double the supervisor's,
         // and once it is clean these asks are the only ones. Counted before the status is read, so
         // `apiWatch` says what this very ask saw.
         {
             let mut w = self.api_watch.lock().unwrap();
             let now = w.now();
-            w.looked_since(ticket, now, says_it_serves(&answer));
+            w.looked_since(ticket, now, look);
         }
         let mut status = self.status();
         status["api"] = match answer {
@@ -1132,6 +1342,8 @@ impl Supervisor {
             // B52: the version whose API serves, the home's own until a handover makes them two. Null before the round's
             // first API is started. ⚠ Whether it serves now is `api.ok`.
             "apiVersion": self.serving.api().map(|a| a.version),
+            // FR-20.140: the update window it is now, by the day that began on; null outside one.
+            "updateWindow": self.beside.lock().unwrap().as_ref().and_then(crate::switch_asks::Beside::window_now),
             "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(home, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), &self.serving.version(), home)),
             // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
             "standby": self.standby_report(),
@@ -1140,11 +1352,14 @@ impl Supervisor {
             // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
             // with no ingress.
             "onTheWay": self.way.lock().unwrap().as_ref().map(|w| serde_json::json!({ "count": w.on_the_way(), "longestMs": w.longest_on_the_way().map(|t| t.as_millis() as u64) })),
+            // FR-20.140: the errors among the answers of the version handed over to, beside those of the version before
+            // ([`crate::ingress::Way::error_answers`]), and how often its API ended by itself.
+            "errorAnswers": self.error_answers(),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
             // B44: the API's exits and time not served since the switch, and whether the version that
             // runs is still under watch ([`ApiWatch::json`]). Null with no control socket to ask.
-            "apiWatch": self.serving.api().is_some().then(|| { let w = self.api_watch.lock().unwrap(); w.json(w.now()) }),
+            "apiWatch": self.serving.api().is_some().then(|| { let mut w = self.api_watch.lock().unwrap(); let now = w.now(); w.json(now) }),
         })
     }
 
@@ -1212,14 +1427,16 @@ impl Supervisor {
         let (running, front, before) = taken.adopt();
         let port = front.port;
         let (serving, way) = (self.serving.clone(), self.way.lock().unwrap().clone());
+        let another = self.home.lock().unwrap().as_ref().is_none_or(|(home, _)| *home != version);
         let serves = Box::new(move || {
             serving.handed_over(api, paths);
             if let Some(way) = way {
                 way.send_to(front.port, &front.secret);
+                way.handed_over(another);
             }
         });
         let (kept, is_kept) = tokio::sync::oneshot::channel();
-        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept, _before: before }))).await {
+        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept, another, _before: before }))).await {
             back.running.kill().await;
         }
         is_kept.await.map_err(|_| stopping())?;
@@ -1251,7 +1468,10 @@ impl Supervisor {
             return Err("a handover runs".into());
         }
         let attempt = |why: String| (crate::standby::Fault::Attempt, why);
-        let started = self.room_beside(memory).map_err(attempt).and_then(|()| crate::standby::Handle::start(plan, limits));
+        // In a way back the API may have exited: there is one less to have room for, not one more.
+        let alone = plan.steps == crate::standby::StepsFor::WayBack && self.child_now(API_CHILD).is_some_and(|(runs, _)| !runs);
+        let room = if alone { Ok(()) } else { self.room_beside(memory) };
+        let started = room.map_err(attempt).and_then(|()| crate::standby::Handle::start(plan, limits));
         match started {
             Ok(handle) => {
                 (slot.handle, slot.refused) = (Some(handle), None);
@@ -1282,18 +1502,20 @@ impl Supervisor {
     }
 
     /// FR-20.127: [`Supervisor::start_standby`] for a handover: none begins while a move of an organization is in work.
-    /// ⚠ Nothing asks for it yet: the helper will (B53).
-    #[allow(dead_code)]
+    /// Asked by the update helper alone (`switch_asks.rs`).
     pub async fn stand_by(&self, plan: &crate::standby::Plan) -> Result<(), crate::handover::CalledOff> {
-        crate::handover::no_move_in_work(self).await?;
+        match crate::handover::no_move_in_work(self).await {
+            // A way back from an API that does not answer: nothing can be waited for (FR-20.140).
+            Err(off) if plan.steps == crate::standby::StepsFor::WayBack && off.held.is_empty() => {}
+            said => said?,
+        }
         self.start_standby(plan).map_err(crate::handover::CalledOff::attempt)
     }
 
     /// FR-20.127: hand over to the API that stands by, or call it off (`handover.rs`). ⚠ In a task of its own: whoever asks
     /// may go, and it goes on to its end. Only a stop of this server ends it sooner. The attempt is marked before, and
     /// the mark stands until the helper has moved the service's pointer after it.
-    /// ⚠ Nothing asks for it yet: the helper will (B53).
-    #[allow(dead_code)]
+    /// Asked by the update helper alone (`switch_asks.rs`).
     pub async fn hand_over(self: &Arc<Self>, limits: crate::handover::Limits) -> Result<(), crate::handover::CalledOff> {
         use crate::handover::{run_and_say, CalledOff, Report};
         let (told, end) = tokio::sync::oneshot::channel();
@@ -1324,10 +1546,10 @@ impl Supervisor {
     /// B52: stop the child `name`, and have its keeper wait until the answer is let go or another is given to it. An API at
     /// work is not stopped: `Err` says what it does. `grace` is its time while nothing fiscal is seen
     /// ([`child::StopGrace::in_a_handover`]). `None` while the server stops.
-    pub async fn halt(&self, name: &str, grace: Duration) -> Option<Result<Halted, Vec<serde_json::Value>>> {
+    pub async fn halt(&self, name: &str, grace: Duration, past: crate::handover::Past) -> Option<Result<Halted, Vec<serde_json::Value>>> {
         let ctl = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == name).and_then(|k| k.ctl.clone())?;
         let ((stopped, is_stopped), (hold, let_go)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
-        ctl.send(Ctl::Halt(Halt { grace, stopped, let_go })).await.ok()?;
+        ctl.send(Ctl::Halt(Halt { grace, past, stopped, let_go })).await.ok()?;
         Some(is_stopped.await.ok()?.map(|()| Halted { _let_go: hold }))
     }
 
@@ -1481,6 +1703,10 @@ impl Supervisor {
                         }
                         // #1069: the gate alone, with no network call. The API's status may take two
                         // seconds: off this loop as well.
+                        // FR-20.138: a task of its own each, since a handover may take a minute.
+                        Request::StandBy | Request::HandOver => {
+                            crate::switch_asks::asked(self.beside.lock().unwrap().clone(), request == Request::HandOver, reply);
+                        }
                         Request::UpdateGate => {
                             let updates = self.updates.lock().unwrap().clone();
                             let (api, second) = (self.api_control(), self.second_api());
@@ -1945,15 +2171,15 @@ mod tests {
         for at in 0..=100 {
             w.looked(at, true);
         }
-        let before_the_ask = w.look_ticket();
+        let before_the_ask = w.look_ticket(100);
         w.asked_to_stop(100, api_spec().longest_grace());
-        w.looked_since(before_the_ask, 101, true);
+        w.looked_since(before_the_ask, 101, Look::Serves);
         assert_eq!(w.json(101)["stopAskedSecs"], 1, "the late look cleared the pause: {}", w.json(101));
         w.looked(102, true);
         assert_eq!(w.json(102)["stopAskedSecs"], 2, "an ok while the stop runs is the API being stopped: {}", w.json(102));
-        let before_the_end = w.look_ticket();
+        let before_the_end = w.look_ticket(102);
         w.stop_ended(110);
-        w.looked_since(before_the_end, 111, true);
+        w.looked_since(before_the_end, 111, Look::Serves);
         assert_eq!(w.json(111)["stopAskedSecs"], 11, "a look begun before the stop ended: {}", w.json(111));
         // The start hangs: counted the start's time after the stop's end, from the ask.
         w.looked(110 + 180, false);
@@ -2099,6 +2325,11 @@ mod tests {
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": { "exits": 0 } })).as_deref(), Some("  api      not served yet, 0 exits since the start; under watch: unknown"));
         assert_eq!(api_watch_line(&serde_json::json!({ "apiWatch": null })), None);
         assert_eq!(api_watch_line(&serde_json::json!({})), None);
+        let errors = |answers: u64, before: serde_json::Value, exits: u64| error_answers_line(&serde_json::json!({ "errorAnswers": { "errors": answers / 100, "answers": answers, "secs": 7260, "before": before, "exits": exits } }));
+        assert_eq!(errors(300, serde_json::json!({ "errors": 1, "answers": 900 }), 0).as_deref(), Some("  errors   3 in 300 answers in the 121 min since the handover; before it 1 in 900 (of all requests, those the pages make by themselves too: a few failed sales are a small share; a 503 is counted as no error)"));
+        assert_eq!(errors(0, serde_json::Value::Null, 4).as_deref(), Some("  errors   0 in 0 answers in the 121 min since the handover; its API ended by itself 4 times (of all requests, those the pages make by themselves too: a few failed sales are a small share; a 503 is counted as no error)"));
+        assert_eq!(errors(0, serde_json::Value::Null, 0), None);
+        assert_eq!((error_answers_line(&serde_json::json!({ "errorAnswers": null })), error_answers_line(&serde_json::json!({}))), (None, None));
     }
 
     /// B44: the word the tills' turn reads. Under watch until the API has served its clean time with
@@ -2200,13 +2431,13 @@ mod tests {
         w.exited(20);
         w.looked(30, false);
         w.asked_to_stop(40, API_GRACE);
-        let before = w.look_ticket();
-        w.handed_over(50);
+        let before = w.look_ticket(50);
+        w.handed_over(50, true);
         let j = w.json(60);
         assert_eq!((j["exits"].as_u64(), j["exitSecsAgo"].as_array().map(Vec::len), j["served"].as_bool(), j["underWatch"].as_bool()), (Some(0), Some(0), Some(true), Some(true)), "{j}");
         assert!(j["notServingSecs"].is_null() && j["stopAskedSecs"].is_null() && j["cleanSecs"] == 100, "{j}");
         // A look begun before the switch, answered by the API before: nothing of this one.
-        w.looked_since(before, 61, false);
+        w.looked_since(before, 61, Look::Refuses);
         assert!(w.json(62)["notServingSecs"].is_null());
         // It exits before anyone looked: an exit of its own, and time not served from then.
         w.exited(70);
@@ -2216,11 +2447,362 @@ mod tests {
         w.looked(0, true);
         w.looked(300, true);
         assert!(!w.under_watch());
-        w.handed_over(1000);
+        w.handed_over(1000, true);
         w.looked(1299, true);
         assert!(w.under_watch());
         w.looked(1300, true);
         assert!(!w.under_watch());
+    }
+
+    /// FR-20.140 (rows 11, 12 and 80): a version handed over to is judged by the helper's numbers, past its clean minutes, for
+    /// as long as this supervisor runs; its own version never is, nor one before any handover.
+    #[test]
+    fn the_supervisor_judges_the_version_it_handed_over_to() {
+        let day = 86_400;
+        let over = |another| {
+            let mut w = ApiWatch::new();
+            w.handed_over(100, another);
+            for at in [101, 400, day] {
+                w.looked(at, true);
+                w.judge(at);
+            }
+            assert_eq!((w.under_watch(), w.failed.clone(), w.looks(), w.watches_alone()), (false, None, another, another));
+            w
+        };
+        // Row 80: three exits in ten minutes, a day on; two, and one much later, are none.
+        for (last, fails) in [(day + 500, true), (day + 700, false)] {
+            let mut w = over(true);
+            for at in [day + 5, day + 50, last] {
+                w.exited(at);
+                w.looked(at + 1, true);
+                w.judge(at + 1);
+            }
+            assert_eq!((w.failed.is_some(), w.watches_alone(), w.looks()), (fails, !fails, !fails), "{last}");
+            assert_eq!(w.json(last + 1)["failed"].is_string(), fails);
+        }
+        // Row 12, a day on: from its exit, which nobody has to look for.
+        let mut w = over(true);
+        w.exited(day + 10);
+        w.judge(day + 189);
+        assert_eq!(w.failed, None);
+        w.judge(day + 190);
+        assert_eq!(w.failed.as_deref(), Some("its API has not served for 180 s"));
+        // Said until another serves.
+        w.looked(day + 200, true);
+        w.judge(day + 9000);
+        assert!(w.failed.is_some());
+        w.handed_over(day + 9000, false);
+        assert!(w.failed.is_none());
+
+        // Nothing clean by twenty minutes; the time of a stop that was asked for is not counted.
+        for (stops, fails_at) in [(false, 1300), (true, 1400)] {
+            let mut w = ApiWatch::new();
+            w.handed_over(100, true);
+            if stops {
+                w.asked_to_stop(150, API_GRACE);
+                w.judge(200);
+                w.stop_ended(240);
+                w.looked(250, true);
+            }
+            for at in (260..fails_at).step_by(20) {
+                w.looked(at, at % 40 == 0);
+                w.judge(at);
+                assert_eq!(w.failed, None, "{at}");
+            }
+            w.looked(fails_at - 1, true);
+            w.judge(fails_at - 1);
+            assert_eq!(w.failed, None);
+            w.judge(fails_at);
+            assert!(w.failed.as_ref().is_some_and(|f| f.contains("cleanly")), "{:?}", w.failed);
+        }
+
+        let mut own = over(false);
+        let mut never = ApiWatch::new();
+        never.looked(0, true);
+        for w in [&mut own, &mut never] {
+            for n in 0..5 {
+                w.exited(day + n);
+            }
+            w.judge(day + 9000);
+            assert!(w.failed.is_none() && w.json(day + 9000)["failed"].is_null());
+        }
+    }
+
+    /// FR-20.140 (the review's P1), on a clock that jumps: the machine sleeps an hour in the first five minutes, while the API
+    /// serves and while it is away. The hour is 15 s of the watch's, and a bad version is failed all the same.
+    #[test]
+    fn a_machine_that_slept_is_not_held_against_the_version_handed_over_to() {
+        const HOUR: u64 = 3600;
+        // As the supervisor does each second: what the API said, and then the verdict.
+        fn turn(w: &mut ApiWatch, real: u64, serves: bool) -> u64 {
+            let now = w.tick(real);
+            w.looked(now, serves);
+            w.judge(now);
+            now
+        }
+        let slept = |away_from: u64| {
+            let mut w = ApiWatch::new();
+            w.handed_over(0, true);
+            for real in 1..=120 {
+                turn(&mut w, real, real < away_from);
+            }
+            assert_eq!(turn(&mut w, 120 + HOUR, 120 < away_from), 135, "the hour is 15 s");
+            assert_eq!(w.failed, None);
+            w
+        };
+        // It served, and serves on: clean after five minutes of its own, the hour 15 s of them.
+        let mut w = slept(1000);
+        for real in 121..=285 {
+            assert!(w.under_watch(), "{real}");
+            turn(&mut w, real + HOUR, true);
+        }
+        assert!(w.watches_alone());
+        // It was away for 21 s and serves again; or it does not, for the three minutes it is given.
+        let mut w = slept(100);
+        turn(&mut w, 121 + HOUR, true);
+        assert!(w.failed.is_none() && w.json(136)["notServingSecs"].is_null());
+        let mut w = slept(100);
+        for real in 121..265 {
+            turn(&mut w, real + HOUR, false);
+            assert_eq!(w.failed, None, "{real}");
+        }
+        turn(&mut w, 265 + HOUR, false);
+        assert_eq!(w.failed.as_deref(), Some("its API has not served for 180 s"));
+        // It never runs clean: by twenty minutes awake.
+        let mut w = slept(1000);
+        for real in 121..1185 {
+            turn(&mut w, real + HOUR, real % 5 != 0);
+            assert_eq!(w.failed, None, "{real}");
+        }
+        turn(&mut w, 1185 + HOUR, true);
+        assert!(w.failed.as_ref().is_some_and(|f| f.contains("cleanly")));
+        // An exit found on waking, before any look, and two after it: a crash loop like any other.
+        let mut w = slept(1000);
+        for real in [150, 160, 170] {
+            let now = w.tick(real + HOUR);
+            w.exited(now);
+        }
+        turn(&mut w, 171 + HOUR, false);
+        assert!(w.failed.as_ref().is_some_and(|f| f.contains("exited 3 times")));
+        // This supervisor's own version, whose word is the tills' turn's alone: the clock is the machine's, as it was.
+        let mut own = ApiWatch::new();
+        own.looked(0, true);
+        assert_eq!(own.tick(HOUR), HOUR);
+        // And once nobody looks every second, no gap is a sleep.
+        own.looked(HOUR, true);
+        own.handed_over(HOUR, false);
+        assert_eq!(own.tick(2 * HOUR), 2 * HOUR);
+    }
+
+    /// FR-20.140 (the review's P2): a look missed now and then does not begin the five minutes again, so it fails no version;
+    /// one that does not serve some seconds of each minute never runs clean, and fails at twenty minutes as before.
+    #[test]
+    fn a_look_missed_now_and_then_is_not_held_against_the_version_handed_over_to() {
+        let runs = |misses: &dyn Fn(u64) -> bool, secs: u64| {
+            let mut w = ApiWatch::new();
+            w.handed_over(0, true);
+            let mut clean = None;
+            for at in 1..=secs {
+                w.looked(at, !misses(at));
+                w.judge(at);
+                if let Some(why) = &w.failed {
+                    return (clean, Some((at, why.clone())));
+                }
+                clean = clean.or((!w.under_watch()).then_some(at));
+            }
+            (clean, None)
+        };
+        assert_eq!(runs(&|_| false, 86_400), (Some(300), None));
+        // Missed at 290 s: the second before it and the one after it are not served, ten each.
+        assert_eq!(runs(&|at| at % 290 == 0, 86_400), (Some(322), None));
+        assert_eq!(runs(&|at| at % 60 == 0, 86_400).1, None);
+        let never = Some((1200, "it did not run cleanly for 300 s within 1200 s".to_string()));
+        for (every, away) in [(60, 5), (240, 60), (300, 120), (10, 1), (2, 1)] {
+            assert_eq!(runs(&|at| at % every < away, 1300), (None, never.clone()), "{away} s of every {every}");
+        }
+        // One long time away, and then well: five minutes from there.
+        assert_eq!(runs(&|at| (100..270).contains(&at), 86_400), (Some(570), None));
+        // An exit begins them again, however well it ran.
+        let mut w = ApiWatch::new();
+        w.handed_over(0, true);
+        for at in 1..=299 {
+            w.looked(at, true);
+        }
+        w.exited(299);
+        w.looked(300, true);
+        for at in 301..600 {
+            w.looked(at, true);
+        }
+        assert!(w.under_watch());
+        w.looked(600, true);
+        assert!(!w.under_watch());
+        // The time of a stop that was asked for is neither served nor missed.
+        let mut w = ApiWatch::new();
+        w.handed_over(0, true);
+        w.looked(200, true);
+        w.asked_to_stop(200, API_GRACE);
+        w.looked(230, false);
+        w.stop_ended(240);
+        w.looked(250, false);
+        w.looked(260, true);
+        w.looked(359, true);
+        assert!(w.under_watch());
+        w.looked(360, true);
+        assert!(!w.under_watch());
+        // One whose pause ran out was not served from the ask on.
+        let mut w = ApiWatch::new();
+        w.handed_over(0, true);
+        w.looked(290, true);
+        w.asked_to_stop(290, API_GRACE);
+        w.stop_ended(291);
+        w.looked(290 + 180, false);
+        w.looked(291 + 180, false);
+        w.looked(291 + 181, true);
+        w.looked(291 + 240, true);
+        assert!(w.under_watch());
+    }
+
+    /// FR-20.140 (the second review's points 1 to 3): the watch as [`look_at_api`] drives it, on a clock of ours.
+    mod as_the_loop_drives_it {
+        use super::*;
+        const DAY: u64 = 86_400;
+        type Ran = (Option<u64>, Option<u64>);
+
+        /// A second, the time read, the ask (one with no answer takes 2 s), the time read again, the look, the verdict.
+        /// `stall`: how long the supervisor itself did not run before this look. When it was clean, and when it failed.
+        fn runs(ask: &dyn Fn(u64) -> Look, exits: &dyn Fn(u64) -> bool, stall: &dyn Fn(u64) -> u64, secs: u64) -> Ran {
+            let mut w = ApiWatch::new();
+            w.handed_over(0, true);
+            let (mut t, mut clean) = (0, None);
+            while t < secs {
+                let from = t;
+                t += 1 + stall(t);
+                for at in from + 1..=t {
+                    if exits(at) {
+                        let now = w.tick(at);
+                        w.exited(now);
+                    }
+                }
+                let ticket = w.tick(t);
+                let ticket = w.look_ticket(ticket);
+                let look = ask(t);
+                if look == Look::Silent {
+                    t += 2;
+                }
+                let now = w.tick(t);
+                w.looked_since(ticket, now, look);
+                w.judge(now);
+                clean = clean.or((!w.under_watch()).then_some(t));
+                if w.failed.is_some() {
+                    return (clean, Some(t));
+                }
+            }
+            (clean, None)
+        }
+        const NO: fn(u64) -> bool = |_| false;
+        const NONE: fn(u64) -> u64 = |_| 0;
+        fn when(bad: bool, look: Look) -> Look {
+            if bad { look } else { Look::Serves }
+        }
+
+        #[test]
+        fn a_bad_version_is_failed_by_its_time() {
+            for look in [Look::Refuses, Look::Silent] {
+                for (what, ran, by) in [
+                    ("never serves", runs(&|_| look, &NO, &NONE, DAY), 183),
+                    ("every second look", runs(&|t| when(t / 3 % 2 == 0, look), &NO, &NONE, DAY), 1203),
+                    ("away 5 s of every minute", runs(&|t| when(t % 60 < 5, look), &NO, &NONE, DAY), 1203),
+                    ("away 20 s of every four minutes", runs(&|t| when(t % 240 < 20, look), &NO, &NONE, DAY), 1203),
+                ] {
+                    assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= by), "{what}, {look:?}: {ran:?}");
+                }
+            }
+            for (every, by) in [(60, 180), (240, 720), (299, 897)] {
+                let ran = runs(&|t| when(t >= every && t % every < 6, Look::Refuses), &|t| t % every == 0, &NONE, DAY);
+                assert!(ran.1.is_some_and(|at| at <= by), "exits every {every} s: {ran:?}");
+            }
+            // Each look alone by itself: one in two, in three, in four hangs.
+            for one_in in [2, 3, 4] {
+                let n = std::cell::Cell::new(0);
+                let ran = runs(&|_| when(n.replace(n.get() + 1) % one_in == 0, Look::Silent), &NO, &NONE, DAY);
+                assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= 1203), "one look in {one_in} hangs: {ran:?}");
+            }
+        }
+
+        #[test]
+        fn a_good_version_on_a_slow_machine_is_not_failed() {
+            for every in [15, 30, 56] {
+                let next = std::cell::Cell::new(every);
+                let ran = runs(&|t| when(t >= next.get() && next.replace(t + every) > 0, Look::Silent), &NO, &NONE, DAY);
+                assert!(ran.0.is_some() && ran.1.is_none(), "one look with no answer every {every} s: {ran:?}");
+            }
+            // Each look hangs by a chance of so many in 1000: 400 runs of each, by a generator of ours.
+            for chance in [10, 20, 30] {
+                let failed = (1..=400u64).filter(|seed| {
+                    let x = std::cell::Cell::new(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(*seed) | 1);
+                    let next = || {
+                        let mut v = x.get();
+                        v ^= v << 13;
+                        v ^= v >> 7;
+                        v ^= v << 17;
+                        x.set(v);
+                        v
+                    };
+                    (0..20).for_each(|_| _ = next());
+                    runs(&|_| when((next() >> 20) % 1000 < chance, Look::Silent), &NO, &NONE, 1300).1.is_some()
+                });
+                assert_eq!(failed.count(), 0, "{chance} in 1000");
+            }
+        }
+
+        /// Where the supervisor itself runs only now and then the clock goes on, 15 s for each time.
+        #[test]
+        fn a_supervisor_that_seldom_runs_judges_all_the_same() {
+            for gap in [10, 14, 15, 16, 30, 300] {
+                for look in [Look::Refuses, Look::Silent] {
+                    let ran = runs(&|_| look, &NO, &|_| gap, DAY);
+                    assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= 180.max(12 * (gap + 3)) + 2 * (gap + 3)), "never serves, a gap of {gap} s: {ran:?}");
+                }
+                let good = runs(&|_| Look::Serves, &NO, &|_| gap, DAY);
+                assert!(good.0.is_some() && good.1.is_none(), "serves, a gap of {gap} s: {good:?}");
+            }
+            let ran = runs(&|_| Look::Refuses, &NO, &|t| if t % 2 == 0 { 30 } else { 0 }, DAY);
+            assert!(ran.1.is_some_and(|at| at <= 600), "a stall before every other look: {ran:?}");
+            let ran = runs(&|t| when(t % 40 >= 2, Look::Refuses), &NO, &|t| if t % 40 == 20 { 20 } else { 0 }, DAY);
+            assert!(ran.0.is_none() && ran.1.is_some_and(|at| at <= 2600), "serves only right after a gap: {ran:?}");
+        }
+
+        /// The helper's watch asks each second beside the supervisor, and one hang meets both. One that lasts is no less one.
+        #[test]
+        fn one_hang_that_two_asks_met_is_one() {
+            let after = |second: (u64, u64)| {
+                let mut w = ApiWatch::new();
+                w.handed_over(0, true);
+                (1..=100).for_each(|at| w.looked(at, true));
+                let (first, second_ticket) = (w.look_ticket(101), w.look_ticket(second.0));
+                w.looked_since(first, 103, Look::Silent);
+                w.looked_since(second_ticket, second.1, Look::Silent);
+                w.looked(second.1 + 1, true);
+                w.ran
+            };
+            assert_eq!(after((102, 104)), 95, "its own five seconds");
+            assert_eq!(after((104, 106)), 100 - 60 - 10, "a second look with no answer");
+        }
+
+        #[test]
+        fn what_a_look_came_to() {
+            let ms = Duration::from_millis;
+            let said = |body: &str| Ok((200, body.to_string()));
+            for (answer, took, look) in [
+                (said(r#"{"ok":true}"#), 1900, Look::Serves),
+                (said(r#"{"ok":false}"#), 2500, Look::Refuses),
+                (Ok((500, String::new())), 5, Look::Refuses),
+                (Err(anyhow::anyhow!("refused")), 5, Look::Refuses),
+                (Err(anyhow::anyhow!("no answer")), 1990, Look::Silent),
+            ] {
+                assert_eq!(Look::of(&answer, ms(took)), look, "{answer:?} in {took} ms");
+            }
+        }
     }
 
     /// B52: the supervisor's own looks had ended, the API before clean: they begin again for the one handed over to.
@@ -2237,11 +2819,39 @@ mod tests {
         let looking = tokio::spawn(look_at_each_api(sup.clone()));
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert!(!sup.api_watch.lock().unwrap().under_watch() && !looking.is_finished());
-        sup.api_watch.lock().unwrap().handed_over(0);
+        sup.api_watch.lock().unwrap().handed_over(0, true);
         sup.look_again.notify_one();
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert!(sup.api_watch.lock().unwrap().last_look.is_some(), "asked again");
         looking.abort();
+    }
+
+    /// FR-20.140: a control socket that takes an ask and gives no answer is a silent look, one that is gone a refusal.
+    #[tokio::test]
+    async fn an_ask_with_no_answer_is_told_from_a_refusal() {
+        #[cfg(unix)]
+        use std::os::unix::net::UnixListener;
+        #[cfg(windows)]
+        use uds_windows::UnixListener;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let listens = UnixListener::bind(&socket).unwrap();
+        let sup = Arc::new(Supervisor::new(FAST));
+        sup.set_api_control(socket.clone(), "secret".into());
+        sup.api_watch.lock().unwrap().handed_over(0, true);
+        let looks = async |ms| {
+            let _ = tokio::time::timeout(Duration::from_millis(ms), look_at_api(&sup)).await;
+            let w = sup.api_watch.lock().unwrap();
+            (w.not_serving_since.is_some(), w.alone.is_some())
+        };
+        assert_eq!(looks(3500).await, (true, true), "one look, with no answer");
+        sup.api_watch.lock().unwrap().handed_over(0, true);
+        sup.status_with_api().await;
+        assert!(sup.api_watch.lock().unwrap().alone.is_some(), "the status's own ask");
+        drop(listens);
+        let _ = std::fs::remove_file(&socket);
+        sup.api_watch.lock().unwrap().handed_over(0, true);
+        assert_eq!(looks(1700).await, (true, false), "gone");
     }
 
     /// B44: the word ends at the clean time `update/helper.json` tunes the helper to (a lane's
@@ -2435,7 +3045,7 @@ mod tests {
         for (script, state, failures) in [("exit 3", "waiting", Some(2)), ("exit 7", "stopped", Some(0))] {
             let sup = Supervisor::start(vec![shell(API_CHILD, script)], SLOW);
             wait_for(&sup, |s| s["children"][0]["state"] == state && s["children"][0]["failures"].as_u64() >= failures).await;
-            let halted = tokio::time::timeout(Duration::from_secs(5), sup.halt(API_CHILD, GRACE)).await.expect("it answers");
+            let halted = tokio::time::timeout(Duration::from_secs(5), sup.halt(API_CHILD, GRACE, Default::default())).await.expect("it answers");
             let halted = halted.expect("the server does not stop").unwrap_or_else(|work| panic!("{work:?}"));
             let starts = sup.starts(API_CHILD);
             assert!(sup.restart(API_CHILD).await.ok, "one on its way already when the handover began");
@@ -2454,7 +3064,7 @@ mod tests {
     async fn a_keeper_that_is_let_go_as_the_server_stops_starts_nothing() {
         let sup = Supervisor::start(vec![sleeper("api")], FAST);
         wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
-        let halted = sup.halt("api", GRACE).await.unwrap().unwrap_or_else(|work| panic!("{work:?}"));
+        let halted = sup.halt("api", GRACE, Default::default()).await.unwrap().unwrap_or_else(|work| panic!("{work:?}"));
         let status = sup.children.lock().unwrap()[0].status.clone();
         drop(halted);
         sup.shutdown().await;

@@ -117,6 +117,7 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useNodeAlarms } from 'ui-shared/composables/useNodeAlarms'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { updateLine } from '../settings/update-line'
+import { errorsLine } from '../settings/server-lines'
 
 /**
  * The sys-admin Nodes page (FR-20 plan step P2-3a): every master registered with global, across
@@ -218,6 +219,7 @@ function healthText(health: any, os?: { platform?: string }): string {
   parts.push(updateLine(health.update, t))
   // #373: replaced libraries the night restart waits to load, kept out by open tills.
   if (health.nightRestart?.alarm) parts.push(t(os?.platform === 'windows' ? 'servers.restartAlarmWindows' : 'servers.restartAlarm', { n: health.nightRestart.blockedNights ?? 0 }))
+  parts.push(errorsLine(health.errorAnswers, t))
   return parts.filter(Boolean).join(' · ') || '—'
 }
 

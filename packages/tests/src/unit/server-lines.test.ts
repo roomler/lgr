@@ -6,7 +6,8 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatDateTime } from 'ui-shared/format'
-import { addressIsWrong, addressLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
+import { updateAlarmed, updateLine } from '../../../web/src/modules/portal/views/settings/update-line'
+import { addressIsWrong, addressLine, errorsLine, restartLine } from '../../../web/src/modules/portal/views/settings/server-lines'
 
 const LANGUAGES = ['en', 'bg', 'de', 'mk'] as const
 
@@ -116,6 +117,37 @@ describe('a server\'s own status page (FR-20.130)', () => {
     expect(addressIsWrong({ on: true, notUsed: null, conflict: { ...old, current: false } })).toBe(false)
     expect(addressIsWrong({ on: true, conflict: null })).toBe(false)
     expect(addressIsWrong(null)).toBe(false)
+  })
+
+  it('says the errors since an update of how many answers, beside the version before, and its exits; nothing of nothing (FR-20.140)', () => {
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const whole = { errors: 31, answers: 12400, secs: 7201, exits: 4, before: { errors: 17, answers: 9000 } }
+      const line = errorsLine(whole, t)!
+      for (const n of ['31', '12400', '3', '17', '9000', '4']) expect(line).toContain(n)
+      expect(line).not.toContain('{')
+      // What the count leaves out, in every language.
+      expect(line).toContain('503')
+      // Nothing known of before, no exit: neither is said.
+      expect(errorsLine({ ...whole, secs: 0, exits: 0, before: undefined }, t)).toBe(`${t('servers.errorAnswers', { n: 31, answers: 12400, hours: 1 })} (${t('servers.errorAnswersNote')})`)
+      // One that ends again and again before it answers is no zero.
+      expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 3 }, t)).toContain(t('servers.errorAnswersExits', { n: 3 }))
+      expect(errorsLine({ errors: 0, answers: 0, secs: 60, exits: 0 }, t)).toBeNull()
+      expect(errorsLine(undefined, t)).toBeNull()
+    }
+  })
+
+  it('says in red that a way back and its return both failed, whatever is said of an update, and what a person does (FR-20.140)', () => {
+    const returnFailed = { version: '0.1.19', from: '0.1.18' }
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      const line = updateLine({ state: 'up-to-date', returnFailed }, t)
+      for (const version of ['0.1.19', '0.1.18']) expect(line).toContain(version)
+      expect(updateLine({ state: 'installing', available: '0.1.20', returnFailed }, t)).toBe(`${line} · ${t('servers.updateInstalling', { version: '0.1.20' })}`)
+      expect(updateLine({ state: 'up-to-date', returnFailed: null }, t)).toBe('')
+    }
+    expect(updateAlarmed({ state: 'up-to-date', returnFailed })).toBe(true)
+    expect(updateAlarmed({ state: 'up-to-date', returnFailed: null })).toBe(false)
   })
 
   it('says since when a restart waits only where that is known', () => {
