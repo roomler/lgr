@@ -41,7 +41,7 @@ steps:
     gate:
       ask: "Merge {{block.id}}?"
       show: [review.findings, checks.result, owners.result]
-      rule: merge-on-green       # project.toml: answered by the standing rule, recorded as decided by rule
+      rule: merge-on-green       # project-draft.toml: answered by the standing rule, recorded as decided by rule
 
   - id: land
     script: "gh pr merge {{build.pull}} --squash --match-head-commit {{build.head}}"

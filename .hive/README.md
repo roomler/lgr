@@ -12,7 +12,7 @@ and is not final.
 
 | File | What it defines |
 |---|---|
-| [`project.toml`](project.toml) | the project: its workspaces, its tracker, the trigger label, the standing rules a person gave |
+| [`project-draft.toml`](project-draft.toml) | a draft, under a name that Hive does not read. The project: its workspaces, its tracker, the trigger label, the standing rules a person gave |
 | [`routes.toml`](routes.toml) | which tier a session gets, by role and by the paths it will touch. The pins are here |
 | [`swarms/block-delivery.yaml`](swarms/block-delivery.yaml) | the team for a block of code: coordinator, developers, a reviewer |
 | [`swarms/lane-delivery.yaml`](swarms/lane-delivery.yaml) | the team for a field lane: the same, plus a tester who reads the run on the real machines |
