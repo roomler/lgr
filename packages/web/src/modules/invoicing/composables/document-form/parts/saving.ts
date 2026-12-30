@@ -5,6 +5,7 @@
  */
 import { ref, watch } from 'vue'
 import { convertQuote, createDocument, receiveBill, updateDocument, type DocumentBody } from '../../../api/documents'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { flushPriceLookups } from 'ui-shared/composables/price-lookups'
 import { stockRefusalMessage } from 'ui-shared/composables/stock-refusals'
@@ -72,7 +73,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     // field that is wrong says so on the one press of Save (a bill with no supplier invoice number
     // AND no date).
     const dateErrors = issueDateRef.value ? await issueDateRef.value.validate() : []
-    const main = formRef.value ? (await formRef.value.validate()).valid : true
+    const main = formRef.value ? (await checkForm(formRef.value)).valid : true
     // The lines last: their refusal is the one the top of the form keeps.
     const lines = await linesFit()
     return dateErrors.length === 0 && main && lines
