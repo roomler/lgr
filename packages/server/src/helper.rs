@@ -5758,6 +5758,8 @@ mod tests {
         /// What the backup does before it answers: nothing, or what a test holds it on, the way a
         /// long backup holds the automatic update.
         during_backup: Box<dyn Fn()>,
+        /// FR-20.146: from the backup on, the supervisor's status and the version the service names.
+        after_backup: Option<(serde_json::Value, String)>,
         asked: std::cell::RefCell<Vec<(String, bool)>>,
         /// FR-20.130: each time a package's install set Windows' active hours, and whether as a first one.
         hours: std::cell::RefCell<Vec<bool>>,
@@ -5821,6 +5823,7 @@ mod tests {
                 says: serde_json::Value::Null,
                 backup: Ok(()),
                 during_backup: Box::new(|| {}),
+                after_backup: None,
                 asked: Default::default(),
                 hours: Default::default(),
                 state: std::cell::RefCell::new(std::fs::read(root.state_file()).ok()),
@@ -5854,6 +5857,10 @@ mod tests {
         /// #1414 (W2): what the caller's `taken` answered at each hand-over, in order.
         fn taken(&self) -> Vec<bool> {
             self.taken.borrow().clone()
+        }
+
+        fn since_the_backup(&self) -> Option<&(serde_json::Value, String)> {
+            self.after_backup.as_ref().filter(|_| self.asked.borrow().iter().any(|(what, _)| what == "backup"))
         }
 
         /// The gate's answers, in turn.
@@ -5926,7 +5933,7 @@ mod tests {
             self.hours.borrow_mut().push(first);
         }
         fn service_version(&self, _root: &Root) -> Option<String> {
-            self.pointed.borrow().clone().or_else(|| self.service.clone())
+            self.pointed.borrow().clone().or_else(|| self.since_the_backup().map(|(_, names)| names.clone())).or_else(|| self.service.clone())
         }
         fn running(&self) -> bool {
             self.ran.get().unwrap_or(self.running)
@@ -6020,7 +6027,7 @@ mod tests {
             self.handover_gate[n.min(self.handover_gate.len() - 1)].clone()
         }
         fn says(&self) -> serde_json::Value {
-            self.pipe.as_ref().map_or_else(|| self.says.clone(), |at| asks(at).unwrap_or_default())
+            self.pipe.as_ref().map_or_else(|| self.since_the_backup().map_or(&self.says, |(says, _)| says).clone(), |at| asks(at).unwrap_or_default())
         }
         fn api(&self) -> by_handover::Api {
             if let Some(at) = &self.pipe {
@@ -6243,9 +6250,9 @@ mod tests {
         let handover = install::Preparing { version: "1.0.1".into(), handover: true, ..Default::default() };
         assert_eq!(kind(&runs("1.0.0"), says_the_word()), Some(handover.clone()));
 
-        // The supervisor: no answer, today's, or a word that is not `true`: nothing is chosen, whatever was before.
+        // The supervisor: no answer, one from before the word, or a word that is not `true`: nothing is chosen, whatever was before.
         let was = UpdateState { preparing: Some(handover.clone()), ..runs("1.0.0") };
-        for says in [serde_json::Value::Null, crate::supervisor::Supervisor::new(Default::default()).status(), serde_json::json!({ "homeVersion": "1.0.0", "restartThatFollows": "yes" })] {
+        for says in [serde_json::Value::Null, serde_json::json!({ "homeVersion": "1.0.0", "nightRestart": null }), serde_json::json!({ "homeVersion": "1.0.0", "restartThatFollows": "yes" })] {
             assert_eq!((kind(&runs("1.0.0"), says.clone()), kind(&was, says)), (None, None));
         }
 

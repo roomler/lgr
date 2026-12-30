@@ -93,9 +93,18 @@ fn nothing_is_stopped_where_anything_is_not_as_it_was() {
     assert!(w.asked().iter().all(|a| a == "gate"), "no backup is taken for it: {:?}", w.asked());
     assert!(error(&root).unwrap().contains("does not name"));
 
+    // What came during the backup: the version failed, the service started whole, or names the version before.
+    let whole = said(serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }), None);
+    for (says, names) in [(said(handed_over(), Some("its API exited 3 times")), NEW), (whole.clone(), NEW), (clean(), BEFORE)] {
+        let (_dir, root) = a_pair();
+        let w = Recorded { after_backup: Some((says, names.into())), ..waits(&root) };
+        assert_eq!(asks_once(&root, &w), (true, true));
+        never_stopped(&w);
+        assert_eq!(error(&root).is_some(), names == BEFORE);
+    }
+
     let mut young = clean();
     young["apiWatch"]["underWatch"] = true.into();
-    let whole = said(serde_json::json!({ "homeVersion": NEW, "apiVersion": NEW }), None);
     // A supervisor from before FR-20.140 judges nothing: never taken as clean.
     let mut older = clean();
     older["apiWatch"].as_object_mut().unwrap().remove("failed");
@@ -104,6 +113,20 @@ fn nothing_is_stopped_where_anything_is_not_as_it_was() {
         let w = Recorded { says, ..waits(&root) };
         assert_eq!(asks_once(&root, &w), (false, false));
         assert_eq!(w.asked(), Vec::<String>::new());
+    }
+}
+
+/// A try that failed is not made again by the next run within half an hour, whatever woke it: a day to count or a mark may, each
+/// minute, and each try is a backup. An older failure, another version's, and one of a clock set back since hold nothing.
+#[test]
+fn a_try_that_failed_is_not_made_again_by_the_next_run() {
+    let (now, half) = (install::now_secs(), 30 * 60);
+    for (version, at, again) in [(NEW, now - 60, false), (NEW, now - half - 1, true), ("1.0.2", now - 60, true), (NEW, now + 3 * half, true)] {
+        let (_dir, root) = a_pair();
+        let w = waits(&root);
+        install::LastAttempt { at, ..install::LastAttempt::failed(version, "no backup: the disk is full") }.save(&root).unwrap();
+        assert_eq!(asks_once(&root, &w).0, again, "{version} {}", at - now);
+        assert_eq!(w.asked().contains(&"backup".to_string()), again);
     }
 }
 

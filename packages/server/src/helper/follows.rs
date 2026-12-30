@@ -7,11 +7,14 @@
 //! bring the version before back.
 
 use super::*;
-use crate::restart_that_follows::{own_way_back, owed, Owed, OWN};
+use crate::restart_that_follows::{owed, Owed, OWN};
 
 /// How long a supervisor that goes on serving after the restart was asked is waited for: systemd's `--no-block` answers before
 /// the stop. A stop at work is waited for as long as one may take ([`LONGEST_STOP_SECS`]).
 const COMES: u64 = 60;
+/// A try that failed is not made again sooner. The supervisor wakes for it an hour apart, but a run may come of something else
+/// (a day to count, a mark), and each try is a backup.
+const FAILED_FOR: i64 = 30 * 60;
 
 /// What the server that runs owes, by its own status; and whether it may be made now: it served its clean minutes, and its
 /// supervisor has not failed it since.
@@ -32,6 +35,10 @@ pub(super) fn restart(root: &Root, version: &str, decided: &UpdateState, lock: L
     }
     if let Err(reason) = world.gate() {
         tracing::info!(version, %reason, "the restart that follows the handover waits: it is made at the next open gate, or by a restart of the service");
+        return Ok(false);
+    }
+    if install::LastAttempt::load(root).is_some_and(|a| a.version == version && a.error.is_some() && (0..FAILED_FOR).contains(&(install::now_secs() - a.at))) {
+        tracing::info!(version, "the restart that follows the handover was tried within the last half hour, and was not made: it waits for a later run");
         return Ok(false);
     }
     let not_made = |why: String| {
@@ -127,11 +134,11 @@ pub(super) fn mark_own_way_back(root: &Root, state: &UpdateState, world: &dyn Wo
     Ok(true)
 }
 
-/// And made, once its supervisor says the version ran clean.
+/// And made, once its supervisor says the version ran clean. ⚠ A person's mark never is: nothing is [`owed`] beside it.
 pub(super) fn own_way_back_made(root: &Root, mark: &install::GoingBack, tried: &mut bool, world: &dyn World) -> Result<bool> {
     let lock = Lock::take(root, Duration::from_secs(300))?;
     let state = UpdateState::load(root)?;
-    if !own_way_back(mark, &mark.left, &mark.to) || state.going_back.as_ref() != Some(mark) {
+    if state.going_back.as_ref() != Some(mark) {
         return Ok(false);
     }
     restart(root, &mark.to, &state, lock, tried, world)

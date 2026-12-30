@@ -100,6 +100,7 @@ The restart that follows (FR-20.146: when, `restart_that_follows.rs`; made, `hel
   the run ends on its word.
 - ⚠ **While it is owed no offer is looked at**, and the gate asks for no desktop app: a newer version cannot come first, and what
   it needs would hold the restart it waits for.
+- ⚠ **A try that failed is not made again for half an hour** (`follows.rs#FAILED_FOR`), whatever wakes the run: each is a backup.
 - **A window counts whatever shut the gate** (`UPDATE_AUTO=off`, a task, a lost restart), under a name of its own: nothing else says
   that a version stays unconfirmed. ⚠ `UPDATE_AUTO=off` makes no restart by itself, for replaced libraries neither.
 - ⚠ **The night's restart asks the helper, never in place** (`night_restart.rs#Decision::AskTheHelper`), at its own gate, once a night.
