@@ -33,6 +33,8 @@
  * modes. `applyRestore` will not act on a bundle this process has not inspected.
  */
 
+import { errorWords } from '../duplicate-words.js'
+import { administratorIsLeft, hasAdministrator } from '../access/role.service.js'
 import { planPersonalDataRestore } from '../personal-data/restore.js'
 import { join, resolve, sep } from 'node:path'
 import { rm, stat } from 'node:fs/promises'
@@ -801,6 +803,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
       })
     }
 
+    const administered = opts.mode === 'replace' && await hasAdministrator(orgId)
     const how = { bounded: !!opts.bounded, untrusted }
     for (const name of rows.names()) {
       // FR-13.26 P2 (a bounded restore's kept sections) and #1411 mend 2 (an untrusted bundle's credentials): not written.
@@ -890,6 +893,10 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
       results.push(replacing
         ? { name, inBundle: read, inLive: inserted, missing: 0, differing: 0, inserted, deleted, skipped: read - inserted }
         : { name, inBundle: read, inLive, missing, differing: 0, inserted, deleted: 0, skipped: read - missing })
+    }
+    // #1835: a Replace writes the people and the roles whole. One that leaves nobody to manage the org is undone.
+    if (administered && !(await administratorIsLeft(orgId))) {
+      throw Object.assign(new Error('This backup holds no active Administrator, and the organisation would be left without one'), { code: 'restore_no_administrator' })
     }
     results.sort((a, b) => a.name.localeCompare(b.name))
     personalData.finished(String(orgId))
@@ -993,7 +1000,7 @@ async function restoreInTurn({ orgId, opts, started, resolved, row, actualSha }:
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: asKept({
         status: rolledBack ? 'rolled_back' : 'failed',
-        error: e?.message || 'restore failed',
+        error: e ? errorWords(e) : 'restore failed',
         rolledBack,
         rollbackDetail: rollbackDetail || undefined,
         warnings,

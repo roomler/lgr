@@ -5,9 +5,10 @@ import { APP_IDS } from 'config/constants'
 import { logger } from 'services/logger'
 import { asBodyRefusal, bodyRefusal } from './lib/request-bodies.js'
 import { posRedirect } from './lib/pos-redirect.js'
-import { errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
+import { duplicateCode, errorRef, schemaRejection, serverErrorMessage } from './lib/server-error.js'
 import { personalDataLockedBody } from './lib/personal-data-answer.js'
 import { isQueryTimeout } from 'db/plugins/query-time-limit'
+import { isNameTaken, nameTaken } from 'services/biz/taken-name'
 
 /**
  * Serving the built SPAs from the API process: their files, and their shell for every browser
@@ -328,10 +329,22 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
     }
     // S-12: the whole error goes to the log under a reference; the caller gets the reference and
     // only what `serverErrorMessage` lets through (`lib/server-error.ts`).
-    const ref = errorRef()
-    logger.error({ err, ref, method: request.method, path: pathOf(request) }, String(err?.message || 'Request failed'))
-    set.status = 500
-    return { message: serverErrorMessage(err, ref), ref }
+    const unexpected = () => {
+      const ref = errorRef()
+      logger.error({ err, ref, method: request.method, path: pathOf(request) }, String(err?.message || 'Request failed'))
+      set.status = 500
+      return { message: serverErrorMessage(err, ref), ref, ...duplicateCode(err) }
+    }
+    // #1805: a name, a code or a number another row of the list holds, a deleted one too: a 409 in words. Who holds it
+    // is read, so this branch alone answers with a promise.
+    if (isNameTaken(err)) {
+      return nameTaken(err).then((taken) => {
+        if (!taken) return unexpected()
+        set.status = 409
+        return taken
+      })
+    }
+    return unexpected()
   }
 }
 

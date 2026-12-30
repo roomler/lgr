@@ -66,12 +66,13 @@ export async function cameSince(orgId: string, warehouseId: unknown, from: Map<s
 
 /**
  * Goods that came in at a cost somebody stated. Not a sale taken back or a correction, which come in at the average; nor an
- * imported line that kept it; nor what was undone, or undoes. ⚠ A bill's says what it charges, its average's figure or not.
+ * imported line that kept it; nor what was undone, or undoes. ⚠ A bill's says what it charges, and a receipt's by hand what a
+ * person typed, its average's figure or not.
  */
 function statesCost(m: any, l: any): boolean {
   const cost = Number(l.resolvedUnitCost ?? l.unitCost)
   if (!m.toWarehouseId || m.reversalOf || m.reversedBy || !(cost > 0) || !['receipt', 'transfer', 'production_in'].includes(m.type)) return false
-  return !(l.levelBefore && !l.documentCost && !m.invoiceId && Math.abs(cost - Number(l.levelBefore.avgCost)) < EPS)
+  return !(l.levelBefore && !l.levelBefore.byHand && !l.documentCost && !m.invoiceId && Math.abs(cost - Number(l.levelBefore.avgCost)) < EPS)
 }
 
 /** The levels of these articles in a warehouse; 0 at 0 where there is none. */
@@ -83,7 +84,7 @@ export async function levelsOf(orgId: string, productIds: Iterable<string>, ware
   return out
 }
 
-export const setAverage = (orgId: string, productId: string, warehouseId: unknown, avgCost: number, session: ClientSession) =>
+export const setAverage = (orgId: string, productId: string, warehouseId: unknown, avgCost: number, session?: ClientSession) =>
   StockLevel.updateOne({ orgId, productId, warehouseId }, { $set: { avgCost } }, { session })
 
 /**

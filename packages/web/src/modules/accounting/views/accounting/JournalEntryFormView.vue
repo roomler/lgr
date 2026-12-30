@@ -171,6 +171,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { isAsBooked } from 'config/journal-header'
 import { useAppStore } from '../../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import { checkForm } from 'ui-shared/composables/check-form'
 import { useAccountingStore, type JournalEntryDetail } from '../../store/accounting.store'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -345,7 +346,7 @@ function buildPayload() {
  * refused header field opens the card it is in.
  */
 async function validForm(): Promise<boolean> {
-  const { valid } = await formRef.value.validate()
+  const { valid } = await checkForm(formRef.value)
   const headerValid = !docCard.value?.problemCount
   if (!headerValid) docCard.value?.open()
   return valid && headerValid

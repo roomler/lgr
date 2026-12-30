@@ -20,8 +20,14 @@ const around = (date: unknown): Record<string, unknown> => {
   const at = new Date(date as string).getTime()
   return Number.isFinite(at) ? { date: { $gte: new Date(at - DAYS * 86_400_000), $lte: new Date(at + DAYS * 86_400_000) } } : {}
 }
+const MARKS = `(?:${['doc', 'reconcile', 'docdelete', ...Object.values(MOVEMENT_MARKER_PREFIX)].join('|')}):`
 /** A mark of an import, of any kind, in a note: whatever carries one was not entered by hand. */
-const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])(?:${['doc', 'reconcile', 'docdelete', ...Object.values(MOVEMENT_MARKER_PREFIX)].join('|')}):`, 'u')
+export const MARKED = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${MARKS}`, 'u')
+/**
+ * #1828: most of those, for the query to leave out: a mark at the start of the note or behind a plain sign, as every import writes it.
+ * ⚠ ASCII alone, so that the database reads it as the code does: what is a letter is the code's to say (`MARKED`), of the few that are left.
+ */
+export const NOT_MARKED_PLAINLY = { $not: { $regex: `(?:^|[\\x00-/:-@\\[-^\`{-\\x7f])${MARKS}` } }
 const DELIVERY = `${MOVEMENT_MARKER_PREFIX.goods_receipt}:`
 const STANDS = { type: 'receipt', status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null }
 
@@ -73,7 +79,7 @@ export async function goodsByOther(orgId: string, movements: MappedMovement[], b
     const into = comesIn(of), need = new Map<string, number>(byArticle(of.lines.filter((l: any) => l.productId)).lines.map(l => [l.productId, l.quantity]))
     if (!need.size) continue
     const type = { $in: ['adjustment', 'transfer', into ? 'receipt' : 'dispatch'] }
-    const found: any[] = (await StockMovement.find({ orgId, type, status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null, createdAt: { $gte: since }, 'lines.productId': { $in: [...need.keys()] }, _id: { $nin: own.another ?? [] } }).sort({ _id: 1 }).lean())
+    const found: any[] = (await StockMovement.find({ orgId, type, status: { $ne: 'cancelled' }, reversedBy: null, reversalOf: null, createdAt: { $gte: since }, notes: NOT_MARKED_PLAINLY, 'lines.productId': { $in: [...need.keys()] }, _id: { $nin: own.another ?? [] } }).sort({ _id: 1 }).lean())
       .filter((m: any) => !MARKED.test(String(m.notes ?? '')))
     // What a voided document moved was moved back. Nor is a sale this paper: what it took, or what of it came back.
     const invoices = new Map((await Invoice.find({ orgId, _id: { $in: found.map(m => m.invoiceId).filter(Boolean) } }, { status: 1, direction: 1 }).lean()).map((i: any) => [String(i._id), i]))

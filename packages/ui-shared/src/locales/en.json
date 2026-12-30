@@ -594,6 +594,13 @@
     "tillUpdating": "This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.",
     "tillUpdateWaits": "This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",
+    "duplicateRecord": "Not saved: another record already has the same value.",
+    "duplicateRecordOf": "Not saved: another record already has the same value ({fields}).",
+    "nameTaken": {
+      "other": "\"{value}\" is already used by another record in {list}. Choose another one.",
+      "deleted": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one.",
+      "deletedBack": "\"{value}\" is already used by a deleted or inactive record in {list}. Choose another one, or open that record and make it active again."
+    },
     "noSuchRecord": "Not found: this address names no record. The link it came from may have had none.",
     "apply": "Apply"
   },
@@ -1536,6 +1543,7 @@
     "addressProvenHint": "This person has confirmed their email; they set their own password, and their email is theirs to change. Send them a reset link instead.",
     "sendResetLink": "Send a reset link",
     "resetLinkSent": "We sent them a link to choose a new password.",
+    "lastAdministrator": "This is the last active Administrator of the organization. Give another person the Administrator role first.",
     "ownAddressHint": "Your own email address and password are changed on your account page: a new address is confirmed by a code mailed to it.",
     "identityExists": "{email} already has an LGR account. Invite them to this organization instead.",
     "inviteInstead": "Send an invitation instead",
@@ -5802,6 +5810,7 @@
       "commitSelected": "Commit {n}",
       "reused": "cached",
       "commitDone": "Booked {n} document | Booked {n} documents",
+      "allowToImport": "Not imported: the booking this file lost to was voided or changed since. If it is to be booked, tick only this file and “Allow duplicates”, and import it.",
       "commitPartial": "Committed {ok}, {fail} failed",
       "parsed": "read directly",
       "parsedHint": "Read from the document layout — no model call",
@@ -6357,6 +6366,7 @@
       "restore_stopped_before": "The restore stopped before it changed anything, because the server stopped. Inspect the bundle and restore it again.",
       "restore_way_back_failed": "The restore did not complete, and putting the data back from the safety copy failed too: the organisation’s data is incomplete. Inspect the bundle and restore it again, the same way as before. The data from before the restore is in the safety copy {file}.",
       "restore_incomplete": "The data was restored, but not all of the files came. Restore the same backup again with its files, or go back to the safety copy {file}.",
+      "restore_no_administrator": "This backup holds no active Administrator, so the organisation would be left without one. The data was put back as it was before the restore. Choose another backup.",
       "restore_running": "Another restore of this organisation is working right now. Nothing was changed. Wait until it has ended, then inspect the bundle again.",
       "restore_files_no_room": "The files of this backup need {need} on the server's disk. {free} are free, and {floor} have to stay free for the database. Nothing was changed. Free at least {more}, or restore without the files.",
       "restore_in_line": "An inspection or a restore of this organisation is working or waiting its turn already. Nothing was changed. Wait until it has ended.",
@@ -7995,6 +8005,7 @@
     "changes": "{n} to change",
     "tiersFollow": "In {n} articles the price slots that follow the purchase price move with it, as in the product form.",
     "newCategories": "Categories it creates ({n}):",
+    "deletedCategories": "Deleted categories the articles go into; they stay deleted ({n}):",
     "unknownColumns": "Columns it does not read: {list}",
     "field": {
       "quantity": "Quantity per warehouse"

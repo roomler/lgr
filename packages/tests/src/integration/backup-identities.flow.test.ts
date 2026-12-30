@@ -556,6 +556,8 @@ describe('#1411 mend 5 (N6): an untrusted restore leaves every live membership a
       sections.set('Role', sections.get('Role')!.map(r => (String(r._id) === rewritten ? { ...r, all: true, name: 'Everything' } : r)))
     })
 
+    // An Administrator left since: the row counts it, and what the role lets its members do is the same (#1835).
+    expect((await Role.updateMany({ _id: { $ne: rewritten } }, { $inc: { adminChanges: 1 } })).modifiedCount).toBeGreaterThan(0)
     const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
     expect(inspection.admits.changedRoles).toEqual([{ id: rewritten, name: 'Everything' }])
     expect(inspection.warnings.join(' ')).toContain('a replace rewrites 1 of its roles (Everything)')

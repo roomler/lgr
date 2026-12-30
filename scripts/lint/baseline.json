@@ -123,7 +123,7 @@
     "lgr/no-as-any": 1
   },
   "packages/api/src/controllers/user.controller.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/api/src/files/controllers/file.controller.ts": {
     "lgr/no-as-any": 10
@@ -285,7 +285,7 @@
     "lgr/no-as-any": 8
   },
   "packages/api/src/warehouse/controllers/warehouse.controller.ts": {
-    "lgr/no-as-any": 15
+    "lgr/no-as-any": 11
   },
   "packages/api/src/warehouse/lib/movement-email.ts": {
     "lgr/no-as-any": 1
