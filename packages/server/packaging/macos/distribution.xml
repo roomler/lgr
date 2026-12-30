@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>LGR Server</title>
+  <!-- Apple silicon and macOS 13 (FR-20.13): what every program of the home is built for. The Installer says so
+       itself and installs nothing; scripts/preinstall checks the rest of the machine. -->
+  <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
+  <volume-check><allowed-os-versions><os-version min="13.0"/></allowed-os-versions></volume-check>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <choices-outline><line choice="default"/></choices-outline>
+  <choice id="default" title="LGR Server"><pkg-ref id="ai.lgrai.server"/></choice>
+  <pkg-ref id="ai.lgrai.server" version="@VERSION@" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>

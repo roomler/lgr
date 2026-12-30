@@ -1,0 +1,51 @@
+{
+  "about": "FR-20 B27: the faces LGR's documents print in on a Mac, in <home>/fonts/, installed by the .pkg in /Library/Fonts/LGR Server/. The same families and versions Ubuntu 22.04 and 24.04 give the .deb (fonts-dejavu-core 2.37, fonts-liberation 2.1.5). Neither project publishes a checksum: each sha256 is of the archive its own release page serves, taken on 2026-12-29. scripts/fetch-fonts.ts refuses anything else.",
+  "families": [
+    {
+      "name": "dejavu",
+      "version": "2.37",
+      "licence": "Bitstream-Vera AND LicenseRef-Arev AND LicenseRef-DejaVu-PublicDomain",
+      "url": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2",
+      "sha256": "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7",
+      "files": [
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Bold.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Oblique.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSans-BoldOblique.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono-Bold.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSerif.ttf",
+        "dejavu-fonts-ttf-2.37/ttf/DejaVuSerif-Bold.ttf"
+      ],
+      "licences": [
+        "dejavu-fonts-ttf-2.37/LICENSE",
+        "dejavu-fonts-ttf-2.37/AUTHORS"
+      ]
+    },
+    {
+      "name": "liberation",
+      "version": "2.1.5",
+      "licence": "OFL-1.1",
+      "url": "https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz",
+      "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0",
+      "files": [
+        "liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSans-Bold.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSans-Italic.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSans-BoldItalic.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSerif-Bold.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSerif-Italic.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationSerif-BoldItalic.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationMono-Regular.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationMono-Bold.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationMono-Italic.ttf",
+        "liberation-fonts-ttf-2.1.5/LiberationMono-BoldItalic.ttf"
+      ],
+      "licences": [
+        "liberation-fonts-ttf-2.1.5/LICENSE",
+        "liberation-fonts-ttf-2.1.5/AUTHORS"
+      ]
+    }
+  ]
+}

@@ -956,7 +956,12 @@ The node key stays in `keys/node.key`, sealed as on Windows: with a secret in th
 and binds to the service's user id, so no other user is handed it, whatever program asks (`keychain.rs`). An update reads it whether
 it is signed or not. A real signing identity would shut out another program of the service's own user too.
 
-Not there yet: the package and its signature (B27), the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
+The package (FR-20.148) is a `.pkg` for Apple silicon. It carries the bootstrap and the update bundle, as the MSI and the .deb do, and
+the two faces the documents print in. Its script lets the supervisor do the rest: the version, the account, the folders, the secret and
+the LaunchDaemons. Every program in it is signed with the publisher's Developer ID, Bun and `mongod` with their vendors', and Apple
+notarises the package.
+
+Not there yet: lgrai.app's offer of an update to a Mac and the lane that takes one (B28), the system's proxy, and what is Linux's or Windows's alone: the address check, the night's restart, a second API at a switch.
 
 ## Licences (FR-20.55)
 

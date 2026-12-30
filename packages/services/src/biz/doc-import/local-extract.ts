@@ -31,9 +31,18 @@ export interface LocalTools {
   tesseract: string
 }
 
+/**
+ * FR-20 B27: what the tools of a Mac's home are told, since the paths compiled into them are their build machine's:
+ * where tesseract's data and the fonts' configuration are. Nothing for any other tools: these two are only there.
+ */
+export function toolsEnv(dir = (process.env.LGR_PDF_TOOLS_DIR || '').trim()): NodeJS.ProcessEnv | undefined {
+  const [tessdata, fonts] = [join(dir, 'share', 'tessdata'), join(dir, 'etc', 'fonts.conf')]
+  return dir && existsSync(tessdata) && existsSync(fonts) ? { ...process.env, TESSDATA_PREFIX: tessdata, FONTCONFIG_FILE: fonts } : undefined
+}
+
 function run(file: string, args: string[], timeout = TOOL_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { encoding: 'utf-8', maxBuffer: BIG, timeout, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(file, args, { encoding: 'utf-8', maxBuffer: BIG, timeout, windowsHide: true, env: toolsEnv() }, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stderr }))
       // On Windows both write CRLF: the same text as on Linux and on the cloud, or it would parse differently.
       else resolve(process.platform === 'win32' ? stdout.replaceAll('\r\n', '\n') : stdout)

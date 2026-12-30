@@ -17,16 +17,17 @@ on GHCR too).
 
 ## What the machine needs (FR-20.13)
 
-- **CPU:** x86-64 with **AVX**, or ARMv8.2-A: MongoDB 5.0 and later will not start without it. Old
+- **A Mac:** macOS 13 or later on Apple silicon (M1 and later). There is no package for an Intel Mac.
+- **CPU:** x86-64 with **AVX**, or ARMv8.2-A (every Apple silicon Mac has it): MongoDB 5.0 and later will not start without it. Old
   Celeron and Atom shop PCs, and the Raspberry Pi 4, do not have it.
 - **Memory:** a machine with at least **4 GB** of RAM. The OS never reports all of it (firmware, an
   integrated GPU and the kernel keep some), so the check asks for 3.25 GB usable.
 - **Disk:** **20 GB** free where the data goes, on a **local, fixed disk**: never a network share,
   a removable drive, a RAM disk, tmpfs, or a container's own layer (a container's data is a volume).
 
-**The MSI and the .deb check before they install anything**, and on a machine that falls short they
+**The MSI, the .deb and the .pkg check before they install anything**, and on a machine that falls short they
 install nothing and say why: the MSI in a message box (and in its log, `msiexec /l*v`), the .deb on
-apt's output. Only on a first install: an upgrade is never refused. The tarball does not check;
+apt's output, the .pkg in `/var/log/install.log`. Only on a first install: an upgrade is never refused. The tarball does not check;
 `lgr-server preflight` says what the machine has.
 
 The service checks again at every start. It refuses to start only without AVX, without the VC++
@@ -82,6 +83,9 @@ runs it.
 - **Windows:** the MSI and `lgr-server.exe` inside it are signed by **G ROX LTD** (roomler's
   identity). In PowerShell: `Get-AuthenticodeSignature .\lgr-server-<v>-x86_64-pc-windows-msvc.msi`
   says `Valid`, and its signer is `CN=G ROX LTD`.
+- **macOS:** the `.pkg` is signed by **G ROX EOOD** (team `4TG7586MY5`) and notarised by Apple.
+  `spctl --assess --type install --verbose=4 lgr-server-<v>-aarch64-apple-darwin.pkg` says `accepted` and
+  `source=Notarized Developer ID`.
 - **Any asset:** the `.asc` verifies against roomler's release key:
   ```bash
   curl -fsSL https://github.com/roomler/roomler-ai/releases/latest/download/roomler-release-pubkey.asc | gpg --import
@@ -163,6 +167,46 @@ start the server prints a test page with the browser, and `logs/lgr-server.log` 
 print and, if not, why. ⚠ An update the helper installs runs no package script, so a master installed
 from an older `.deb` gets the profile only with an `apt install` of a newer one; until then
 `PDF_CHROME_NO_SANDBOX=1` in [`config/api.env`](#settings-configapienv) prints without the sandbox.
+
+## macOS
+
+```bash
+sudo installer -pkg lgr-server-<v>-aarch64-apple-darwin.pkg -target /
+sudo launchctl enable system/ai.lgrai.server
+sudo lgr-server service install
+```
+
+The first line can be a double click on the package. It never starts, stops or restarts the server, on install or on upgrade, as on
+Linux; the other two lines are the first start, and only then does the server start with the machine. The package:
+- installs the version it carries into `/opt/lgr-server/versions/<v>/`, with `/opt/lgr-server/current` pointing at it (see
+  [Versions](#versions-and-updates)), and the command `lgr-server`;
+- creates the hidden account `_lgrserver`, and the data's folder `/Library/Application Support/LGR`;
+- keeps a secret for the server's key in the System keychain, which only that account may read;
+- registers the LaunchDaemons `ai.lgrai.server` and `ai.lgrai.server.update` (the update helper);
+- installs DejaVu and Liberation, the faces the printed documents use, for the whole Mac, in `/Library/Fonts/LGR Server/`;
+- carries poppler and tesseract (with Bulgarian), as on Windows.
+
+Run it **before** `lgr-server setup-token`, which needs the account.
+
+After an upgrade the new version runs from the service's next start. When it suits the shop:
+`sudo launchctl kill SIGTERM system/ai.lgrai.server` (launchd starts it again at once). The update helper waits for that start,
+watches it, and goes back to the version before if it does not run.
+
+macOS removes no package by itself:
+
+```bash
+sudo /opt/lgr-server/installer/uninstall.sh            # keeps the data, and the account that owns it
+sudo /opt/lgr-server/installer/uninstall.sh --purge    # deletes the data, the secret and the account too
+```
+
+⚠ **When the install says that the secret is "bound to another user id"**, the account was deleted and made again under another
+number. The server cannot open its key, so its link to lgrai.app stays down. If the data still belongs to the old number, the database
+cannot open its files either and the server does not sell. As an administrator, with the server stopped:
+
+1. `sudo chown -R _lgrserver:_lgrserver "/Library/Application Support/LGR"`
+2. `sudo security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain`
+3. `sudo mv "/Library/Application Support/LGR/keys/node.key" /var/root/`
+4. `sudo lgr-server service install`, then register the server with lgrai.app again.
 
 ## The tarball
 
@@ -735,6 +779,8 @@ how many files and bytes it holds, which is how an install knows it is complete.
   On Windows, also the VC++ runtime `mongod` links. No redistributable is installed system-wide,
   and the preflight's `vc-runtime` check looks here before System32.
 - `chrome/`: `chrome-headless-shell`, pinned by `packages/server/pdf-browser.lock.json`.
+- `tools/`: on Windows and macOS, poppler and tesseract, pinned by `packages/server/pdf-tools.lock.json` and
+  `pdf-tools-macos.lock.json`. `fonts/`: on macOS, the faces the package installs, pinned by `fonts.lock.json`.
 - `package/`: the API and its apps (`bun run build:server`).
 - `licences/`: MongoDB Community Server's SSPL, its notices, and `SOURCE.txt` (the binaries are
   unmodified; their source is the `r<version>` tag of github.com/mongodb/mongo).

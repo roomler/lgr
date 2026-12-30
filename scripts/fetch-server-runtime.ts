@@ -6,7 +6,7 @@
  *
  *   bun scripts/fetch-server-runtime.ts --target windows-x64 --out <home>
  *
- * `--target` is `windows-x64`, `linux-x64` or `linux-arm64`. `--cache <dir>` keeps the archives
+ * `--target` is `windows-x64`, `linux-x64`, `linux-arm64` or `macos-arm64`. `--cache <dir>` keeps the archives
  * between runs (default `~/.cache/lgr-server-runtime`).
  *
  * ⚠ An archive is used only when its sha256 is the one pinned, and the lock pins the vendor's own
@@ -20,7 +20,7 @@ import { basename, join, resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dir, '..')
 export const RUNTIME_LOCK = join(ROOT, 'packages', 'server', 'runtime.lock.json')
-export const TARGETS = ['windows-x64', 'linux-x64', 'linux-arm64'] as const
+export const TARGETS = ['windows-x64', 'linux-x64', 'linux-arm64', 'macos-arm64'] as const
 export type Target = (typeof TARGETS)[number]
 
 interface Pinned { url: string; sha256: string; path: string; licences?: string[] }

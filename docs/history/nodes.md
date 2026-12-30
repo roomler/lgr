@@ -7,6 +7,26 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The macOS server's package (2026-12-30, FR-20.148, B27, #1066)
+
+**The requirement (FR-20.148):** a server release carries a package for Apple silicon beside those for Windows and Linux: every program
+in it pinned by checksum, signed, and notarised by Apple. A Mac installs it with no override. It starts nothing by itself, and removing
+it keeps the data unless a person asks otherwise.
+
+- The home of a Mac by the scripts of the other two: Bun, `mongod` 7.0.30 and the PDF browser from their vendors, poppler and tesseract
+  from conda-forge in the versions the Windows server has, and DejaVu and Liberation, which a .deb takes from its distribution.
+- The tools' programs and libraries are read as they are fetched (`lib/macho.ts`): each library they load is there or the system's, and
+  each runs on macOS 13. On conda's build machine they knew where their data was; `local-extract.ts#toolsEnv` tells them now.
+- The first draft made the account, the folders and a LaunchDaemon in the package's script. The supervisor makes them since B26, so the
+  script is three commands: disabled on a first install, the version installed, the service registered and not started.
+- `macos` in `server-release.yml` builds, signs, notarises and staples. `macos-test`, on another Mac that knows no secret, installs the
+  package with nothing started, starts it as the guide says, upgrades it under a server that runs with no update helper beside it,
+  removes it with the data kept, and removes it with the data.
+- The first run on a Mac found two things. The sources of five tools could be read by root alone. And a page without its Helvetica was
+  painted with the Mac's own, in which tesseract read an invoice's number as two: the home's Liberation stands for it now.
+- A release's dispatch can leave the Mac out (`macos` off): what the other two carry is then what it was.
+- **Not yet seen**: a real signature and Apple's answer, which only the first rehearsal on master gives.
+
 ## systemd's bus away at a restart and in a watch, and the next run of a killed helper (2026-12-30, FR-20.146, B54, the last mends, #1285)
 
 - **With the bus away the refused restart was asked for again every 15 seconds, with no gate** (nine times in 130 seconds on a bench, while
