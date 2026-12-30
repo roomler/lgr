@@ -138,12 +138,15 @@ pub enum Left {
     CarriesOn(&'static str),
 }
 
+/// ⚠ A file's version has no `-rc.1`.
+pub fn core(v: &str) -> &str {
+    v.split(['-', '+']).next().unwrap_or_default()
+}
+
 /// `on_disk`: the version of the installed program, `None` when it is not there or cannot be read. `refused`: the one this
 /// till went back from. `started`: this question's program was started once already. ⚠ Never twice, or a program whose
 /// version reads otherwise than it says itself is started for ever.
 pub fn left(running: &str, on_disk: Option<&str>, refused: &str, started: bool) -> Left {
-    // A file's version has no `-rc.1`.
-    let core = |v: &str| v.split(['-', '+']).next().unwrap_or_default().to_string();
     match on_disk {
         None => Left::CarriesOn("no program that can be read is installed"),
         Some(v) if core(v) == core(running) => Left::CarriesOn("the installed version is the one that runs"),
@@ -402,6 +405,11 @@ mod here {
             }
         });
         saved?;
+        match leave_for(app, program)? {}
+    }
+
+    /// `program` is started and waits for this shell, which leaves. ⚠ Returns only an error: this shell is the till then.
+    pub fn leave_for(app: &tauri::AppHandle, program: &Path) -> Result<std::convert::Infallible, String> {
         let args = arguments(std::env::args().skip(1), std::process::id());
         let mut child = std::process::Command::new(program).args(args).spawn().map_err(|e| e.to_string())?;
         // It waits for this one's end, so one that has ended by now never began.
@@ -413,6 +421,16 @@ mod here {
         crate::prepare_exit(app);
         std::process::exit(0);
     }
+}
+
+/// This very program again, and this shell leaves for it.
+#[cfg(windows)]
+pub fn start_again(app: &tauri::AppHandle) -> Result<std::convert::Infallible, String> {
+    here::leave_for(app, &std::env::current_exe().map_err(|e| e.to_string())?)
+}
+#[cfg(not(windows))]
+pub fn start_again(_: &tauri::AppHandle) -> Result<std::convert::Infallible, String> {
+    Err("no_way_back_here".into())
 }
 
 #[cfg(test)]

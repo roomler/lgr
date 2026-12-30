@@ -499,7 +499,7 @@ fn started() -> TurnState {
 /// newer version that was fetched and waits, until the verdict.
 #[test]
 fn the_version_before_stays_the_way_back_until_the_verdict() {
-    let env = StartEnv { may_self_install: true, can_roll_back: true };
+    let env = StartEnv { may_self_install: true, can_roll_back: true, beside: false };
     let mut s = UpdateState { last_known_good: "1.0.0".into(), ..Default::default() };
     s.begin_attempt("1.0.0", "1.1.0");
     s.on_start("1.1.0", env, |_| Ok(()), T0);
@@ -829,7 +829,7 @@ fn three_sales_unanswered_within_the_hour_send_a_bad_version_back() {
 /// S3: a version that never reaches its page keeps the count of its own starts, whatever is offered.
 #[test]
 fn a_version_without_its_page_goes_back_at_its_third_start_with_a_newer_one_waiting() {
-    let env = StartEnv { may_self_install: true, can_roll_back: true };
+    let env = StartEnv { may_self_install: true, can_roll_back: true, beside: false };
     let tried = || {
         let mut s = UpdateState { last_known_good: "1.0.0".into(), ..Default::default() };
         s.begin_attempt("1.0.0", "1.1.0");
@@ -902,7 +902,7 @@ fn a_version_installed_again_after_a_way_back_is_checked_anew() {
 /// what works now, so the installer of the version before stays, and the way back is asked for again.
 #[test]
 fn a_way_back_that_did_not_take_proves_nothing() {
-    let env = StartEnv { may_self_install: true, can_roll_back: true };
+    let env = StartEnv { may_self_install: true, can_roll_back: true, beside: false };
     let mut u = UpdateState { last_known_good: "1.0.0".into(), ..Default::default() };
     u.begin_attempt("1.0.0", "1.1.0");
     assert_eq!(u.on_start("1.1.0", env, |_| Ok(()), T0), Guard::Trial(1));

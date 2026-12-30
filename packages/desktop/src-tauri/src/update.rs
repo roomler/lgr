@@ -851,6 +851,9 @@ pub enum Guard {
     /// The crash loop's limit, and nothing here can put the last good version back: start as
     /// usual (it may well fail again) and report it.
     ReportOnly { reason: &'static str, starts: u32 },
+    /// FR-20 B59: the version kept beside this one is started, and this one leaves. `first`: this start went back from
+    /// it; every later one only passes through.
+    Beside { fallback: String, starts: u32, first: bool },
 }
 
 /// What the start guard may do on this machine (lgr#999).
@@ -860,6 +863,8 @@ pub struct StartEnv {
     pub may_self_install: bool,
     /// This platform's installer can be re-run with no question, per user: Windows' NSIS only.
     pub can_roll_back: bool,
+    /// The version before is kept beside the installed one, and is started (`beside.rs`): Windows, per machine.
+    pub beside: bool,
 }
 
 /// Why a kept installer cannot be run (lgr#999).
@@ -972,6 +977,10 @@ impl UpdateState {
         kept: impl FnOnce(&str) -> Result<(), KeptError>,
         now: i64,
     ) -> Guard {
+        // ⚠ Before anything is counted: a version gone back from is no start on trial, however often it is opened.
+        if env.beside && self.refuses(running) && is_upgrade(&self.last_known_good, running) {
+            return self.goes_beside(running, kept, now);
+        }
         if !same_version(&self.attempting, running) {
             if self.rollback_handed_over && same_version(&self.last_known_good, running) {
                 // The kept installer put the last good version back. It counts nothing: it is proven.
@@ -1001,6 +1010,10 @@ impl UpdateState {
         }
         self.rollback_reported = true;
 
+        if env.beside {
+            self.rollback_reported = false;
+            return self.goes_beside(running, kept, now);
+        }
         if !env.may_self_install {
             // ⚠ Never elevate: a per-machine install reports, and whoever manages it reinstalls.
             return self.report_only(running, recovery_reason::MANAGED, starts, now);
@@ -1028,6 +1041,42 @@ impl UpdateState {
                 self.report_only(running, recovery_reason::KEPT_INSTALLER_INVALID, starts, now)
             }
         }
+    }
+
+    /// The version beside this one, when it is the last good one and proven; else this one starts, and the hub is told
+    /// why once. ⚠ Looked at again at every start: a check that only took too long is no answer for good.
+    fn goes_beside(&mut self, running: &str, kept: impl FnOnce(&str) -> Result<(), KeptError>, now: i64) -> Guard {
+        let (fallback, starts) = (self.last_known_good.clone(), self.consecutive_failed_starts);
+        let reason = match kept(&fallback) {
+            Ok(()) => {
+                let first = !self.refuses(running);
+                if first {
+                    self.refused = running.to_string();
+                    self.rollback_handed_over = true;
+                    self.report = Some(RecoveryReport {
+                        kind: RecoveryKind::RolledBack,
+                        version: running.to_string(),
+                        fallback: fallback.clone(),
+                        failed_starts: starts,
+                        reason: String::new(),
+                        at: now,
+                    });
+                }
+                return Guard::Beside { fallback, starts, first };
+            }
+            Err(KeptError::Missing) => recovery_reason::NO_ROLLBACK_KEPT,
+            Err(KeptError::Invalid(_)) => recovery_reason::KEPT_INSTALLER_INVALID,
+        };
+        self.rollback_handed_over = false;
+        if !same_version(&self.attempting, running) {
+            self.attempting = running.to_string();
+            self.consecutive_failed_starts = 0;
+            self.rollback_reported = false;
+        }
+        if std::mem::replace(&mut self.rollback_reported, true) {
+            return Guard::Trial(starts);
+        }
+        self.report_only(running, reason, starts, now)
     }
 
     fn report_only(&mut self, running: &str, reason: &'static str, starts: u32, now: i64) -> Guard {
@@ -3608,8 +3657,8 @@ mod tests {
     // ---- lgr#999: a crash-looping build goes back to its last known good ----
 
     /// A per-user Windows install: the one place the kept installer is re-run.
-    const PER_USER: StartEnv = StartEnv { may_self_install: true, can_roll_back: true };
-    const MANAGED: StartEnv = StartEnv { may_self_install: false, can_roll_back: true };
+    const PER_USER: StartEnv = StartEnv { may_self_install: true, can_roll_back: true, beside: false };
+    const MANAGED: StartEnv = StartEnv { may_self_install: false, can_roll_back: true, beside: false };
 
     fn kept_ok(_: &str) -> Result<(), KeptError> {
         Ok(())
@@ -3774,10 +3823,57 @@ mod tests {
         assert_eq!(s.report.as_ref().map(|r| r.reason.as_str()), Some("managed"));
     }
 
+    const BESIDE: StartEnv = StartEnv { may_self_install: false, can_roll_back: true, beside: true };
+
+    #[test]
+    fn a_per_machine_build_goes_to_the_version_beside_it_at_the_limit_and_at_every_later_start() {
+        let kept = |v: &str| {
+            assert_eq!(v, "1.0.0");
+            Ok(())
+        };
+        let mut s = trying_1_1_0();
+        assert_eq!(s.on_start("1.1.0", BESIDE, never_asked, T0), Guard::Trial(1));
+        assert_eq!(s.on_start("1.1.0", BESIDE, never_asked, T0), Guard::Trial(2));
+        assert_eq!(s.on_start("1.1.0", BESIDE, kept, T0), Guard::Beside { fallback: "1.0.0".into(), starts: 3, first: true });
+        assert!(s.refuses("1.1.0"));
+        assert_eq!(s.report.as_ref().map(|r| r.kind), Some(RecoveryKind::RolledBack));
+        // The version before says so once, and is proven.
+        assert_eq!(s.on_start("1.0.0", MANAGED, never_asked, T0), Guard::RolledBack { from: "1.1.0".into() });
+        s.mark_started("1.0.0");
+        s.report = None;
+        // ⚠ Passing through is no failed way back, and nothing the hub is told of.
+        for _ in 0..5 {
+            assert_eq!(s.on_start("1.1.0", BESIDE, kept, T0), Guard::Beside { fallback: "1.0.0".into(), starts: 0, first: false });
+            assert_eq!(s.on_start("1.0.0", MANAGED, never_asked, T0), Guard::Proven);
+            assert_eq!(s.report, None);
+        }
+        // A newer one is a trial of its own.
+        assert_eq!(s.on_start("1.2.0", BESIDE, never_asked, T0), Guard::Trial(1));
+        s.mark_started("1.2.0");
+        assert!(s.refused.is_empty());
+    }
+
+    #[test]
+    fn with_no_proven_version_beside_it_a_refused_one_starts_and_says_why_once() {
+        for (e, reason) in [(KeptError::Missing, recovery_reason::NO_ROLLBACK_KEPT), (KeptError::Invalid("x".into()), recovery_reason::KEPT_INSTALLER_INVALID)] {
+            let mut s = trying_1_1_0();
+            s.on_start("1.1.0", BESIDE, never_asked, T0);
+            s.on_start("1.1.0", BESIDE, never_asked, T0);
+            assert_eq!(s.on_start("1.1.0", BESIDE, |_| Err(e.clone()), T0), Guard::ReportOnly { reason, starts: 3 });
+            assert!(!s.refuses("1.1.0"), "it did not go back from it");
+            // Gone back once, then the kept version is gone from the disk.
+            let mut s = UpdateState { last_known_good: "1.0.0".into(), refused: "1.1.0".into(), ..Default::default() };
+            assert!(matches!(s.on_start("1.1.0", BESIDE, |_| Err(e.clone()), T0), Guard::ReportOnly { reason: r, .. } if r == reason));
+            assert!(matches!(s.on_start("1.1.0", BESIDE, |_| Err(e.clone()), T0), Guard::Trial(_)));
+            // ⚠ And back again: one that only took too long is asked again.
+            assert!(matches!(s.on_start("1.1.0", BESIDE, |_| Ok(()), T0), Guard::Beside { first: false, .. }));
+        }
+    }
+
     #[test]
     fn a_platform_with_nothing_to_rerun_only_reports() {
         let mut s = trying_1_1_0();
-        let mac = StartEnv { may_self_install: true, can_roll_back: false };
+        let mac = StartEnv { may_self_install: true, can_roll_back: false, beside: false };
         s.on_start("1.1.0", mac, never_asked, T0);
         s.on_start("1.1.0", mac, never_asked, T0);
         assert_eq!(
@@ -4257,7 +4353,7 @@ mod turn_tests {
     }
 
     impl HeldTurn {
-        fn with_step(mut self, step: HeldStep) -> Self {
+        pub(crate) fn with_step(mut self, step: HeldStep) -> Self {
             self.step = step;
             self
         }

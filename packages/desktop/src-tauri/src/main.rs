@@ -17,6 +17,7 @@
 //! shell's own Vue pages call; the remote origin gets **none** of them (see `capabilities/`).
 
 mod back_desk;
+mod beside;
 mod bridge;
 mod check;
 mod closing;
@@ -247,7 +248,12 @@ fn save_settings(app: AppHandle, incoming: settings::Settings) -> Result<setting
     // Keep the OS login item in step with the setting, and report a failure rather than leaving
     // the two silently disagreeing (FR-14.7).
     let mgr = app.autolaunch();
-    let result = if s.autostart { mgr.enable() } else { mgr.disable() };
+    let result = match s.autostart {
+        // ⚠ Never the plugin's there: it names the program that runs.
+        true if beside::runs_kept() => beside::enable_login(&app.package_info().name),
+        true => mgr.enable().map_err(|e| e.to_string()),
+        false => mgr.disable().map_err(|e| e.to_string()),
+    };
     if let Err(e) = result {
         let verb = if s.autostart { "enable" } else { "disable" };
         app.state::<AppState>().logger.warn(&format!("autostart {verb} failed: {e}"));
@@ -3159,6 +3165,7 @@ fn start_guard_inner() {
     let env = update::StartEnv {
         may_self_install: update::detect_install_kind_here().may_self_install(),
         can_roll_back: tail.is_some(),
+        beside: beside::here().is_some(),
     };
     let verify = install::Pinned { scratch: dir.clone() };
     let mut to_run: Option<rollback::KeptInstaller> = None;
@@ -3169,6 +3176,9 @@ fn start_guard_inner() {
             running,
             env,
             |fallback| {
+                if let Some(kept) = beside::here() {
+                    return beside::proven_here(&kept, fallback);
+                }
                 let Some(tail) = tail else { return Err(update::KeptError::Missing) };
                 let kept = rollback::Kept::new(dir.clone(), tail);
                 to_run = Some(rollback::verified_for_rollback(&kept, fallback, &verify)?);
@@ -3186,6 +3196,9 @@ fn start_guard_inner() {
         if let Err(e) = check::begins_anew(&dir) {
             logger.warn(&format!("update: {e}; what an earlier trial of {running} left stands"));
         }
+    }
+    if env.beside && !matches!(guard, update::Guard::Beside { .. }) && update::read_state(&state_path).refuses(running) {
+        beside::not_gone(&update::turn_path(&dir), running, "the version before is not proven");
     }
     match guard {
         update::Guard::Proven => {}
@@ -3240,6 +3253,24 @@ fn start_guard_inner() {
                 Err(e) => {
                     logger.error(&format!("update: the installer of {fallback} could not be started ({e}); the crash loop is reported instead"));
                     update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
+                }
+            }
+        }
+        update::Guard::Beside { fallback, starts, first } => {
+            let why = if first { format!("crash-looped ({starts} starts in a row without the UI)") } else { "was gone back from on this till".into() };
+            logger.warn(&format!("update: {running} {why}: starting {fallback}, kept beside it, and leaving (FR-20.145)"));
+            let started = beside::here().ok_or("it is gone".to_string()).and_then(|k| beside::start(&k, std::env::args_os().skip(1), |m| logger.warn(&format!("update: {m}"))));
+            match started {
+                Ok(()) => {
+                    reopen::hand_back(&reopen::path_in(&dir), running);
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    logger.error(&format!("update: {fallback} could not be started ({e}): {running} starts"));
+                    if first {
+                        update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
+                    }
+                    beside::not_gone(&update::turn_path(&dir), running, &e);
                 }
             }
         }
