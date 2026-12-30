@@ -2988,7 +2988,8 @@ mod tests {
             (matches!(held.step, OfferStep::Wake(_)), d.by_backup.len(), d.in_the_way.as_ref().map(|w| w.by.clone()).unwrap_or_default())
         };
         let said = |woken: bool, nights: usize, by: &str| (woken, nights, by.to_string());
-        let two = |look: &mut dyn FnMut(&str, Option<&str>, u8, u32, (u64, &[u64])) -> (bool, usize, String), v: &str, day: u8| {
+        type Look<'a> = &'a mut dyn FnMut(&str, Option<&str>, u8, u32, (u64, &[u64])) -> (bool, usize, String);
+        let two = |look: Look<'_>, v: &str, day: u8| {
             assert_eq!(look("1.0.0", Some(v), day, 23, (1, &[2400])), said(false, 1, "backupRuns"));
             // The server was off between: another process, whose backup hangs anew. No end of the first.
             assert_eq!(look("1.0.0", Some(v), day + 1, 12, (2, &[])).1, 1);
@@ -3002,7 +3003,7 @@ mod tests {
         assert_eq!(look("2.0.0", Some("3.0.0"), 6, 12, (4, &[])).1, 0, "ended");
         // A night that finds the gate open and none at work, though the version is not made in it.
         two(&mut look, "4.0.0", 6);
-        assert_eq!(look("1.0.0", Some("4.0.0"), 8, 23, (5, &[])).0, true);
+        assert!(look("1.0.0", Some("4.0.0"), 8, 23, (5, &[])).0);
         assert_eq!(look("1.0.0", Some("4.0.0"), 9, 23, (6, &[2400])), said(false, 1, "backupRuns"));
         assert_eq!(look("1.0.0", None, 10, 12, (6, &[])).1, 0, "ended");
         // One that takes 40 minutes each night: it ended by itself, so it is long and does not hang. The window stays shut by it, and says why.
