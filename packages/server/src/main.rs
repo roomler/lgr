@@ -969,12 +969,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                         }
                         None => reason,
                     };
-                    let alarm = if u.get("alarm").and_then(|v| v.as_bool()) == Some(true) {
-                        format!("  ALARM: kept out by open tills through {} windows", u.get("blockedWindows").and_then(|v| v.as_u64()).unwrap_or(0))
-                    } else {
-                        String::new()
-                    };
-                    println!("  update   {state}{available}{reason}{alarm}");
+                    println!("  update   {state}{available}{reason}{}", updates::alarm_words(&status["update"]));
                 }
                 // #1062: installed by a package that restarted nothing. Watched from the next start.
                 if let Some(next) = status["waitsForRestart"].as_str() {

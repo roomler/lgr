@@ -289,6 +289,11 @@ impl ApiWatch {
         self.clean && self.over.is_some() && self.failed.is_none()
     }
 
+    /// Why the version handed over to failed its watch: the helper goes back from it.
+    pub fn why_it_failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
     /// Seconds on this watch's clock.
     pub fn now(&mut self) -> u64 {
         self.tick(self.base.elapsed().as_secs())

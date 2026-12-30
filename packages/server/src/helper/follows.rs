@@ -7,7 +7,7 @@
 //! bring the version before back.
 
 use super::*;
-use crate::restart_that_follows::{owed, Owed, OWN};
+use crate::restart_that_follows::{owed, Owed, NO_BACKUP, OWN};
 
 /// How long a supervisor that goes on serving after the restart was asked is waited for: systemd's `--no-block` answers before
 /// the stop. A stop at work is waited for as long as one may take ([`LONGEST_STOP_SECS`]).
@@ -62,7 +62,9 @@ pub(super) fn restart(root: &Root, version: &str, decided: &UpdateState, lock: L
         return Ok(true);
     }
     if let Err(e) = backed_up {
-        not_made(format!("no backup: {e:#}"));
+        // `backup_now` says it so itself.
+        let why = format!("{e:#}");
+        not_made(format!("{NO_BACKUP}{}", why.strip_prefix(NO_BACKUP).unwrap_or(&why)));
         return Ok(true);
     }
     // Once more: a till may have opened, or taken its turn, during the backup.
@@ -79,7 +81,7 @@ pub(super) fn restart(root: &Root, version: &str, decided: &UpdateState, lock: L
         return Ok(true);
     }
     tracing::warn!(version, "restarting the service: the whole of the version handed over to runs from here, and is watched");
-    if let Err(e) = world.restart() {
+    if let Err(e) = super::restart(root, world) {
         not_made(format!("the restart was refused: {e:#}"));
         // Windows stops first. ⚠ Not `ensure_serving` while it runs: the version that serves is the state's, so it owes nothing.
         if !world.running() {
