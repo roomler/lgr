@@ -193,6 +193,7 @@
               :resolved-price="line.resolvedPrice"
               :price-explanation="line.priceExplanation"
               :auto-apply-resolved="!line.loaded && !line.pricePinned"
+              :given="linePriceGivenTimes(line)"
               :typed="typesPrice"
               all
               style="max-width: 160px"
@@ -402,7 +403,7 @@ const {
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
   roundsLines, computeLineTotal, removeLine, addLine, resolvePriceForLine,
-  onLinePriceGiven, onLinePriceChange, onLinePriceSelected, lineRefusalOf,
+  onLinePriceGiven, linePriceGivenTimes, onLinePriceChange, onLinePriceSelected, lineRefusalOf,
   loadError, refusal, dismissRefusal, loadDocument,
   columnPickerOpen, lineColumnEntries, isColActive, toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults,
 } = doc

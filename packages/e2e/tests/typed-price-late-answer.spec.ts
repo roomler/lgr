@@ -108,6 +108,59 @@ for (const { name, path, plain } of forms) {
   })
 }
 
+for (const { name, path, plain } of [forms[0], forms[4]]) {
+  test(`${name}: a text that is no price stays, marked, whatever answer comes after it, and the cursor too`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const { id } = await article()
+    await loginForApp(page)
+    const prices = await holdPrices(page)
+    await page.goto(`${path}productId=${id}`)
+    await expect(line(page).locator('.v-chip').first()).toBeVisible({ timeout: 15000 })
+    await expect.poll(prices.asked).toBeGreaterThan(0)
+    // From six pieces the price is 7, not the article's 10: every answer below changes the line's own price.
+    await quantity(line(page)).focus()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type('6', { delay: 40 })
+    const price = line(page).getByTestId(plain ? 'price-plain' : 'price-combobox')
+    const text = () => (plain ? price.locator('input').inputValue() : line(page).getByTestId('price-value').textContent())
+    await intoPrice(line(page), plain)
+    await page.evaluate(() => navigator.clipboard.writeText('9,50 €'))
+    await page.keyboard.press('Control+v')
+    await prices.letGo()
+    await expect(price.locator('input')).toBeFocused()
+    await expect(price.locator('input')).toHaveValue('9,50 €')
+    await page.keyboard.press('Tab')
+    await expect(price).toHaveClass(/v-input--error/)
+    // A quantity asked about with the text standing there.
+    await quantity(line(page)).focus()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type('2', { delay: 40 })
+    await page.keyboard.press('Tab')
+    await page.waitForTimeout(900)
+    expect(await text()).toBe('9,50 €')
+    await expect(price).toHaveClass(/v-input--error/)
+    if (plain) return
+    // Taken away, the line shows the price it has by now: two pieces, 10.
+    await quantity(line(page)).focus()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type('6', { delay: 40 })
+    await page.waitForTimeout(900)
+    await price.locator('input').focus()
+    await page.keyboard.press('Backspace')
+    await expect(line(page).getByTestId('price-value')).toHaveText('7.0000')
+    await expect(price).not.toHaveClass(/v-input--error/)
+    // One picked with the line's own button goes over such a text.
+    await price.locator('input').focus()
+    await page.keyboard.type('3,,5', { delay: 40 })
+    await page.keyboard.press('Tab')
+    await expect(price).toHaveClass(/v-input--error/)
+    await line(page).getByRole('button', { name: /select price/i }).click()
+    await page.locator('.v-overlay--active .v-list-item').filter({ hasText: 'E2E special' }).first().click()
+    await expect(line(page).getByTestId('price-value')).toHaveText('8.0000')
+    await expect(price).not.toHaveClass(/v-input--error/)
+  })
+}
+
 test('invoice: the price of a changed quantity does not come over the one typed after it, nor does a later quantity\'s', async ({ page }) => {
   const { id } = await article()
   await loginForApp(page)

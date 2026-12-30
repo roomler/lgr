@@ -5,7 +5,7 @@
     :is="typed ? VCombobox : VSelect"
     ref="field"
     v-model:menu="menu"
-    :model-value="currentDisplay"
+    :model-value="wrong.text.value || currentDisplay"
     :items="comboItems"
     item-title="title"
     item-value="value"
@@ -22,6 +22,7 @@
     :placeholder="$t('invoicing.unitPrice')"
     data-testid="price-combobox"
     :data-typed="typed ? 'true' : 'false'"
+    @input="onInput"
     @update:model-value="onValueChange"
     @update:search="search = $event ?? ''"
     @update:focused="onFocused"
@@ -89,6 +90,8 @@ const props = withDefaults(defineProps<{
    * Select-price icon beside it) can be chosen; a price already on the line still shows as it is.
    */
   typed?: boolean
+  /** How many times a person gave the line its price or its article: another count takes away a text that is no price. */
+  given?: number
 }>(), {
   currency: 'EUR',
   quantity: 1,
@@ -116,9 +119,14 @@ const field = ref<{ focus?: () => void; $el?: HTMLElement } | null>(null)
 /** Something is typed into the field: it is shown in the price's place, on the same line. */
 const search = ref('')
 const typing = computed(() => !!search.value)
-/** The text typed for a price that is none (#1882): it stands in the price's place until a price is typed or picked. */
+/**
+ * The text typed for a price that is none (#1882): it stands in the price's place until the person types or picks a
+ * price, empties it, or puts another article on the line. ⚠ A late answer (#1892) is none of these: it gives the line
+ * its price under the text, and neither the text nor its mark goes. `VCombobox` is handed the text as its value while
+ * it stands: it tells of a change only, and the price typed as it was before is none to a value that never changed.
+ */
 const wrong = useTypedText(() => field.value?.$el, () => { if (search.value.trim()) onValueChange(search.value) })
-watch(() => [props.modelValue, props.productId, props.priceExplanation], () => wrong.clear())
+watch(() => [props.productId, props.given], () => wrong.clear())
 
 const comboItems = computed(() =>
   options.value.map(opt => ({
@@ -131,7 +139,7 @@ const comboItems = computed(() =>
 // Show the selected item (formatted) or raw number if no match
 const currentDisplay = computed(() => {
   const match = comboItems.value.find(item => item.value === props.modelValue)
-  return match || (props.modelValue != null ? String(props.modelValue) : wrong.text.value)
+  return match || (props.modelValue != null ? String(props.modelValue) : '')
 })
 
 // Closed-state text: the price only, no name, like every price: four decimals at least, eight at most (FR-31 D-5:
@@ -246,8 +254,6 @@ function buildExplanationChain(selected: PriceOption): { type: string; label: st
 function autoSelectResolved() {
   // Persisted lines are historical facts — never rewrite their price on load/refetch.
   if (!props.autoApplyResolved) return
-  // #1882: nor does it come over a text the person still has to correct.
-  if (wrong.text.value) return
   if (!resolvedKey.value || options.value.length === 0) return
 
   const resolved = options.value.find(o => o.key === resolvedKey.value)
@@ -265,6 +271,11 @@ function autoSelectResolved() {
   emit('update:modelValue', resolved.price)
   emit('update:priceExplanation', chain)
   emit('price-selected', resolved)
+}
+
+/** The person emptied the field: the text that was no price goes, and the line's own price shows. */
+function onInput(e: Event) {
+  if (!(e.target as HTMLInputElement).value) wrong.clear()
 }
 
 function onValueChange(val: any) {
@@ -290,6 +301,8 @@ function onValueChange(val: any) {
     price = typed === null ? null : roundPrice(typed)
   }
 
+  // Emptied (a Backspace over the price): the line keeps its own.
+  if (price === null) wrong.clear()
   if (price === null || Number.isNaN(price) || price < 0) return
 
   wrong.clear()
@@ -353,8 +366,8 @@ function onFocused(focused: boolean) {
  * person gave it, and the answer still on its way came over it.
  */
 function keepTyped() {
-  const typed = parseTypedPrice(field.value?.$el?.querySelector('input')?.value)
-  if (props.typed && typed !== null && roundPrice(typed) === props.modelValue) emit('chosen')
+  const typed = readPrice(field.value?.$el?.querySelector('input')?.value)
+  if (props.typed && typed !== null && !Number.isNaN(typed) && roundPrice(typed) === props.modelValue) emit('chosen')
 }
 function maybeLoad() {
   if (deferred()) return

@@ -1,7 +1,7 @@
 <template>
   <v-combobox
     ref="field"
-    :model-value="displayValue"
+    :model-value="wrong.text.value || displayValue"
     :items="comboItems"
     item-title="title"
     item-value="value"
@@ -16,6 +16,7 @@
     :error="wrong.marked.value"
     :title="wrong.marked.value ? $t('typedFigure.notNumber', { text: wrong.text.value }) : undefined"
     data-testid="tax-rate-combobox"
+    @input="onInput"
     @update:model-value="onValueChange"
     @update:search="search = $event ?? ''"
   >
@@ -82,7 +83,7 @@ const emit = defineEmits<{
 const search = ref('')
 const typing = computed(() => !!search.value)
 const field = ref<{ $el?: HTMLElement } | null>(null)
-/** The text typed for a rate that is none (#1882): it stands in the rate's place until a rate is typed or picked. */
+/** The text typed for a rate that is none (#1882): it stands in the rate's place, and is the list's value, until a rate is typed or picked. */
 const wrong = useTypedText(() => field.value?.$el, () => { if (search.value.trim()) onValueChange(search.value) })
 watch(() => props.modelValue, () => wrong.clear())
 
@@ -132,10 +133,17 @@ const comboItems = computed<ComboItem[]>(() => {
 const displayValue = computed<ComboItem | string>(() => {
   const match = comboItems.value.find((i) => i.value === props.modelValue)
   if (match) return match
-  return props.modelValue != null ? String(props.modelValue) : wrong.text.value
+  return props.modelValue != null ? String(props.modelValue) : ''
 })
 
+/** The person emptied the field: the text that was no rate goes, and the line's own rate shows. */
+function onInput(e: Event) {
+  if (!(e.target as HTMLInputElement).value) wrong.clear()
+}
+
 function onValueChange(val: any) {
+  // A Backspace over such a text takes it away, not the line's rate with it.
+  if (val == null && wrong.text.value) return wrong.clear()
   let rate: number
   if (val && typeof val === 'object' && 'value' in val) {
     rate = Number(val.value)
@@ -144,7 +152,7 @@ function onValueChange(val: any) {
     const numStr = val.includes('—') ? val.split('—')[1] : val
     // "9,5" is 9.5: a comma is a decimal point (owner, 2026-11-12).
     const typed = readFigure(numStr.replace('%', ''))
-    if (typed === null) return
+    if (typed === null) return wrong.clear()
     if (Number.isNaN(typed) || typed < 0) {
       wrong.hold(val.trim(), true)
       return

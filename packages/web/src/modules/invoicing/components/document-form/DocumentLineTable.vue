@@ -227,6 +227,7 @@
                 :resolved-price="line.resolvedPrice"
                 :price-explanation="line.priceExplanation"
                 :auto-apply-resolved="!line.loaded && !line.pricePinned"
+                :given="linePriceGivenTimes(line)"
                 :typed="typesPrice"
                 class="flex-grow-1"
                 @update:model-value="onLinePriceChange(idx, $event)"
@@ -248,6 +249,7 @@
                 :title="typesPrice ? undefined : $t('invoicing.pricePickOnly')"
                 data-testid="price-plain"
                 @update:model-value="onLinePriceGiven(line)"
+                @unread="onLinePriceGiven(line)"
                 @change="onLinePriceManualChange(idx)"
               />
             </div>
@@ -368,7 +370,7 @@ const {
   onProductScanned,
   openProductPicker,
   onLinePriceChange,
-  onLinePriceGiven,
+  onLinePriceGiven, linePriceGivenTimes,
   onLinePriceManualChange,
   onLinePriceSelected,
   docPriceEnabled,

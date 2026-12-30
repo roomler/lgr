@@ -4,7 +4,8 @@ import { activeContact, apiDelete, apiGet, apiLogin, apiPost } from './helpers/a
 import { draftBill } from './helpers/bills'
 import { closeTillSession, openTillSession, ownCashier, tillCatalog } from './helpers/cash-register'
 import { printDialog } from './helpers/form-action-bars'
-import { FORMS, open, search } from './helpers/scanner'
+import { FORMS, articles, keys, open, search } from './helpers/scanner'
+import { showEveryLineColumn } from './helpers/line-baseline'
 
 /**
  * #1882: a price typed as „1 234,50" was dropped and the old one kept, and „1.234,50" was 1.2345, both with no word. One
@@ -115,6 +116,72 @@ for (const how of ['typed', 'pasted'] as const) {
   })
 }
 
+test('a marked price or rate typed as it was before, emptied, or picked from its list is a figure again', async ({ page }) => {
+  const api = await apiLogin()
+  const customer = await activeContact(api, 'customer')
+  const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  const { product } = await (await apiPost(api, '/warehouse/product', { sku: `E2E-BACK-${stamp}`, name: `E2E back ${stamp}`, category: 'Test', type: 'goods', unit: 'pcs', sellingPrice: 10, purchasePrice: 5, taxRate: 18 })).json()
+  const line = { unit: 'pcs', quantity: 1, discount: 0, taxRate: 18 }
+  const { invoice } = await (await apiPost(api, '/invoices', {
+    type: 'invoice', direction: 'outgoing', contactId: customer.id || customer._id, issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+    lines: [{ ...line, productId: product._id, description: product.name, unitPrice: 10 }, { ...line, description: 'free', unitPrice: 12.5 }], subtotal: 22.5, taxTotal: 4.05, total: 26.55,
+  })).json()
+  await loginForApp(page)
+  await showEveryLineColumn(page, ['invoice'])
+  await page.goto(`/invoicing/invoices/${invoice.id || invoice._id}/edit`)
+  await expect(row(page, 1).getByTestId('price-value')).toHaveText('12.5000', { timeout: 15000 })
+  await expect(list(page).locator('input')).toBeEnabled()
+  const rate = row(page).getByTestId('tax-rate-combobox')
+  const fields = [
+    { at: list(page), cell: row(page).getByTestId('price-value'), wrong: '1,,5', was: '10', shows: '10.0000', pick: /10[.,]0/ },
+    { at: list(page, 1), cell: row(page, 1).getByTestId('price-value'), wrong: '12,,5', was: '12.5', shows: '12.5000' },
+    { at: rate, cell: rate.locator('.v-combobox__selection'), wrong: '2x', was: '18', shows: '18%', pick: /18 ?%/ },
+  ]
+  for (const { at, cell, wrong, was, shows, pick } of fields) {
+    for (const how of ['Tab', 'Enter', 'mouse', 'Backspace', 'emptied', 'list'] as const) {
+      if (how === 'list' && !pick) continue
+      await at.locator('input').focus()
+      await into(page, 'typed', wrong)
+      await page.keyboard.press('Tab')
+      await expect(cell).toHaveText(wrong)
+      await expect(at).toHaveClass(/v-input--error/)
+      if (how === 'list') {
+        // The list that closed as the field was left is gone first: clicked while it goes, the arrow opens none.
+        await expect(page.locator('.v-overlay--active')).toHaveCount(0)
+        await page.waitForTimeout(300)
+        await at.locator('.v-combobox__menu-icon').click({ force: true })
+        await page.locator('.v-overlay--active .v-list-item').filter({ hasText: pick! }).first().click()
+      } else {
+        await at.locator('input').focus()
+        if (how === 'Backspace') await page.keyboard.press('Backspace')
+        else if (how === 'emptied') for (const key of ['4', 'Backspace', 'Tab']) await page.keyboard.press(key)
+        else {
+          await into(page, 'typed', was)
+          if (how === 'mouse') await page.locator('.v-app-bar').first().click({ position: { x: 300, y: 5 } })
+          else await page.keyboard.press(how)
+        }
+      }
+      await expect.soft(cell, `${wrong}, ${how}`).toHaveText(shows)
+      await expect.soft(at, `${wrong}, ${how}`).not.toHaveClass(/v-input--error/)
+      await page.keyboard.press('Escape')
+      await page.locator('.v-app-bar').first().click({ position: { x: 300, y: 5 } })
+    }
+  }
+  // The same text again is no figure either, and says so.
+  for (let i = 0; i < 2; i++) {
+    await list(page).locator('input').focus()
+    await into(page, 'typed', '1,,5')
+    await page.keyboard.press('Tab')
+  }
+  await expect(fields[0].cell).toHaveText('1,,5')
+  await list(page).locator('input').focus()
+  await into(page, 'typed', '10')
+  const saved = page.waitForRequest((r) => r.method() === 'PUT')
+  await page.locator('[data-action="save"]').first().getByRole('button').click()
+  expect((await saved).postDataJSON().lines).toMatchObject([{ unitPrice: 10, taxRate: 18 }, { unitPrice: 12.5 }])
+  await apiDelete(api, `/warehouse/product/${product._id}`)
+})
+
 test('Ctrl+S with the cursor still in the field saves the figure typed', async ({ page }) => {
   const { stored } = await draft(page)
   await list(page).locator('input').focus()
@@ -155,6 +222,63 @@ test('the till takes „1 234,5" as the quantity, and sells nothing over a text 
     await page.keyboard.press('Enter')
     await expect(quantity).toHaveValue('1')
     await expect(page.getByTestId('cart-qty')).not.toHaveClass(/v-input--error/)
+  } finally {
+    await closeTillSession(till.id, cashier.session)
+    await cashier.drop()
+  }
+})
+
+test('the till: a code read over a figure still being typed is its article, and the figure stays; each figure is entered once', async ({ page }) => {
+  const { barcodes } = await articles()
+  const cashier = await ownCashier('over')
+  const till = await openTillSession(cashier.session)
+  try {
+    await page.addInitScript(() => {
+      (window as any).entered = []
+      document.addEventListener('change', (e) => { if ((e.target as Element).closest('[data-testid="cart-qty"]')) (window as any).entered.push((e.target as HTMLInputElement).value) }, true)
+    })
+    const entered = () => page.evaluate(() => (window as any).entered.splice(0) as string[])
+    await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
+    await page.goto('/invoicing/cash-sales/new')
+    await expect(page.locator('.register-catalog input').first()).toBeFocused({ timeout: 15000 })
+    await page.getByTestId('line-columns-button').click()
+    await page.getByTestId('line-column-picker').getByTestId('line-column-discount').getByRole('checkbox').click()
+    await page.getByTestId('line-column-picker').getByRole('button', { name: /^Close$/ }).click()
+    await page.locator('.register-catalog input').first().focus()
+    await keys(page, barcodes[0])
+    const line = page.getByTestId('cart-line-0')
+    const quantity = line.getByTestId('cart-qty').locator('input')
+    const discount = line.getByTestId('cart-discount').locator('input')
+    await expect(quantity).toHaveValue('1', { timeout: 10000 })
+
+    // Told once, however often the field is left.
+    for (const text of ['3', '1 234,5', '2.5']) {
+      await quantity.click()
+      await into(page, 'typed', text)
+      await page.keyboard.press('Tab')
+      await quantity.focus()
+      await page.keyboard.press('Tab')
+      expect.soft((await entered()).length, `„${text}"`).toBe(1)
+    }
+
+    for (const [text, value] of [['3', '3'], ['2,5', '2.5'], ['1 234,5', '1234.5']] as const) {
+      const other = page.getByTestId('cart-line-1')
+      if (await other.count()) await other.getByRole('button', { name: /delete/i }).click()
+      await expect(other).toHaveCount(0)
+      await quantity.click()
+      await into(page, 'typed', text)
+      await page.waitForTimeout(300)
+      await keys(page, barcodes[1])
+      await expect.soft(other.getByTestId('cart-qty').locator('input'), `a code over „${text}"`).toHaveValue('1', { timeout: 5000 })
+      await expect.soft(quantity).toHaveValue(value)
+      await expect.soft(line).toContainText(`${value} x`)
+    }
+    await discount.click()
+    await into(page, 'typed', '7,5')
+    await page.waitForTimeout(300)
+    await keys(page, barcodes[2])
+    await expect(page.getByTestId('cart-line-2')).toBeVisible({ timeout: 5000 })
+    await expect(discount).toHaveValue('7.5')
   } finally {
     await closeTillSession(till.id, cashier.session)
     await cashier.drop()

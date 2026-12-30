@@ -10,15 +10,15 @@
  * one, then for the customer's last one, takes `since` once and hands it on. Taken anew before the second request, a
  * price typed during the first would pass for one from before.
  */
-import { toRaw } from 'vue'
+import { shallowReactive, toRaw } from 'vue'
 import type { Line } from './parts/state'
 
 /** Whether the answer may still be put on the line. */
 export type StillAsked = () => boolean
 
 export function usePriceAsks(lines: () => Line[]) {
-  /** How many times a person gave the line its price. */
-  const given = new WeakMap<object, number>()
+  /** How many times a person gave the line its price. The line's list of prices watches it (`PriceCombobox`). */
+  const given = shallowReactive(new WeakMap<object, number>())
   const questions = new WeakMap<object, number>()
   const count = (of: WeakMap<object, number>, line: Line) => of.get(toRaw(line)) ?? 0
   const next = (of: WeakMap<object, number>, line: Line) => {
@@ -56,5 +56,8 @@ export function usePriceAsks(lines: () => Line[]) {
     next(questions, line)
   }
 
-  return { gave, since, sinceAll, question, settled }
+  /** That count, for the page. */
+  const givenTo = (line: Line) => count(given, line)
+
+  return { gave, givenTo, since, sinceAll, question, settled }
 }

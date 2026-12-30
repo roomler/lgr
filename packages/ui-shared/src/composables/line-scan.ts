@@ -2,6 +2,8 @@ import { nextTick, onBeforeUnmount, onMounted, ref, toRaw } from 'vue'
 import { httpClient, quietly } from './useHttpClient'
 import { typedChanges } from './line-state'
 import { listensToScans } from './pending-scans'
+import { formatUpTo, readFigure } from './price-precision'
+import { textOf } from './typed-insert'
 import {
   SCAN_IDLE_MS, SCAN_KEY_GAP_MS, SCAN_MIN_CHARS, SCAN_PACE_MS, SCAN_PAUSE_MS, TYPED_ON_MS, isScannedCode, paceOf, type KeyRun, type ScanEnd, type ScanField,
 } from './scan-burst'
@@ -236,7 +238,7 @@ export function useLineScan(opts: LineScanOptions) {
     burst ??= { ...start(at, e.timeStamp), before }
     if (at.field === 'number') burst.field = 'number'
     const { fields, changes } = burst
-    if (at.input && !fields.has(at.input)) fields.set(at.input, at.input.value)
+    if (at.input && !fields.has(at.input)) fields.set(at.input, textOf(at.input))
     const line = at.input && opts.lineOf(at.input)
     if (line) changes.before(line)
     if (early) {
@@ -291,9 +293,19 @@ export function useLineScan(opts: LineScanOptions) {
   async function takeBack(b: Burst) {
     b.changes.undo()
     await nextTick()
-    for (const [input, was] of b.fields) {
+    for (const [input, held] of b.fields) {
       if (!input.isConnected) continue
       const figure = input.type === 'number'
+      // ⚠ #1882: the text may have been „1 234,5", in a field that is a number field again by now: handed that, it is
+      // empty, and 0 was stored. So the figure it stands for; a text that is none is typed again, for the field to mark.
+      const read = figure ? readFigure(held) : null
+      if (Number.isNaN(read)) {
+        if (document.activeElement !== input) continue
+        input.select()
+        document.execCommand('insertText', false, held)
+        continue
+      }
+      const was = figure ? (read === null ? '' : formatUpTo(read, 15)) : held
       // A number field shows the line's figure by now, `2.5` or `2.5000`; what it could not read, it says nothing of.
       if (figure ? input.validity.badInput : false) input.value = was
       else if (figure ? Number(input.value) !== Number(was) || !input.value !== !was : input.value !== was) typeInto(input, was)

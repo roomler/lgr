@@ -28,6 +28,10 @@ export function shownIn(input: HTMLInputElement): { before: string; picked: stri
   return { before, picked, after: rest.slice(picked.length) }
 }
 
+/** The field's text: a number field says '' for „-", and for „12," where decimals are written with a comma. */
+export const textOf = (input: HTMLInputElement): string =>
+  (input.type === 'number' && input.validity.badInput ? Object.values(shownIn(input)).join('') : input.value)
+
 /** The text typed or pasted by this event; null for any other. */
 export function insertedText(e: InputEvent): string | null {
   if (!e.cancelable || e.isComposing || !e.data) return null

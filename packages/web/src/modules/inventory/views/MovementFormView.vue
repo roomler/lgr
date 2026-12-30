@@ -182,7 +182,7 @@
                   <MovementCostField
                     v-model="line.unitCost" :product-id="line.productId" :warehouse-id="stockWarehouseId" :quantity="line.quantity"
                     :discharge="offersDischargePrice" :disabled="readonly" :org-url="appStore.orgUrl()" :currency="baseCurrency"
-                    @update:model-value="onUnitCostChange(idx)"
+                    @update:model-value="onUnitCostChange(idx)" @unread="costGiven(line)"
                   />
                 </td>
                 <td v-else-if="col.key === 'total'" class="text-no-wrap" :class="lineCellAlign(col)" data-col="total">{{ fmtCurrency(lineValue(line)) }}</td>

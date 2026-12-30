@@ -306,7 +306,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
   }
 
   return {
-    priceAsks: asks, resolvePriceForLine, onLinePriceGiven, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected,
+    priceAsks: asks, resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes: asks.givenTo, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected,
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, priceOptionsCache, loadDocPriceChoices,
     applyDocPriceToLine, applyDocPrice,
     lastPriceEnabled, useLastPrice, lastPriceLoading, applyLastPriceToLine, onUseLastPriceChange, reResolveLinePrices,

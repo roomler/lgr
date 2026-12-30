@@ -63,6 +63,8 @@ const emit = defineEmits<{
   'update:modelValue': [value: number]
   /** The person emptied the field (after `update:modelValue` with 0). */
   cleared: []
+  /** A text that is no figure stands in the field: a parent whose late answer would come over it drops that answer (#1892). */
+  unread: []
 }>()
 
 const field = ref<{ focus?: () => void; $el?: HTMLElement } | null>(null)
@@ -83,6 +85,8 @@ let held = roundTo(props.modelValue, props.decimals)
 let told = held
 /** The person has typed since the field took focus. */
 let typing = false
+/** The figures typed since then: one handed back (a code read over it is taken back, `line-scan.ts`) is still to be told. */
+const typedFigures = new Set<number>()
 /** The field has the focus: a figure handed in is shown plain, and padded once the field is left (#1260). */
 let focused = false
 
@@ -90,7 +94,8 @@ watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => 
   const next = roundTo(value, decimals)
   // The parent handing back the figure just typed is no reason to rewrite the text under the cursor.
   if (typing && next === held) return
-  held = told = next
+  held = next
+  if (!(focused && typedFigures.has(next))) told = next
   wrong.clear()
   asText.value = false
   text.value = decimalFieldText(value, decimals, { minDecimals: props.minDecimals, focused })
@@ -121,10 +126,12 @@ function onType(value: unknown) {
   const figure = readFigure(typed)
   if (Number.isNaN(figure)) {
     wrong.hold(typed)
+    emit('unread')
     return
   }
   wrong.clear()
   held = roundTo(figure ?? 0, props.decimals)
+  typedFigures.add(held)
   emit('update:modelValue', held)
   if (!typed.trim()) emit('cleared')
 }
@@ -212,7 +219,7 @@ function tell() {
 
 function onFocused(isFocused: boolean) {
   focused = isFocused
-  if (isFocused) return
+  if (isFocused) return typedFigures.clear()
   comma = false
   typing = false
   if (wrong.text.value) {
