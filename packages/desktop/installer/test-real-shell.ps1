@@ -79,7 +79,8 @@ try {
   "  the desktop: $([B59.Desk]::Open())" | Out-Host
   $errors = Join-Path $public.FullName 'first-start.txt'
   $first = Start-Process $exe -WorkingDirectory $public.FullName -PassThru -RedirectStandardError $errors @who
-  Start-Sleep 8
+  # It ends by itself or comes up, and on a slow runner neither within a fixed few seconds.
+  Until 60 { $first.HasExited -or (App-Log) -match 'setup complete' } | Out-Null
   if ($first.HasExited) {
     "::warning::a standard user's shell ended at once here (0x$('{0:X8}' -f $first.ExitCode)): the rest runs as $env:USERNAME" | Out-Host
     Get-Content $errors | ForEach-Object { "  | $_" } | Out-Host
