@@ -28,15 +28,16 @@ function dice(seed: number) {
 }
 type Dice = ReturnType<typeof dice>
 
-/** Seven digits at most: eight at this speed are a scanned code. */
+/** Seven digits and dashes at most: eight at this speed are a scanned code. */
 function keysOf(d: Dice): string[] {
   const keys: string[] = []
-  let digits = 0
+  let code = 0
   for (let n = 2 + Math.floor(d.next() * 9); n > 0; n--) {
     const r = d.next()
-    if (r < 0.55 && digits < 7) { keys.push(d.of('0123456789'.split(''))); digits++ }
+    if (r < 0.55 && code < 7) { keys.push(d.of('0123456789'.split(''))); code++ }
     else if (r < 0.76) keys.push(d.of([',', '.']))
-    else if (r < 0.81) keys.push(d.of([' ', "'", '-']))
+    else if (r < 0.79) keys.push(d.of([' ', "'"]))
+    else if (r < 0.81 && code < 7) { keys.push('-'); code++ }
     else if (r < 0.93) keys.push('Backspace')
     else keys.push(d.of(['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'Delete']))
   }
@@ -174,7 +175,7 @@ test('the till: the field, the cart, the sale sent and the sale stored are one f
   }
 })
 
-interface Field { name: string; at: (row: Locator) => Locator; rest?: (row: Locator) => Locator; reads?: typeof readFigure; not: (n: number | null) => boolean; stored: (line: any) => number }
+interface Field { name: string; decimals?: number; at: (row: Locator) => Locator; rest?: (row: Locator) => Locator; reads?: typeof readFigure; not: (n: number | null) => boolean; stored: (line: any) => number }
 interface Form { name: string; path: (id: string) => string; make: (w: World) => Promise<string>; read: (w: World, id: string) => Promise<any[]>; rows: (page: Page) => Locator; fields: Field[]; fill?: (page: Page, w: World) => Promise<void> }
 interface World { api: Awaited<ReturnType<typeof apiLogin>>; customer: string; supplier: string; warehouse: string; products: string[]; skus: string[] }
 
@@ -184,7 +185,7 @@ const none = (n: number | null) => n === null || n <= 0
 const today = () => new Date().toISOString().slice(0, 10)
 
 const quantity: Field = { name: 'quantity', at: (row) => row.locator('.decimal-field input').first(), not: none, stored: (l) => l.quantity }
-const discount: Field = { name: 'discount', at: (row) => row.locator('.decimal-field').filter({ hasText: '%' }).last().locator('input'), not: (n) => n !== null && (n < 0 || n > 100), stored: (l) => l.discount || 0 }
+const discount: Field = { name: 'discount', decimals: 2, at: (row) => row.locator('.decimal-field').filter({ hasText: '%' }).last().locator('input'), not: (n) => n !== null && (n < 0 || n > 100), stored: (l) => l.discount || 0 }
 const plain: Field = { name: 'price', at: (row) => row.getByTestId('price-plain').locator('input'), not: none, stored: (l) => l.unitPrice }
 const list: Field = { name: 'price of the list', at: (row) => row.getByTestId('price-combobox').locator('input'), rest: (row) => row.getByTestId('price-value'), reads: readPrice, not: none, stored: (l) => l.unitPrice }
 
@@ -225,7 +226,7 @@ const FORMS: Form[] = [
     // Saved once and never changed again: a new one each time.
     name: 'a back-office cash sale', path: () => '/invoicing/cash-sales/draft', make: async () => '',
     rows: (page) => page.locator('.v-list-item[data-testid^="cart-line-"]'),
-    fields: [{ ...quantity, at: (row) => row.getByTestId('cart-qty').locator('input') }, list, { ...discount, at: (row) => row.getByTestId('cart-discount').locator('input') }],
+    fields: [{ ...quantity, decimals: 3, at: (row) => row.getByTestId('cart-qty').locator('input') }, list, { ...discount, at: (row) => row.getByTestId('cart-discount').locator('input') }],
     fill: async (page, w) => {
       const search = page.locator('.register-catalog input').first()
       for (const [i, sku] of w.skus.entries()) {
@@ -293,7 +294,7 @@ for (const form of FORMS) {
       // A cash sale takes its goods as it is saved, from the warehouse it opens with.
       for (const x of form.fill ? warehouses.filter((x: any) => x.type !== 'external') : []) {
         const { stockMovement } = await ok(await apiPost(api, '/warehouse/movement', {
-          type: 'receipt', date: today(), toWarehouseId: idOf(x), lines: w.products.map((productId) => ({ productId, quantity: 1e9, unitCost: 0.01, totalCost: 1e7 })), totalAmount: 4e7,
+          type: 'adjustment', date: today(), toWarehouseId: idOf(x), lines: w.products.map((productId) => ({ productId, quantity: 1e9, unitCost: 0.01, totalCost: 1e7 })), totalAmount: 4e7,
         }))
         await ok(await apiPost(api, `/warehouse/movement/${idOf(stockMovement)}/confirm`, {}))
       }
@@ -302,6 +303,9 @@ for (const form of FORMS) {
       await loginForApp(page)
       const save = page.getByRole('button', { name: /^save$/i }).first()
       const saves = (r: Request) => (form.fill ? r.method() === 'POST' && r.url().endsWith('/invoices') : ['PUT', 'PATCH'].includes(r.method()) && r.url().includes(id))
+      const asking = new Set<Request>()
+      page.on('request', (r) => { if (r.url().includes('/pricing')) asking.add(r) })
+      for (const over of ['requestfinished', 'requestfailed'] as const) page.on(over as 'requestfinished', (r) => { asking.delete(r) })
       const puts: string[] = []
       page.on('request', (r) => { if (saves(r)) puts.push(r.url()) })
       for (let typed = 0, round = 0; typed < TEXTS; round++) {
@@ -319,10 +323,10 @@ for (const form of FORMS) {
             const t = await scribble(page, d, field, 'Tab', f.not, f.rest?.(rows.nth(i)))
             typed++
             texts.push(`line ${i}, ${f.name} [${t.keys}]`)
-            wrong.push(...wrongAt(`round ${round}, line ${i}, ${f.name}`, t, (n) => roundTo(n ?? 0, f.name === 'discount' ? 2 : 8), f.reads))
+            wrong.push(...wrongAt(`round ${round}, line ${i}, ${f.name}`, t, (n) => roundTo(n ?? 0, f.decimals ?? 8), f.reads))
             if (t.mark) again.push(field)
             // The cash sale asks for the price of a new quantity, and its answer goes over a price typed meanwhile.
-            if (form.fill) await page.waitForLoadState('networkidle')
+            if (form.fill) await expect.poll(() => asking.size).toBe(0)
           }
         }
         if (again.length) {
@@ -337,7 +341,7 @@ for (const form of FORMS) {
             await page.keyboard.press('Tab')
           }
         }
-        await page.waitForLoadState('networkidle')
+        await expect.poll(() => asking.size).toBe(0)
         const shows: number[][] = []
         for (let i = 0; i < LINES; i++) {
           shows.push([])

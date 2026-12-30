@@ -216,6 +216,15 @@ test('the till sells the quantity and the discount its fields show, whatever was
     await corrected(page, quantity)
     await page.keyboard.press('Enter')
 
+    // Emptied over such a text is emptied: the line stays, at 1.
+    await quantity.click()
+    await page.keyboard.press('ControlOrMeta+a')
+    for (const key of ['4', '8', 'Space', 'Backspace', 'Backspace', 'Backspace', 'Enter']) await page.keyboard.press(key)
+    await expect(quantity).toHaveValue('1')
+    await corrected(page, quantity)
+    await page.keyboard.press('Enter')
+    await expect(quantity).toHaveValue('3.5')
+
     // A figure handed in goes over a text that is none, and its mark with it: the sale is not held up by it.
     await quantity.click()
     await into(page, 'typed', '3,,5')

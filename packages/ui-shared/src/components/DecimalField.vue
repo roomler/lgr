@@ -140,7 +140,8 @@ function takeText(el: HTMLInputElement, shown: string) {
 function takeNumber(el: HTMLInputElement | null) {
   if (!asText.value) return
   asText.value = false
-  text.value = formatUpTo(held, props.decimals)
+  // Emptied is said as empty, as a number field says it: a 0 would take the line off the till's cart.
+  text.value = text.value.trim() && formatUpTo(held, props.decimals)
   if (!el) return
   el.type = 'number'
   el.value = text.value
