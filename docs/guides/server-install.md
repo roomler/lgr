@@ -709,8 +709,9 @@ proxy, the server finds it in this order, and takes the first that is there:
 | `EGRESS_PROXY` in `config/api.env` | every system | yes |
 | `netsh winhttp set proxy <host:port>` | Windows | yes |
 | `EGRESS_PAC` in `config/api.env` | Windows | yes |
-| The PAC address the administrators set for the whole machine: the policy "Make proxy settings per-machine (rather than per-user)", and "Use setup script" with it. Not in 0.1.18 or earlier. | Windows | yes |
 | WPAD: what the network itself answers | Windows | **never** |
+
+Where none is there, it goes out directly.
 
 On Linux and in a container only `EGRESS_PROXY` counts: `HTTPS_PROXY` of the shell or of the service is not read.
 
@@ -731,9 +732,19 @@ EGRESS_PROXY_AUTH=lgr-server:the password
   says to lgrai.app is encrypted from end to end, unless the proxy inspects TLS (below).
 - Do not write the login into `EGRESS_PROXY` (`user:password@host`): it is not read there.
 
-**The machine's PAC, when it does not help.** If it says `DIRECT`, cannot be read, does not answer within 5 seconds, or names a proxy that
-does not carry the call, the server goes out as it would without it. A PAC or a policy that changes is followed within about
-five minutes, without a restart.
+**The machine's PAC (Windows, not in 0.1.18 or earlier).** The administrators may have set a PAC address for the whole machine: the policy
+"Make proxy settings per-machine (rather than per-user)", and "Use setup script" with it. The server uses it for one thing: to reach
+lgrai.app where it does not get there by the table above.
+
+- Its proxy, which gets the login too, is used once lgrai.app itself has answered through it. A proxy that answers with a page of its own
+  is not used. If that proxy later stops carrying the server, or lgrai.app can be reached without it again, the server goes back.
+- A script that changed counts at the next start of the server. Without a restart, it is read again once the server no longer reaches lgrai.app, at
+  most every five minutes.
+- For every other address the server's calls go to, the script does not count: the server cannot tell there whether a site or a
+  proxy answers. Where the internet is reached only through the script's proxy, name the script in `EGRESS_PAC`, or the proxy in
+  `EGRESS_PROXY`: then every call goes by it.
+- `EGRESS_PAC` is final: what that script says is done, and where it cannot be read the server goes out directly. Windows may go on using a script that changed at the same address for some
+  minutes, also after a restart of the server.
 
 **What the server says.**
 

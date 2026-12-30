@@ -5047,19 +5047,27 @@ the basket up again made a second sale with a second receipt.
 
 ## A company's proxy that was found, its login, and the page that says it refuses (2026-12-30, FR-20.53, FR-20.98, #1848, #1849, #1850)
 
-- **The machine's PAC is read** (`egress.rs`): `AutoConfigURL`, where a policy makes the proxy the machine's (`ProxySettingsPerUser` = 0). The order is
-  `EGRESS_PROXY`, `netsh winhttp`, `EGRESS_PAC`, the machine's PAC, WPAD, direct. It is asked for each host at most every five minutes, waits at
-  most 5 seconds, and one that gave no answer is left alone for five minutes.
-- **It only adds a way.** DIRECT, a PAC that cannot be read and a proxy that does not carry the call leave the server the way it had: WPAD, then direct.
-  The way that carried is kept to for five minutes, and while it carries. When none does, the error is the proxy's.
+- **The machine's PAC is the last way to lgrai.app** (`egress.rs`): `AutoConfigURL`, where a policy makes the proxy the machine's (`ProxySettingsPerUser` = 0).
+  The order stays `EGRESS_PROXY`, `netsh winhttp`, `EGRESS_PAC`, WPAD, direct. Where WPAD or direct does not reach lgrai.app, that PAC's proxy is tried
+  with `/api/health`, and taken once lgrai.app itself has answered by it, for the supervisor's and the API's calls. A first form asked the PAC before WPAD: a proxy
+  that opened the way and answered with its own page then cut off a server that had worked.
+- **It is left** when it does not open, when what answers a call is not lgrai.app, when it carries no WebSocket, and once lgrai.app answers by the way from before,
+  which is tried every ten minutes. A request is never sent twice: only the opening is tried by a second way.
+- **Not for other hosts**: the API's calls are encrypted to the site, so nobody on the server can tell a site's answer from a proxy's. `EGRESS_PAC` is for that.
 - **`EGRESS_PROXY_AUTH` serves every proxy an administrator named**, and none that WPAD alone found. Before, it was read only with `EGRESS_PROXY`.
   A login written into the address of `EGRESS_PROXY` is not used, and the log says where it belongs.
-- **A PAC whose script changes is followed.** WinHTTP keeps a script by its address for the whole process, whatever the server's headers say; the address is
-  spelled anew each minute (`spelled`), and the PAC's server is sent the same request. While it is down, the script that was read last holds.
+- **A script that changed counts after a restart, and while the server runs.** Windows' service `WinHttpAutoProxySvc` keeps a script by the text of its address, for every
+  process, whatever the server's headers say; the address is spelled anew at each reading, by the machine's clock (`spelled`), and the PAC's server is sent the same
+  request. While that server is down, the script that was read last holds. The PAC is read at most once in five minutes, and only while lgrai.app is not reached.
+- **What a reading costs** (Windows 11): a copy of the script in that service, 0.05 MB for one of 10 KB and 0.2 MB for 100 KB (200 copies each), let go of within ten minutes, with
+  the process that asked still there. One new copy of 100 KB every 10 seconds stayed at about 15 MB more than at the start from the ninth minute on. At one in five minutes at most that is
+  under 1 MB: none in a year where lgrai.app is reached without the PAC, one at each start where it is not, and at worst 105,000, two or three of them held at a time.
 - **`lgr-server status` says the way** of each channel and who named it (`uplink.<channel>.way`), and the log says it when it changes. A 407 says what to set.
 - **The server's status page says that the proxy refuses the server and that the shop goes on**, in four languages, by a cause (`proxy_login`,
-  `proxy_login_network`, `proxy_refused`); the error, which names the proxy, stays on the machine.
+  `proxy_login_network`, `proxy_refused`); the error, which names the proxy, stays on the machine. A refusal of the machine's PAC's proxy is said only where
+  the server never got through without it: elsewhere the line is down, and a proxy is nobody's task.
 - Known limits: the fixed proxy of the same per-machine policy, `netsh winhttp set advproxy`, a PAC off Windows and Negotiate (#1104) are not read or spoken.
-  A proxy that opens the tunnel and then breaks the TLS of the API's own call is seen only by the supervisor's calls, to the same host.
+  A proxy that answers some of the API's calls to lgrai.app in its place, and the supervisor's not, is used for up to ten minutes after lgrai.app can be reached
+  without it, and for as long as it cannot.
 - Tests: `egress.rs`, `https.rs`, `uplink.rs` (doubles of what WinHTTP says, and the real WinHTTP on a PAC of the test's), `integration/server-status.flow`,
   `e2e/master-status`. No machine with that policy was used: B07's `proxy-pac` check is owed.

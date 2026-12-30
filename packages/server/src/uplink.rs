@@ -603,7 +603,16 @@ async fn once(registrar: &Registrar, reg: &register::Registration, ch: &str, boo
         tunnel: wants.tunnel,
         setup_marker: Some(registrar.data.join("state").join("setup-complete")),
     };
-    Ok(session(&url, stream, hello, ch, timing, status, hooks).await)
+    let ended = session(&url, stream, hello, ch, timing, status, hooks).await;
+    if never_welcomed(&ended, status, ch) {
+        registrar.client.heard(&reg.server, false);
+    }
+    Ok(ended)
+}
+
+/// #1848: a proxy may carry requests, and no WebSocket. Once welcomed, the state is "connected" until [`run`] sets the next.
+fn never_welcomed(ended: &Ended, status: &Status, ch: &str) -> bool {
+    matches!(ended, Ended::Closed(_)) && status.lock().unwrap()[ch]["state"] != "connected"
 }
 
 /// A licence from global: verified and kept, and said in the log either way. A bad one changes
@@ -1203,6 +1212,28 @@ mod tests {
         *answer.lock().unwrap() = "504 Gateway Timeout";
         until(serde_json::Value::Null, "504").await;
         uplink.abort();
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_carries_the_token_and_no_websocket_is_left() {
+        let c = crate::https::tests::company_with_a_pac().await;
+        *c.says.lock().unwrap() = (200, r#"{"accessToken":"t"}"#);
+        let dir = tempfile::tempdir().unwrap();
+        let server = c.url.trim_end_matches("/x").to_string();
+        let reg = register::Registration { server, node_id: "master-a".into(), link_level: "full".into(), orgs: vec![], registered_at: 1 };
+        let registrar = Registrar { data: dir.path().to_path_buf(), client: c.client, wake: tokio::sync::Notify::new() };
+        let by = || registrar.client.last_way("global.test").unwrap().by.code();
+        assert!(register::fetch_token(&reg.server, &reg.node_id, &NodeKey::load_or_create(dir.path()).unwrap(), &registrar.client).await.is_ok());
+        assert_eq!(by(), "machine_pac");
+        let status: Status = Arc::default();
+        set(&status, "bulk", serde_json::json!({ "state": "connecting" }));
+        let ended = once(&registrar, &reg, "bulk", "boot", quick(), &status, Wants::default()).await.unwrap();
+        assert!(matches!(&ended, Ended::Closed(why) if why.contains("WebSocket")));
+        assert_eq!((by(), &status.lock().unwrap()["bulk"]["way"]["by"]), ("network", &"machine_pac".into()));
+        // A socket that was welcomed and closed later says nothing against the way, nor does an end that global gave.
+        assert!(never_welcomed(&ended, &status, "bulk") && !never_welcomed(&Ended::Revoked("x".into()), &status, "bulk"));
+        set(&status, "bulk", serde_json::json!({ "state": "connected" }));
+        assert!(!never_welcomed(&ended, &status, "bulk"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::egress::{Route, Rules};
+use crate::egress::{Route, Rules, Way};
 
 /// A CA the OS store does not hold, as a PEM file: a TLS-inspecting middlebox's that was never
 /// deployed to the machine, or a test global's. Named in the SERVICE's own environment, which only an
@@ -88,6 +88,54 @@ fn add_pem(roots: &mut rustls::RootCertStore, path: &std::path::Path) -> Result<
     Ok(n)
 }
 
+type Tls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+
+/// A TLS stream to `host:port` by `way`.
+async fn open(tls: &tokio_rustls::TlsConnector, way: &Way, host: &str, port: u16) -> Result<Tls> {
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).with_context(|| format!("{host} is not a server name"))?;
+    let tcp = match &way.route {
+        Route::Direct => tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("connecting to {host}:{port}"))?,
+        Route::Proxy { host: ph, port: pp, basic } => crate::egress::connect_via(ph, *pp, basic.as_ref(), way.by, host, port).await?,
+    };
+    tls.connect(name, tcp).await.with_context(|| format!("the TLS handshake with {host}"))
+}
+
+/// Whether global is at the other end of `tls`: its public `/api/health` says `{ "ok": true }`. ⚠ An inspecting proxy whose
+/// CA the machine trusts passes the handshake and answers with a page of its own.
+async fn global_answers(tls: Tls, host: &str, port: u16) -> Result<()> {
+    let (status, body) = exchange(tls, "GET", host, port, "/api/health", None, None).await?;
+    if status != 200 || body["ok"] != true {
+        bail!("what answers there ({status}) is not {host}");
+    }
+    Ok(())
+}
+
+/// One request on `tls`, and the status with the body as JSON (`Null` when it is not JSON).
+async fn exchange(tls: Tls, method: &str, host: &str, port: u16, path: &str, bearer: Option<&str>, body: Option<&serde_json::Value>) -> Result<(u16, serde_json::Value)> {
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let bytes = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut req = hyper::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(hyper::header::HOST, if port == 443 { host.to_string() } else { format!("{host}:{port}") })
+        .header(hyper::header::ACCEPT, "application/json")
+        .header(hyper::header::USER_AGENT, concat!("lgr-server/", env!("CARGO_PKG_VERSION")));
+    if body.is_some() {
+        req = req.header(hyper::header::CONTENT_TYPE, "application/json");
+    }
+    if let Some(token) = bearer {
+        req = req.header(hyper::header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let what = || format!("{method} https://{host}{path}");
+    let res = sender.send_request(req.body(Full::new(Bytes::from(bytes)))?).await.with_context(what)?;
+    let status = res.status().as_u16();
+    let collected = Limited::new(res.into_body(), MAX_BODY).collect().await.map_err(|e| anyhow!("reading the answer of {}: {e}", what()))?;
+    Ok((status, serde_json::from_slice(&collected.to_bytes()).unwrap_or(serde_json::Value::Null)))
+}
+
 impl Https {
     /// Verified against the OS's trusted roots, and the CA `LGR_SERVER_EXTRA_CA` names, if any.
     pub fn with_os_roots(rules: Arc<Rules>) -> Result<Self> {
@@ -123,25 +171,30 @@ impl Https {
 
     /// One request, and the status with the body as JSON (`Null` when it is not JSON).
     pub async fn json(&self, method: &str, url: &str, bearer: Option<&str>, body: Option<&serde_json::Value>) -> Result<(u16, serde_json::Value)> {
-        tokio::time::timeout(TIMEOUT, self.json_now(method, url, bearer, body))
-            .await
-            .map_err(|_| anyhow!("{url} did not answer within {} s", TIMEOUT.as_secs()))?
+        let answer = tokio::time::timeout(TIMEOUT, self.json_now(method, url, bearer, body)).await.unwrap_or_else(|_| Err(anyhow!("{url} did not answer within {} s", TIMEOUT.as_secs())));
+        // Global answers with an object, or with 204. A page is somebody else's: a proxy's, or that of a server before global.
+        self.heard(url, matches!(&answer, Ok((status, v)) if v.is_object() || *status == 204));
+        answer
+    }
+
+    /// Whether what answered a call to `url` was global itself (`Rules::heard`).
+    pub fn heard(&self, url: &str, global: bool) {
+        if let Ok((host, ..)) = split_url(url) {
+            self.rules.heard(&host, global);
+        }
     }
 
     /// A TLS stream to `host:port`, through the machine's proxy when its rules say so: what a request
     /// and the uplink's WebSocket (P2-2b) both ride on.
-    pub async fn connect(&self, host: &str, port: u16) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
-        let name = rustls::pki_types::ServerName::try_from(host.to_string()).with_context(|| format!("{host} is not a server name"))?;
-        let name = &name;
-        self.rules
-            .carry(host, |way| async move {
-                let tcp = match &way.route {
-                    Route::Direct => tokio::net::TcpStream::connect((host, port)).await.with_context(|| format!("connecting to {host}:{port}"))?,
-                    Route::Proxy { host: ph, port: pp, basic } => crate::egress::connect_via(ph, *pp, basic.as_ref(), way.by, host, port).await?,
-                };
-                self.tls.connect(name.clone(), tcp).await.with_context(|| format!("the TLS handshake with {host}"))
+    pub async fn connect(&self, host: &str, port: u16) -> Result<Tls> {
+        self.rules.global_is(host, || {
+            let (tls, host) = (self.tls.clone(), host.to_string());
+            Arc::new(move |way| {
+                let (tls, host) = (tls.clone(), host.clone());
+                Box::pin(async move { global_answers(open(&tls, &way, &host, port).await?, &host, port).await })
             })
-            .await
+        });
+        self.rules.carry(host, |way| async move { open(&self.tls, &way, host, port).await }).await
     }
 
     /// The way calls to `host` took last, for the log and the status.
@@ -213,36 +266,16 @@ impl Https {
 
     async fn json_now(&self, method: &str, url: &str, bearer: Option<&str>, body: Option<&serde_json::Value>) -> Result<(u16, serde_json::Value)> {
         let (host, port, path) = split_url(url)?;
-        let tls = self.connect(&host, port).await?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tls)).await?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let bytes = body.map(|b| b.to_string()).unwrap_or_default();
-        let mut req = hyper::Request::builder()
-            .method(method)
-            .uri(path.as_str())
-            .header(hyper::header::HOST, if port == 443 { host.clone() } else { format!("{host}:{port}") })
-            .header(hyper::header::ACCEPT, "application/json")
-            .header(hyper::header::USER_AGENT, concat!("lgr-server/", env!("CARGO_PKG_VERSION")));
-        if body.is_some() {
-            req = req.header(hyper::header::CONTENT_TYPE, "application/json");
-        }
-        if let Some(token) = bearer {
-            req = req.header(hyper::header::AUTHORIZATION, format!("Bearer {token}"));
-        }
-        let res = sender.send_request(req.body(Full::new(Bytes::from(bytes)))?).await.with_context(|| format!("{method} {url}"))?;
-        let status = res.status().as_u16();
-        let collected = Limited::new(res.into_body(), MAX_BODY).collect().await.map_err(|e| anyhow!("reading the answer of {url}: {e}"))?;
-        let value = serde_json::from_slice(&collected.to_bytes()).unwrap_or(serde_json::Value::Null);
-        Ok((status, value))
+        exchange(self.connect(&host, port).await?, method, &host, port, &path, bearer, body).await
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -360,32 +393,295 @@ mod tests {
         assert!(stranger.json("GET", &format!("https://global.test:{port}/"), None, None).await.is_err());
     }
 
-    /// #1848: the machine's PAC names a proxy that takes the call and then breaks its TLS, where the way from before the
-    /// PAC was read works. The way that carries is kept to.
-    #[tokio::test]
-    async fn a_proxy_of_the_machine_s_pac_that_breaks_the_handshake_gives_way_to_the_way_from_before() {
-        let (port, roots, _) = fake_global().await;
+    // ── The machine's PAC, and a proxy that answers in global's place (#1848) ─────────────────────
+
+    /// What a company's proxy does with a CONNECT.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Does {
+        Carries,
+        /// Opens the way, and answers every request itself, on a certificate the machine trusts.
+        Blocks,
+        /// Opens the way, and closes it.
+        Closes,
+        Silent,
+        Refuses(&'static str),
+    }
+
+    /// A proxy that can change what it does, and what it was asked: the CONNECTs, and the requests it answered itself.
+    #[derive(Clone)]
+    struct Proxy {
+        at: String,
+        does: Arc<Mutex<Does>>,
+        connects: Arc<AtomicUsize>,
+        answered: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Proxy {
+        fn now(&self, does: Does) {
+            *self.does.lock().unwrap() = does;
+        }
+        fn connects(&self) -> usize {
+            self.connects.load(SeqCst)
+        }
+    }
+
+    /// `global.test`, two proxies before it (WPAD names one, the machine's PAC the other), and the server's client.
+    pub(crate) struct Company {
+        pub url: String,
+        wpad: Proxy,
+        pac: Proxy,
+        rules: Arc<Rules>,
+        pub client: Https,
+        /// Global's answer to all but `/api/health`, and the requests it had.
+        pub says: Arc<Mutex<(u16, &'static str)>>,
+        heard: Arc<Mutex<Vec<String>>>,
+    }
+
+    async fn tls_answers(tcp: tokio::net::TcpStream, tls: tokio_rustls::TlsAcceptor, answer: impl Fn(&str) -> (u16, &'static str)) {
+        let Ok(mut s) = tls.accept(tcp).await else { return };
+        let mut buf = vec![0u8; 8192];
+        let n = s.read(&mut buf).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        let mut words = head.split_whitespace();
+        let (status, body) = answer(&format!("{} {}", words.next().unwrap_or(""), words.next().unwrap_or("")));
+        let _ = s.write_all(format!("HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+        let _ = s.shutdown().await;
+    }
+
+    /// A company whose way from before is closed, and whose PAC's proxy carries requests.
+    pub(crate) async fn company_with_a_pac() -> Company {
+        company(Does::Closes, Does::Carries).await
+    }
+
+    async fn company(wpad: Does, pac: Does) -> Company {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["global.test".to_string()]).unwrap().signed_by(&leaf_key, &rcgen::Issuer::new(ca_params, &ca_key)).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into()))
+            .unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let broken = l.local_addr().unwrap().port();
-        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let tried = tries.clone();
+        let global = l.local_addr().unwrap().port();
+        let (says, heard) = (Arc::new(Mutex::new((201, "{\"a\":1}"))), Arc::new(Mutex::new(vec![])));
+        let (says2, heard2, tls2) = (says.clone(), heard.clone(), tls.clone());
         tokio::spawn(async move {
-            while let Ok((mut s, _)) = l.accept().await {
-                tried.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let _ = s.read(&mut [0u8; 4096]).await;
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
-                let _ = s.read(&mut [0u8; 4096]).await;
-                let _ = s.write_all(b"HTTP/1.1 403 this is no TLS\r\n\r\n").await;
+            while let Ok((tcp, _)) = l.accept().await {
+                let (says, heard) = (says2.clone(), heard2.clone());
+                tokio::spawn(tls_answers(tcp, tls2.clone(), move |asked| {
+                    heard.lock().unwrap().push(asked.to_string());
+                    if asked == "GET /api/health" { (200, "{\"ok\":true}") } else { *says.lock().unwrap() }
+                }));
             }
         });
-        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let good = fake_proxy(count.clone()).await;
-        let client = Https::with_roots(roots, crate::egress::tests::pac_and_wpad(&format!("127.0.0.1:{broken}"), &format!("127.0.0.1:{good}"))).unwrap();
-        for _ in 0..2 {
-            assert_eq!(client.json("GET", &format!("https://global.test:{port}/x"), None, None).await.unwrap().0, 201);
+        let proxy = |does: Does| {
+            let tls = tls.clone();
+            async move {
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let p = Proxy { at: format!("127.0.0.1:{}", l.local_addr().unwrap().port()), does: Arc::new(Mutex::new(does)), connects: Arc::default(), answered: Arc::default() };
+                let me = p.clone();
+                tokio::spawn(async move {
+                    while let Ok((mut client, _)) = l.accept().await {
+                        let (me, tls) = (me.clone(), tls.clone());
+                        tokio::spawn(async move {
+                            let _ = client.read(&mut [0u8; 4096]).await;
+                            me.connects.fetch_add(1, SeqCst);
+                            let does = *me.does.lock().unwrap();
+                            let _ = match does {
+                                Does::Silent => return tokio::time::sleep(Duration::from_secs(60)).await,
+                                Does::Refuses(status) => client.write_all(format!("HTTP/1.1 {status}\r\n\r\n").as_bytes()).await,
+                                _ => client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await,
+                            };
+                            match does {
+                                Does::Carries => {
+                                    let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", global)).await.unwrap();
+                                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                                }
+                                Does::Blocks => {
+                                    tls_answers(client, tls, |asked| {
+                                        me.answered.lock().unwrap().push(asked.to_string());
+                                        (403, "<html>blocked by the company</html>")
+                                    })
+                                    .await
+                                }
+                                _ => {}
+                            }
+                        });
+                    }
+                });
+                p
+            }
+        };
+        let (wpad, pac) = (proxy(wpad).await, proxy(pac).await);
+        let rules = crate::egress::tests::pac_and_wpad(&pac.at, &wpad.at);
+        Company { url: format!("https://global.test:{global}/x"), client: Https::with_roots(roots, rules.clone()).unwrap(), wpad, pac, rules, says, heard }
+    }
+
+    impl Company {
+        async fn post(&self) -> Result<u16> {
+            self.client.json("POST", &self.url, None, Some(&serde_json::json!({}))).await.map(|(status, _)| status)
         }
-        assert_eq!((tries.load(std::sync::atomic::Ordering::SeqCst), count.load(std::sync::atomic::Ordering::SeqCst)), (1, 2));
-        assert_eq!(client.last_way("global.test").unwrap().by.code(), "network");
+        /// How often global had a request that may change something.
+        fn posts(&self) -> usize {
+            self.heard.lock().unwrap().iter().filter(|r| r.starts_with("POST")).count()
+        }
+        /// A call of the API's to global: a TLS handshake through the supervisor's egress, and a request in it.
+        async fn api(&self) -> Result<u16> {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let port = l.local_addr()?.port();
+            let egress = tokio::spawn(crate::egress::serve(l, "s".into(), self.rules.clone()));
+            let basic = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "lgr:s");
+            let api = Https { tls: self.client.tls.clone(), rules: Arc::new(Rules::through("127.0.0.1", port, Some(basic))) };
+            let got = api.json("GET", &self.url, None, None).await;
+            egress.abort();
+            got.map(|(status, _)| status)
+        }
+        fn by(&self) -> &'static str {
+            self.client.last_way("global.test").unwrap().by.code()
+        }
+    }
+
+    const BAD: [Does; 5] = [Does::Blocks, Does::Closes, Does::Silent, Does::Refuses("403 Forbidden"), Does::Refuses("407 x")];
+
+    /// ⚠ A server that reached global before the machine's PAC was read: nothing of its is sent through that PAC's proxy.
+    #[tokio::test]
+    async fn a_server_that_works_goes_the_way_it_went_whatever_the_pac_s_proxy_does() {
+        for does in BAD.into_iter().chain([Does::Carries]) {
+            let c = company(Does::Carries, does).await;
+            for _ in 0..2 {
+                assert_eq!((c.post().await.ok(), c.api().await.ok()), (Some(201), Some(201)), "{does:?}");
+            }
+            assert_eq!((c.pac.connects(), c.by()), (0, "network"), "{does:?}");
+        }
+    }
+
+    /// #1848: where the way from before does not reach global, the PAC's proxy does, for the supervisor and the API.
+    #[tokio::test]
+    async fn a_server_that_does_not_get_through_takes_the_pac_s_proxy_once_global_answers_by_it() {
+        for before in [Does::Closes, Does::Silent, Does::Refuses("403 Forbidden")] {
+            let c = company(before, Does::Carries).await;
+            assert_eq!((c.post().await.ok(), c.posts(), c.by()), (Some(201), 1, "machine_pac"), "{before:?}");
+            let tries = c.wpad.connects();
+            assert_eq!((c.api().await.ok(), c.post().await.ok()), (Some(201), Some(201)), "{before:?}");
+            assert_eq!(c.wpad.connects(), tries, "{before:?}: the way that does not open costs the next calls nothing");
+        }
+        // The other way opens, and answers in global's place: that call is lost, and is not sent again. The next one goes.
+        let c = company(Does::Blocks, Does::Carries).await;
+        assert_eq!((c.post().await.ok(), c.posts()), (Some(403), 0));
+        for _ in 0..200 {
+            if c.by() == "machine_pac" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!((c.post().await.ok(), c.api().await.ok(), c.posts()), (Some(201), Some(201), 1));
+        assert_eq!(c.wpad.answered.lock().unwrap().iter().filter(|r| r.starts_with("POST")).count(), 1);
+    }
+
+    /// ⚠ A proxy that opens the way and answers in global's place is no way out: it gets no request but the question.
+    #[tokio::test]
+    async fn a_pac_s_proxy_by_which_global_does_not_answer_is_not_taken_and_the_server_goes_on_as_before() {
+        for does in BAD {
+            let c = company(Does::Closes, does).await;
+            assert!(c.post().await.is_err(), "{does:?}");
+            let started = std::time::Instant::now();
+            assert!(c.api().await.is_err() && c.api().await.is_err() && c.api().await.is_err(), "{does:?}");
+            assert!(started.elapsed() < Duration::from_secs(1), "{does:?}: it is waited for once, not by every call: {:?}", started.elapsed());
+            assert_eq!((c.pac.connects(), c.by()), (1, "network"), "{does:?}");
+            assert!(c.pac.answered.lock().unwrap().iter().all(|r| r == "GET /api/health"), "{does:?}");
+            c.wpad.now(Does::Carries);
+            assert_eq!((c.post().await.ok(), c.api().await.ok(), c.posts()), (Some(201), Some(201), 1), "{does:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pac_s_proxy_that_no_longer_carries_is_left_for_the_way_from_before() {
+        for does in BAD {
+            let c = company(Does::Closes, Does::Carries).await;
+            assert!(c.post().await.is_ok());
+            c.wpad.now(Does::Carries);
+            c.pac.now(does);
+            // A call that is answered in global's place is lost; one that does not open goes the other way at once.
+            assert_eq!(c.post().await.ok(), Some(if does == Does::Blocks { 403 } else { 201 }), "{does:?}");
+            let (posts, tries) = (c.posts(), c.pac.connects());
+            assert_eq!((c.api().await.ok(), c.post().await.ok(), c.by()), (Some(201), Some(201), "network"), "{does:?}");
+            assert_eq!((c.posts(), c.pac.connects()), (posts + 1, tries), "{does:?}");
+        }
+        // By a call of the API's, whose answer the supervisor cannot read: it sees that the way does not open.
+        let c = company(Does::Closes, Does::Carries).await;
+        assert!(c.post().await.is_ok());
+        c.wpad.now(Does::Carries);
+        c.pac.now(Does::Silent);
+        assert_eq!((c.api().await.ok(), c.by()), (Some(201), "network"));
+    }
+
+    #[tokio::test]
+    async fn the_way_from_before_is_tried_again_beside_a_call_and_taken_back_once_global_answers_by_it() {
+        let c = company(Does::Closes, Does::Carries).await;
+        assert!(c.post().await.is_ok());
+        for (before, by) in [(Does::Blocks, "machine_pac"), (Does::Silent, "machine_pac"), (Does::Carries, "network")] {
+            c.wpad.now(before);
+            assert!(c.api().await.is_ok());
+            assert_eq!(c.by(), "machine_pac", "not before it is due");
+            let tries = c.wpad.connects();
+            crate::egress::tests::ten_minutes_later(&c.rules).await;
+            assert!(c.api().await.is_ok(), "{before:?}");
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert_eq!((c.wpad.connects() - tries, c.by()), (1, by), "{before:?}");
+        }
+    }
+
+    /// Global's own server may be down behind a front that answers with a page: that is no reason to leave the way.
+    #[tokio::test]
+    async fn an_answer_that_is_not_global_s_changes_no_way_by_which_global_answers() {
+        let c = company(Does::Carries, Does::Carries).await;
+        for (status, body) in [(502, "<html>bad gateway</html>"), (204, ""), (403, "{\"message\":\"revoked\"}")] {
+            *c.says.lock().unwrap() = (status, body);
+            assert_eq!(c.post().await.ok(), Some(status));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!((c.by(), c.pac.connects()), ("network", 0), "{status}");
+        }
+        assert!(crate::egress::tests::pac_unread(&c.rules).await);
+        c.wpad.now(Does::Closes);
+        crate::egress::tests::ten_minutes_later(&c.rules).await;
+        for (status, body) in [(204, ""), (403, "{\"message\":\"revoked\"}")] {
+            *c.says.lock().unwrap() = (status, body);
+            assert_eq!((c.post().await.ok(), c.by()), (Some(status), "machine_pac"));
+        }
+    }
+
+    /// #1850: a proxy's refusal is the cause only where the server never got through without that proxy.
+    #[tokio::test]
+    async fn the_page_is_told_of_a_refusal_only_where_the_proxy_is_what_stands_in_the_way() {
+        let cause = |e: &anyhow::Error| crate::egress::ProxyRefused::cause_of(e);
+        for (does, said) in [(Does::Refuses("407 x"), Some("proxy_login")), (Does::Refuses("403 x"), Some("proxy_refused")), (Does::Blocks, None), (Does::Closes, None)] {
+            let c = company(Does::Closes, does).await;
+            for _ in 0..2 {
+                let e = c.post().await.unwrap_err();
+                assert_eq!(cause(&e), said, "{e:#}");
+                assert!(format!("{e:#}").contains(&c.pac.at) && format!("{e:#}").contains("the TLS handshake"), "both ways are said: {e:#}");
+            }
+            // It got through before: now the line is down.
+            c.wpad.now(Does::Carries);
+            assert!(c.post().await.is_ok());
+            c.wpad.now(Does::Closes);
+            assert_eq!(cause(&c.post().await.unwrap_err()), None, "{does:?}");
+        }
+        // The refusal of the proxy that was always the way stays the cause.
+        let c = company(Does::Refuses("407 x"), Does::Silent).await;
+        assert_eq!(cause(&c.post().await.unwrap_err()), Some("proxy_login_network"));
     }
 
     #[tokio::test]

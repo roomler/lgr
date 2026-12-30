@@ -16,20 +16,20 @@
 //! 1. `EGRESS_PROXY` (`config/api.env`): `host:port`;
 //! 2. on Windows, WinHTTP's own proxy (`netsh winhttp set proxy`);
 //! 3. on Windows, the PAC that `EGRESS_PAC` names, and then nothing below it;
-//! 4. on Windows, the machine's PAC (#1848): `AutoConfigURL` where a policy makes the proxy the machine's
-//!    (`ProxySettingsPerUser` = 0), when it names a proxy;
-//! 5. on Windows, WPAD;
-//! 6. direct.
+//! 4. on Windows, WPAD;
+//! 5. direct.
 //!
 //! `EGRESS_BYPASS` and WinHTTP's own bypass list go direct. All of it is read as the service account, which has
 //! no user settings to read. An answer is kept for 5 minutes, and "no WPAD here" for 10: detection can take seconds.
 //!
-//! ⚠ **The machine's PAC only ever adds a way** (#1848). One that says DIRECT, cannot be read, or gives no answer
-//! within [`PAC_PATIENCE`] leaves the call to 5 and 6, and so does a proxy it names that does not carry the call
-//! ([`Rules::carry`]): a server that reached the internet before this was read still does.
+//! ⚠ **The machine's PAC** (#1848: `AutoConfigURL` where a policy makes the proxy the machine's, `ProxySettingsPerUser` =
+//! 0) **is the way to global alone, and only where 4 and 5 do not reach it.** Its proxy is taken once global itself has
+//! answered through it ([`Rules::try_pac`]), and left when it no longer does. So a server that reached global before
+//! this PAC was read goes the way it went. For any other host nobody here can tell a site's answer from a proxy's (the
+//! API's calls are encrypted to the site): there the PAC counts once `EGRESS_PAC` names it.
 //!
-//! ⚠ **`EGRESS_PROXY_AUTH` (`user:password`, Basic) goes to a proxy that an administrator named** (1 to 4,
-//! #1849), never to one that WPAD alone found: whoever answers that question on the network would be handed it.
+//! ⚠ **`EGRESS_PROXY_AUTH` (`user:password`, Basic) goes to a proxy that an administrator named** (1 to 3
+//! and the machine's PAC, #1849), never to one that WPAD alone found: whoever answers that question on the network would be handed it.
 //! It is never printed ([`Login`]), and a proxy's redirect is a refusal, never followed.
 //!
 //! ⚠ Not yet: Negotiate (Kerberos/NTLM) proxy authentication. A proxy that asks for it answers 407,
@@ -39,6 +39,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,15 +52,14 @@ const KEEP: Duration = Duration::from_secs(300);
 const KEEP_ABSENT: Duration = Duration::from_secs(600);
 /// An answer that could not be had is asked for again after this.
 const KEEP_FAILED: Duration = Duration::from_secs(60);
-/// How long a call waits for the machine's PAC. One that says nothing is not asked again for [`KEEP`].
+/// How long a call waits for the machine's PAC.
 const PAC_PATIENCE: Duration = Duration::from_secs(5);
-/// How long a call waits for what WinHTTP still holds of the machine's PAC.
-const KEPT_PATIENCE: Duration = Duration::from_secs(1);
-/// How long the proxy that the machine's PAC names has to carry a call, and how long the way from before that PAC was
-/// read has after it. ⚠ With the two patiences above they fit in the 30 s of a request (`https.rs`), so what is said in the
-/// end is the proxy's refusal and never a bare time-out.
-const FIRST_WAY: Duration = Duration::from_secs(13);
-const SECOND_WAY: Duration = Duration::from_secs(10);
+/// How long global has to answer `/api/health` by a way that is tried.
+const ASK_PATIENCE: Duration = Duration::from_secs(8);
+/// How long a way has to open before the other one is tried beside it. ⚠ Below the 10 s that a call of the API may have.
+const HEAD_START: Duration = Duration::from_secs(5);
+/// How long the machine's PAC's proxy is used before the way from before it is tried again.
+const TRY_BACK: Duration = Duration::from_secs(600);
 
 /// A proxy's Basic login, as its header carries it. ⚠ Never printed: a [`Route`] stands in the log.
 #[derive(Clone, PartialEq, Eq)]
@@ -170,7 +170,7 @@ impl Way {
 }
 
 /// A proxy answered the CONNECT, and not with a tunnel.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ProxyRefused {
     proxy: String,
     status: String,
@@ -245,20 +245,41 @@ pub(crate) trait Machine: Send + Sync {
 struct Kept {
     way: Way,
     until: Instant,
-    /// Taken instead of the machine's PAC's proxy, which did not carry a call: kept only while it carries them itself.
-    instead: bool,
 }
 
-/// The hosts asked for lately, and the way of each.
-type Ways = Mutex<HashMap<String, Kept>>;
+/// Whether global answers by a way: its `/api/health`, which changes nothing.
+pub(crate) type Answers = Arc<dyn Fn(Way) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
-/// What is known of the machine's PAC.
+/// The server that the supervisor's own calls go to, the one host whose answers can be told from a proxy's.
+struct Global {
+    host: String,
+    answers: Answers,
+    /// It has answered by the way from before the machine's PAC was read.
+    reached: bool,
+    /// The proxy of the machine's PAC, while calls go through it, and when the way from before is tried again.
+    taken: Option<(Way, Instant)>,
+}
+
+/// What the machine's PAC said for global when it was read last, and until when it is not read again.
+struct PacSaid {
+    address: String,
+    way: Option<Way>,
+    until: Instant,
+}
+
+/// The tries of the machine's PAC: one at a time.
 #[derive(Default)]
-struct MachinePac {
-    /// Until when it is not asked, after it could not be read.
-    silent: Option<Instant>,
-    /// Its address, and the spelling of it at which WinHTTP read it last.
-    read_at: Option<(String, String)>,
+struct Tries {
+    said: Option<PacSaid>,
+    /// Why its proxy was not taken, and until when it is not tried again.
+    failed: Option<(NotTaken, Instant)>,
+}
+
+/// Why the proxy of the machine's PAC was not taken.
+#[derive(Clone)]
+struct NotTaken {
+    says: String,
+    refused: Option<ProxyRefused>,
 }
 
 /// The machine's rules. The settings are read once at start; what the machine says is asked as calls come, and kept.
@@ -269,16 +290,15 @@ pub struct Rules {
     login: Option<Login>,
     /// None off Windows: what the system says of its proxy is not read there.
     machine: Option<Arc<dyn Machine>>,
-    /// The way of each host.
-    chosen: Ways,
-    /// What WPAD says for each host: the way it had before the machine's PAC was read.
-    network: Ways,
-    /// Held while the machine's PAC is asked: one call at a time.
-    machine_s: tokio::sync::Mutex<MachinePac>,
-    /// The minutes since the process's start, which spell the PAC's address: a start again in this process (setup)
-    /// finds what WinHTTP kept for the one before.
-    minutes: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// The way of each host, without the machine's PAC.
+    ways: Mutex<HashMap<String, Kept>>,
+    global: Mutex<Option<Global>>,
+    tries: tokio::sync::Mutex<Tries>,
+    /// Counts on across a restart of the server: it spells the PAC's address ([`spelled`]).
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
     pac_patience: Duration,
+    ask_patience: Duration,
+    head_start: Duration,
 }
 
 /// `host:port`, an optional `http://`, and a default port.
@@ -353,16 +373,13 @@ async fn within<T: Send + 'static>(patience: Duration, f: impl FnOnce() -> T + S
     tokio::time::timeout(patience, rx).await.ok()?.ok()
 }
 
-/// When the first rules of this process were made.
-static PROCESS: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-
 /// `url`, an http or https address, spelled for the `nth` time: the same address, with another case of its scheme and
-/// more zeros before its port. 4096 spellings, one a minute: the first comes back after almost three days.
+/// more zeros before its port. There are 4096 spellings.
 ///
-/// ⚠ WinHTTP keeps a PAC's script, and that it could not be had, by the text of its address, for the whole process.
-/// Measured on Windows 11 (a script that changed was still the old one after 25 minutes): neither the server's `no-cache`, nor `WinHttpResetAutoProxy`, nor the no-cache flags, nor
-/// another session fetches it again. Another spelling does, and the server of the PAC is sent the same request; a
-/// fragment is sent to it as part of the path.
+/// ⚠ Windows' own service (`WinHttpAutoProxySvc`) keeps a PAC's script, and that it could not be had, by the text of its
+/// address, for every process and across their restarts. Measured on Windows 11: neither the server's `no-cache`, nor
+/// `WinHttpResetAutoProxy`, nor the no-cache flags, nor another session or process fetches it again. Another spelling does, and
+/// the server of the PAC is sent the same request; a fragment is sent to it as part of the path.
 fn spelled(url: &str, nth: u64) -> String {
     let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
     let default = match scheme.to_ascii_lowercase().as_str() {
@@ -380,14 +397,32 @@ fn spelled(url: &str, nth: u64) -> String {
     format!("{scheme}://{host}:{}{port}{path}", "0".repeat(nth >> 4))
 }
 
-/// A way that is still kept.
-fn kept(ways: &Ways, host: &str) -> Option<Kept> {
-    ways.lock().unwrap().get(host).filter(|k| Instant::now() < k.until).cloned()
+/// `first`, and `second` beside it once `first` has failed or has not opened within `head_start`: what opens first, and
+/// whether that was `second`. Neither: both errors.
+async fn one_of<T>(head_start: Duration, first: impl Future<Output = Result<T>>, second: impl Future<Output = Result<T>>) -> std::result::Result<(T, bool), (anyhow::Error, anyhow::Error)> {
+    tokio::pin!(first, second);
+    let failed = match tokio::time::timeout(head_start, &mut first).await {
+        Ok(Ok(t)) => return Ok((t, false)),
+        Ok(Err(e)) => e,
+        Err(_) => tokio::select! {
+            r = &mut first => match r {
+                Ok(t) => return Ok((t, false)),
+                Err(e) => e,
+            },
+            r = &mut second => return match r {
+                Ok(t) => Ok((t, true)),
+                Err(e2) => first.await.map(|t| (t, false)).map_err(|e| (e, e2)),
+            },
+        },
+    };
+    second.await.map(|t| (t, true)).map_err(|e2| (failed, e2))
 }
 
 impl Rules {
     fn new(explicit: Option<Way>, bypass: Vec<String>, pac: Option<String>, login: Option<Login>, machine: Option<Arc<dyn Machine>>) -> Self {
-        Self { explicit, bypass, pac, login, machine, chosen: Ways::default(), network: Ways::default(), machine_s: Default::default(), minutes: Box::new(|| PROCESS.get_or_init(Instant::now).elapsed().as_secs() / 60), pac_patience: PAC_PATIENCE }
+        // One step in ten seconds: a server that is started again after its PAC was corrected spells it anew.
+        let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 10);
+        Self { explicit, bypass, pac, login, machine, ways: Default::default(), global: Default::default(), tries: Default::default(), clock: Box::new(clock), pac_patience: PAC_PATIENCE, ask_patience: ASK_PATIENCE, head_start: HEAD_START }
     }
 
     pub fn from_operator(operator: &BTreeMap<String, String>) -> Result<Self> {
@@ -444,163 +479,234 @@ impl Rules {
         self.explicit.clone()
     }
 
-    /// The way a CONNECT to `host` takes.
-    pub async fn way(self: &Arc<Self>, host: &str) -> Way {
+    /// What `netsh winhttp set proxy` gives `host`: its proxy, direct by its bypass list, or nothing.
+    fn by_netsh(&self, machine: &dyn Machine, host: &str) -> Option<Way> {
+        let (list, bypass) = machine.fixed()?;
+        if bypassed(host, &bypass) {
+            return Some(Way::direct());
+        }
+        Some(self.through_list(&list, NamedBy::Machine)).filter(|w| w.route != Route::Direct)
+    }
+
+    /// The way of a call to `host`, without the machine's PAC. ⚠ The answer is kept also when the call that waited for it
+    /// has gone: detection can take longer than a call has.
+    async fn way(self: &Arc<Self>, host: &str) -> Way {
         let (None, Some(machine)) = (self.by_settings(host), &self.machine) else {
             return self.by_settings(host).unwrap_or_else(Way::direct);
         };
-        let host = host.to_ascii_lowercase();
-        if let Some(k) = kept(&self.chosen, &host) {
-            return k.way;
+        if let Some(k) = self.ways.lock().unwrap().get(host).filter(|k| Instant::now() < k.until) {
+            return k.way.clone();
         }
-        let (way, until) = self.look(machine, &host).await;
-        remember(&mut self.chosen.lock().unwrap(), host, Kept { way: way.clone(), until, instead: false }, Instant::now());
-        way
+        let (rules, machine, h) = (self.clone(), machine.clone(), host.to_string());
+        let look = blocking(move || {
+            let (way, keep) = rules.look(&*machine, &h);
+            let now = Instant::now();
+            remember(&mut rules.ways.lock().unwrap(), h, Kept { way: way.clone(), until: now + keep }, now);
+            way
+        });
+        look.await.unwrap_or_else(Way::direct)
+    }
+
+    /// Ask the machine for the way of `host`, and how long it is kept. Blocks.
+    fn look(&self, machine: &dyn Machine, host: &str) -> (Way, Duration) {
+        if let Some(way) = self.by_netsh(machine, host) {
+            return (way, KEEP);
+        }
+        // The PAC setup named: what it says holds, DIRECT too. Else WPAD.
+        let by = if self.pac.is_some() { NamedBy::SettingPac } else { NamedBy::Network };
+        match machine.ask(host, self.pac.as_deref()) {
+            Asked::Proxy(list) => (self.through_list(&list, by), KEEP),
+            Asked::Direct => (Way::direct(), KEEP),
+            Asked::Absent => (Way::direct(), KEEP_ABSENT),
+            Asked::Failed => (Way::direct(), KEEP_FAILED),
+        }
     }
 
     /// The way calls to `host` took last, for the log and the status. It asks nothing.
     pub fn last_way(&self, host: &str) -> Option<Way> {
-        self.by_settings(host).or_else(|| self.chosen.lock().unwrap().get(&host.to_ascii_lowercase()).map(|k| k.way.clone()))
+        let host = host.to_ascii_lowercase();
+        self.by_settings(&host).or_else(|| self.taken(&host)).or_else(|| self.ways.lock().unwrap().get(&host).map(|k| k.way.clone()))
     }
 
-    /// Ask the machine for the way of `host`: the way, and until when it is kept.
-    async fn look(self: &Arc<Self>, machine: &Arc<dyn Machine>, host: &str) -> (Way, Instant) {
-        // The machine's own setting: `netsh winhttp set proxy`.
-        let m = machine.clone();
-        if let Some((list, bypass)) = blocking(move || m.fixed()).await.flatten() {
-            if bypassed(host, &bypass) {
-                return (Way::direct(), Instant::now() + KEEP);
-            }
-            let way = self.through_list(&list, NamedBy::Machine);
-            if way.route != Route::Direct {
-                return (way, Instant::now() + KEEP);
-            }
-        }
-        // The PAC setup named: what it says holds, DIRECT too.
-        if let Some(pac) = &self.pac {
-            let (m, h, pac) = (machine.clone(), host.to_string(), pac.clone());
-            let asked = blocking(move || m.ask(&h, Some(&pac))).await.unwrap_or(Asked::Failed);
-            return self.answered(asked, NamedBy::SettingPac);
-        }
-        // The machine's PAC, when it names a proxy.
-        let (named, again) = self.machine_pac(machine, host).await;
-        if let Some(way) = named {
-            return (way, again.unwrap_or_else(|| Instant::now() + KEEP));
-        }
-        let found = self.by_network(machine, host).await;
-        (found.way, again.map_or(found.until, |a| a.min(found.until)))
-    }
-
-    fn answered(&self, asked: Asked, by: NamedBy) -> (Way, Instant) {
-        let now = Instant::now();
-        match asked {
-            Asked::Proxy(list) => (self.through_list(&list, by), now + KEEP),
-            Asked::Direct => (Way::direct(), now + KEEP),
-            Asked::Absent => (Way::direct(), now + KEEP_ABSENT),
-            Asked::Failed => (Way::direct(), now + KEEP_FAILED),
+    /// `host` is the one the supervisor's own calls go to, and `answers` asks it by a way.
+    pub(crate) fn global_is(&self, host: &str, answers: impl FnOnce() -> Answers) {
+        let mut global = self.global.lock().unwrap();
+        if global.as_ref().is_none_or(|g| g.host != host) {
+            *global = Some(Global { host: host.to_string(), answers: answers(), reached: false, taken: None });
         }
     }
 
-    /// The proxy the machine's PAC names for `host`, if it has a PAC and that names one; and when to ask again, when
-    /// the PAC could not be read now.
+    /// What asks global, when `host` is it and the machine's PAC may be its way: no setting names another.
+    fn asks(&self, host: &str) -> Option<Answers> {
+        if self.machine.is_none() || self.pac.is_some() || self.by_settings(host).is_some() {
+            return None;
+        }
+        self.global.lock().unwrap().as_ref().filter(|g| g.host == host).map(|g| g.answers.clone())
+    }
+
+    /// The proxy of the machine's PAC, while calls to `host` go through it.
+    fn taken(&self, host: &str) -> Option<Way> {
+        self.global.lock().unwrap().as_ref().filter(|g| g.host == host).and_then(|g| g.taken.as_ref()).map(|(way, _)| way.clone())
+    }
+
+    fn leave_pac(&self, why: &str) {
+        if let Some((way, _)) = self.global.lock().unwrap().as_mut().and_then(|g| g.taken.take()) {
+            tracing::warn!("calls to global no longer go {}: {why}", way.says());
+        }
+    }
+
+    /// Whether global answers by `way`.
+    async fn answers_by(&self, answers: &Answers, way: Way) -> Result<()> {
+        tokio::time::timeout(self.ask_patience, answers(way)).await.unwrap_or_else(|_| Err(anyhow!("no answer within {:?}", self.ask_patience)))
+    }
+
+    /// The proxy that the machine's PAC names for global, taken once global itself has answered through it. None: there is
+    /// no such PAC, or it names no proxy. `unless_before`: only where global does not answer by the way from before.
+    async fn try_pac(self: Arc<Self>, host: String, answers: Answers, unless_before: bool) -> std::result::Result<Way, Option<NotTaken>> {
+        let mut tries = self.tries.lock().await;
+        if let Some(way) = self.taken(&host) {
+            return Ok(way);
+        }
+        if let Some((why, _)) = tries.failed.as_ref().filter(|(_, until)| Instant::now() < *until) {
+            return Err(Some(why.clone()));
+        }
+        // Most machines have no such PAC, and nothing is asked of global there.
+        self.pac_address(&host).await.ok_or(None)?;
+        let before = self.way(&host).await;
+        if unless_before && self.answers_by(&answers, before.clone()).await.is_ok() {
+            return Err(None);
+        }
+        let way = self.pac_s_proxy(&mut tries.said, &host).await.filter(|way| way.proxy() != before.proxy()).ok_or(None)?;
+        if let Err(e) = self.answers_by(&answers, way.clone()).await {
+            let why = NotTaken { says: format!("global does not answer {}: {e:#}", way.says()), refused: e.downcast_ref().cloned() };
+            tries.failed = Some((why.clone(), Instant::now() + KEEP_FAILED));
+            return Err(Some(why));
+        }
+        tracing::warn!("calls to global go {}: they did not reach it as before that PAC was read", way.says());
+        if let Some(g) = self.global.lock().unwrap().as_mut().filter(|g| g.host == host) {
+            g.taken = Some((way.clone(), Instant::now() + TRY_BACK));
+        }
+        Ok(way)
+    }
+
+    /// The address of the machine's PAC, where `netsh` does not name the way of `host`.
+    async fn pac_address(self: &Arc<Self>, host: &str) -> Option<String> {
+        let (rules, machine, host) = (self.clone(), self.machine.clone()?, host.to_string());
+        blocking(move || machine.pac().filter(|_| rules.by_netsh(&*machine, &host).is_none())).await.flatten()
+    }
+
+    /// The proxy that the machine's PAC names for `host`. One that cannot be read leaves what it said last in force.
     ///
-    /// ⚠ WinHTTP keeps a script by its address, for longer than a server's settings may stand, and a failure too
-    /// ([`spelled`]). So the address is spelled anew each minute it is asked in: a script that changed is read. One
-    /// that cannot be read leaves the last one in force, which WinHTTP holds under the address it was read at.
-    async fn machine_pac(&self, machine: &Arc<dyn Machine>, host: &str) -> (Option<Way>, Option<Instant>) {
-        let mut pac = self.machine_s.lock().await;
-        let way = |asked: Asked| match asked {
-            Asked::Proxy(list) => Some(self.through_list(&list, NamedBy::MachinePac)).filter(|w| w.route != Route::Direct),
-            _ => None,
+    /// ⚠ Each reading spells the address anew ([`spelled`]), and leaves a copy of the script in Windows' service: so it is
+    /// read at most once in [`KEEP`], and not at all while calls reach global.
+    async fn pac_s_proxy(self: &Arc<Self>, said: &mut Option<PacSaid>, host: &str) -> Option<Way> {
+        let machine = self.machine.clone()?;
+        let address = self.pac_address(host).await;
+        let last = said.take().filter(|s| Some(&s.address) == address.as_ref());
+        let address = address?;
+        if let Some(last) = last.as_ref().filter(|s| Instant::now() < s.until) {
+            let way = last.way.clone();
+            *said = Some(PacSaid { address, way: way.clone(), until: last.until });
+            return way;
+        }
+        let (h, at) = (host.to_string(), spelled(&address, (self.clock)()));
+        let (way, keep) = match within(self.pac_patience, move || machine.ask(&h, Some(&at))).await {
+            Some(Asked::Proxy(list)) => (Some(self.through_list(&list, NamedBy::MachinePac)).filter(|w| w.route != Route::Direct), KEEP),
+            Some(Asked::Direct) => (None, KEEP),
+            unread => {
+                tracing::warn!("the machine's PAC could not be read");
+                (last.and_then(|l| l.way), if unread.is_some() { KEEP_FAILED } else { KEEP })
+            }
         };
-        if pac.silent.is_none_or(|until| until <= Instant::now()) {
-            let m = machine.clone();
-            let Some(address) = blocking(move || m.pac()).await.flatten() else {
-                *pac = MachinePac::default();
-                return (None, None);
-            };
-            // What another address said holds no longer.
-            pac.read_at = pac.read_at.take().filter(|(of, _)| *of == address);
-            let at = spelled(&address, (self.minutes)());
-            let (m, h, a) = (machine.clone(), host.to_string(), at.clone());
-            let keep = match within(self.pac_patience, move || m.ask(&h, Some(&a))).await {
-                Some(asked @ (Asked::Proxy(_) | Asked::Direct)) => {
-                    *pac = MachinePac { silent: None, read_at: Some((address, at)) };
-                    return (way(asked), None);
-                }
-                Some(Asked::Absent | Asked::Failed) => KEEP_FAILED,
-                None => KEEP,
-            };
-            tracing::warn!(again_in = ?keep, "the machine's PAC could not be read: {}", if pac.read_at.is_some() { "what it said last holds" } else { "a call goes out as if there were none" });
-            pac.silent = Some(Instant::now() + keep);
-        }
-        let Some((_, at)) = pac.read_at.clone() else {
-            return (None, pac.silent);
-        };
-        let (m, h) = (machine.clone(), host.to_string());
-        let asked = within(KEPT_PATIENCE, move || m.ask(&h, Some(&at))).await.unwrap_or(Asked::Failed);
-        if !matches!(asked, Asked::Proxy(_) | Asked::Direct) {
-            pac.read_at = None;
-        }
-        (way(asked), pac.silent)
-    }
-
-    /// What WPAD says for `host`, else direct: its way before the machine's PAC was read. ⚠ The answer is kept also
-    /// when the call that waited for it has gone: detection can take longer than a call has.
-    async fn by_network(self: &Arc<Self>, machine: &Arc<dyn Machine>, host: &str) -> Kept {
-        if let Some(found) = kept(&self.network, host) {
-            return found;
-        }
-        let (rules, machine, h) = (self.clone(), machine.clone(), host.to_string());
-        let asked = tokio::task::spawn_blocking(move || {
-            let (way, until) = rules.answered(machine.ask(&h, None), NamedBy::Network);
-            let found = Kept { way, until, instead: false };
-            remember(&mut rules.network.lock().unwrap(), h, found.clone(), Instant::now());
-            found
-        });
-        asked.await.unwrap_or_else(|_| Kept { way: Way::direct(), until: Instant::now() + KEEP_FAILED, instead: false })
+        *said = Some(PacSaid { address, way: way.clone(), until: Instant::now() + keep });
+        way
     }
 
     /// Carry a call to `host`: `open` opens it by one way.
     ///
-    /// ⚠ When the proxy that the machine's PAC names does not carry it, the way from before that PAC was read is
-    /// tried, and kept to while it does: such a server worked by it (#1848). When neither does, the error is the
-    /// PAC's proxy's.
+    /// ⚠ Only the opening is tried by a second way, never what is sent in it: a request may change something.
     pub async fn carry<T, F, Fut>(self: &Arc<Self>, host: &str, open: F) -> Result<T>
     where
         F: Fn(Way) -> Fut,
-        Fut: std::future::Future<Output = Result<T>>,
+        Fut: Future<Output = Result<T>>,
     {
-        let way = self.way(host).await;
         let host = host.to_ascii_lowercase();
-        let (NamedBy::MachinePac, Some(machine)) = (way.by, &self.machine) else {
-            let carried = open(way).await;
-            if carried.is_err() {
-                // The way that stood in for the PAC's proxy does not carry either: the PAC is asked again.
-                if let Some(k) = self.chosen.lock().unwrap().get_mut(&host).filter(|k| k.instead) {
-                    k.until = Instant::now();
+        let before = async { open(self.way(&host).await).await };
+        let Some(answers) = self.asks(&host) else {
+            return before.await;
+        };
+        if let Some(pac) = self.taken(&host) {
+            self.try_back(&host, &answers);
+            return match one_of(self.head_start, open(pac), before).await {
+                Ok((t, by_before)) => {
+                    if by_before {
+                        self.leave_pac("it did not open, and the way from before does");
+                    }
+                    Ok(t)
+                }
+                Err((e, _)) => {
+                    self.leave_pac(&format!("{e:#}"));
+                    Err(e)
+                }
+            };
+        }
+        let mut not_taken = None;
+        let by_pac = async {
+            // ⚠ A task of its own: a call that has no more time leaves what is found to the next one.
+            let tried = tokio::spawn(self.clone().try_pac(host.clone(), answers, false)).await;
+            match tried.unwrap_or(Err(None)) {
+                Ok(way) => open(way).await,
+                Err(why) => {
+                    not_taken = why;
+                    bail!("the machine's PAC is no way")
                 }
             }
-            return carried;
         };
-        let refused = match tokio::time::timeout(FIRST_WAY, open(way.clone())).await {
-            Ok(Ok(carried)) => return Ok(carried),
-            Ok(Err(e)) => e,
-            Err(_) => anyhow!("the proxy {} did not carry the call within {} s", way.proxy().unwrap_or_default(), FIRST_WAY.as_secs()),
-        };
-        let second = tokio::time::timeout(SECOND_WAY, async {
-            let other = self.by_network(machine, &host).await.way;
-            if other.proxy() == way.proxy() {
-                return None;
+        let carried = one_of(self.head_start, before, by_pac).await;
+        carried.map(|(t, _)| t).map_err(|(e, _)| self.neither(e, not_taken))
+    }
+
+    /// The error of a call that no way carried. ⚠ The refusal of the PAC's proxy is its cause only where global was never
+    /// reached without that proxy: elsewhere the line is down, and nobody has to do anything about a proxy.
+    fn neither(&self, before: anyhow::Error, pac: Option<NotTaken>) -> anyhow::Error {
+        let Some(pac) = pac else { return before };
+        let reached = self.global.lock().unwrap().as_ref().is_some_and(|g| g.reached);
+        match pac.refused.filter(|r| r.cause().is_some() && !reached) {
+            Some(refused) => anyhow::Error::from(refused).context(format!("{before:#}; and by the machine's PAC")),
+            None => before.context(format!("{}; and as before that PAC was read", pac.says)),
+        }
+    }
+
+    /// Once in [`TRY_BACK`], beside a call that goes through the machine's PAC's proxy: does global answer by the way from
+    /// before again? Then calls go back to it.
+    fn try_back(self: &Arc<Self>, host: &str, answers: &Answers) {
+        let now = Instant::now();
+        match self.global.lock().unwrap().as_mut().and_then(|g| g.taken.as_mut()) {
+            Some((_, again)) if *again <= now => *again = now + TRY_BACK,
+            _ => return,
+        }
+        let (rules, host, answers) = (self.clone(), host.to_string(), answers.clone());
+        tokio::spawn(async move {
+            let before = rules.way(&host).await;
+            if rules.answers_by(&answers, before).await.is_ok() {
+                rules.leave_pac("global answers by the way from before");
             }
-            Some((open(other.clone()).await.ok()?, other))
         });
-        let Ok(Some((carried, other))) = second.await else {
-            return Err(refused);
-        };
-        tracing::warn!(%host, error = %format!("{refused:#}"), "a call did not go {}: it went {}, and the next ones do too", way.says(), other.says());
-        remember(&mut self.chosen.lock().unwrap(), host, Kept { way: other, until: Instant::now() + KEEP, instead: true }, Instant::now());
-        Ok(carried)
+    }
+
+    /// Whether global itself answered a call of the supervisor's. If not, the proxy of the machine's PAC is left; and where
+    /// the call went the way from before, that PAC is tried for the next one. The call itself is not repeated.
+    pub(crate) fn heard(self: &Arc<Self>, host: &str, global: bool) {
+        let Some(answers) = self.asks(host) else { return };
+        if global {
+            if let Some(g) = self.global.lock().unwrap().as_mut().filter(|g| g.taken.is_none()) {
+                g.reached = true;
+            }
+        } else if self.taken(host).is_some() {
+            self.leave_pac("what answered a call is not global");
+        } else {
+            tokio::spawn(self.clone().try_pac(host.to_string(), answers, true));
+        }
     }
 }
 
@@ -897,12 +1003,12 @@ pub(crate) mod tests {
         let start = Instant::now();
         for minute in 0..10_000u64 {
             let now = start + Duration::from_secs(60 * minute);
-            remember(&mut cache, format!("host-{minute}.example"), Kept { way: Way::direct(), until: now + Duration::from_secs(600), instead: false }, now);
+            remember(&mut cache, format!("host-{minute}.example"), Kept { way: Way::direct(), until: now + Duration::from_secs(600) }, now);
             assert!(cache.len() <= 10, "minute {minute}: {} answers kept", cache.len());
         }
         // An answer that has not expired is still there, and asked again it is replaced, not doubled.
         let now = start + Duration::from_secs(60 * 10_000);
-        remember(&mut cache, "host-9999.example".into(), Kept { way: Way::direct(), until: now + Duration::from_secs(600), instead: false }, now);
+        remember(&mut cache, "host-9999.example".into(), Kept { way: Way::direct(), until: now + Duration::from_secs(600) }, now);
         assert!(cache.contains_key("host-9998.example"));
         assert_eq!(cache.keys().filter(|k| k.as_str() == "host-9999.example").count(), 1);
     }
@@ -1106,7 +1212,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_address_is_spelled_anew_each_minute_and_stays_the_same_address() {
+    fn an_address_is_spelled_anew_and_stays_the_same_address() {
         assert_eq!(spelled("http://pac.corp/proxy.pac", 0), "http://pac.corp:80/proxy.pac");
         assert_eq!(spelled("HTTPS://Pac.corp:8443/a?b=c:1", 0), "https://Pac.corp:8443/a?b=c:1");
         assert_eq!(spelled("https://pac.corp?x", 0b10_0101), "HtTps://pac.corp:00443?x");
@@ -1135,9 +1241,43 @@ pub(crate) mod tests {
         of.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
-    /// The rules of a machine whose PAC names `pac`, on a network whose WPAD names `wpad`.
+    /// The rules of a machine whose PAC names `pac`, on a network whose WPAD names `wpad`, with short patiences.
     pub(crate) fn pac_and_wpad(pac: &str, wpad: &str) -> Arc<Rules> {
-        rules_on(&[], said(Some(PAC), &[(PAC, named(pac)), ("", named(wpad))])).0
+        let machine = said(Some(PAC), &[(PAC, named(pac)), ("", named(wpad))]);
+        let mut rules = Rules::on(&settings(&[]), Some(Arc::new(machine))).unwrap();
+        assert_eq!((rules.head_start, rules.ask_patience, rules.pac_patience), (HEAD_START, ASK_PATIENCE, PAC_PATIENCE));
+        (rules.head_start, rules.ask_patience) = (Duration::from_millis(400), Duration::from_millis(600));
+        Arc::new(rules)
+    }
+
+    /// Ten minutes later: the way from before is due to be tried again, and what failed may be tried again.
+    pub(crate) async fn ten_minutes_later(rules: &Rules) {
+        if let Some((_, again)) = rules.global.lock().unwrap().as_mut().and_then(|g| g.taken.as_mut()) {
+            *again = Instant::now();
+        }
+        rules.tries.lock().await.failed = None;
+    }
+
+    /// Windows' service holds no copy of the PAC's script because of `rules`.
+    pub(crate) async fn pac_unread(rules: &Rules) -> bool {
+        rules.tries.lock().await.said.is_none()
+    }
+
+    /// `host` is global, and answers by the ways that `by` says yes to.
+    fn global_at(rules: &Rules, host: &str, by: impl Fn(&Way) -> bool + Send + Sync + 'static) {
+        rules.global_is(host, || {
+            Arc::new(move |way| {
+                let yes = by(&way);
+                Box::pin(async move { if yes { Ok(()) } else { Err(anyhow!("not global")) } })
+            })
+        });
+    }
+
+    /// The way that a call to lgrai.app is opened by, where only `opens` opens; global answers by it too.
+    async fn goes(rules: &Arc<Rules>, opens: Option<&'static str>) -> Option<Way> {
+        let is = move |way: &Way| way.proxy().as_deref() == opens;
+        global_at(rules, "lgrai.app", is);
+        rules.carry("LGRAI.app", |way| async move { if is(&way) { Ok(way) } else { Err(anyhow!("closed")) } }).await.ok()
     }
 
     fn rules_on(of: &[(&str, &str)], machine: Said) -> (Arc<Rules>, Arc<Said>) {
@@ -1145,41 +1285,45 @@ pub(crate) mod tests {
         (Arc::new(Rules::on(&settings(of), Some(machine.clone())).unwrap()), machine)
     }
 
-    /// Every host's answer has expired, as five minutes later.
-    fn later(rules: &Rules) {
-        for ways in [&rules.chosen, &rules.network] {
-            ways.lock().unwrap().values_mut().for_each(|k| k.until = Instant::now());
-        }
-    }
-
-    /// The table of #1848: what a server had before the machine's PAC was read, it has now. Only the rows of a PAC that
-    /// names a proxy differ.
+    /// The table of #1848: the way of a call is the one from before the machine's PAC was read, whatever that PAC says.
+    /// Where nothing opens by that way, the PAC's proxy is taken, if no setting or `netsh` says otherwise.
     #[tokio::test]
-    async fn the_way_out_is_the_one_from_before_unless_the_machine_s_pac_names_a_proxy() {
+    async fn the_way_out_is_the_one_from_before_and_the_machine_s_pac_only_where_that_does_not_open() {
         let fixed = |bypass: &[&str]| Some(("fixed:1".to_string(), bypass.iter().map(|b| b.to_string()).collect::<Vec<_>>()));
         let elsewhere = [(PAC, named("pac:3")), ("http://mine/p.pac", named("mine:2")), ("", named("wpad:4"))];
-        let rows: Vec<(&str, Settings, Said, Option<&str>, NamedBy)> = vec![
-            ("nothing is named", vec![], said(None, &[]), None, NamedBy::Nobody),
-            ("EGRESS_PROXY, over all else", vec![("EGRESS_PROXY", "set:9")], Said { fixed: fixed(&[]), ..said(Some(PAC), &elsewhere) }, Some("set:9"), NamedBy::Setting),
-            ("EGRESS_BYPASS, over all else", vec![("EGRESS_PROXY", "set:9"), ("EGRESS_BYPASS", "lgrai.app")], said(Some(PAC), &elsewhere), None, NamedBy::Nobody),
-            ("netsh, over every PAC", vec![("EGRESS_PAC", "http://mine/p.pac")], Said { fixed: fixed(&[]), ..said(Some(PAC), &elsewhere) }, Some("fixed:1"), NamedBy::Machine),
-            ("netsh's bypass", vec![], Said { fixed: fixed(&["*.app"]), ..said(Some(PAC), &elsewhere) }, None, NamedBy::Nobody),
-            ("EGRESS_PAC, over the machine's", vec![("EGRESS_PAC", "http://mine/p.pac")], said(Some(PAC), &elsewhere), Some("mine:2"), NamedBy::SettingPac),
-            ("EGRESS_PAC that says DIRECT", vec![("EGRESS_PAC", "http://mine/p.pac")], said(Some(PAC), &[(PAC, named("pac:3")), ("http://mine/p.pac", Asked::Direct), ("", named("wpad:4"))]), None, NamedBy::Nobody),
-            ("EGRESS_PAC that cannot be read", vec![("EGRESS_PAC", "http://mine/p.pac")], said(Some(PAC), &[(PAC, named("pac:3")), ("http://mine/p.pac", Asked::Failed), ("", named("wpad:4"))]), None, NamedBy::Nobody),
-            ("WPAD", vec![], said(None, &elsewhere), Some("wpad:4"), NamedBy::Network),
-            ("the machine's PAC names a proxy", vec![], said(Some(PAC), &elsewhere), Some("pac:3"), NamedBy::MachinePac),
-            ("... and says DIRECT, no WPAD", vec![], said(Some(PAC), &[(PAC, Asked::Direct)]), None, NamedBy::Nobody),
-            ("... and says DIRECT, WPAD names one", vec![], said(Some(PAC), &[(PAC, Asked::Direct), ("", named("wpad:4"))]), Some("wpad:4"), NamedBy::Network),
-            ("... and has a proxy for http alone", vec![], said(Some(PAC), &[(PAC, named("http=pac:3"))]), None, NamedBy::Nobody),
-            ("... and cannot be read, no WPAD", vec![], said(Some(PAC), &[(PAC, Asked::Failed)]), None, NamedBy::Nobody),
-            ("... and cannot be read, WPAD names one", vec![], said(Some(PAC), &[(PAC, Asked::Failed), ("", named("wpad:4"))]), Some("wpad:4"), NamedBy::Network),
+        let mine = vec![("EGRESS_PAC", "http://mine/p.pac")];
+        let mine_says = |a: Asked| said(Some(PAC), &[(PAC, named("pac:3")), ("http://mine/p.pac", a), ("", named("wpad:4"))]);
+        // What, the settings, the machine; the proxy as before and who named it; whether the PAC's proxy may stand in.
+        type Row<'a> = (&'a str, Settings<'a>, Box<dyn Fn() -> Said + 'a>, Option<&'static str>, NamedBy, bool);
+        let rows: Vec<Row> = vec![
+            ("nothing is named", vec![], Box::new(|| said(None, &[])), None, NamedBy::Nobody, false),
+            ("EGRESS_PROXY, over all else", vec![("EGRESS_PROXY", "set:9")], Box::new(|| Said { fixed: fixed(&[]), ..said(Some(PAC), &elsewhere) }), Some("set:9"), NamedBy::Setting, false),
+            ("EGRESS_BYPASS, over all else", vec![("EGRESS_PROXY", "set:9"), ("EGRESS_BYPASS", "lgrai.app")], Box::new(|| said(Some(PAC), &elsewhere)), None, NamedBy::Nobody, false),
+            ("netsh, over every PAC", mine.clone(), Box::new(|| Said { fixed: fixed(&[]), ..said(Some(PAC), &elsewhere) }), Some("fixed:1"), NamedBy::Machine, false),
+            ("netsh alone", vec![], Box::new(|| Said { fixed: fixed(&[]), ..said(Some(PAC), &elsewhere) }), Some("fixed:1"), NamedBy::Machine, false),
+            ("netsh's bypass", vec![], Box::new(|| Said { fixed: fixed(&["*.app"]), ..said(Some(PAC), &elsewhere) }), None, NamedBy::Nobody, false),
+            ("EGRESS_PAC, over the machine's", mine.clone(), Box::new(|| said(Some(PAC), &elsewhere)), Some("mine:2"), NamedBy::SettingPac, false),
+            ("EGRESS_PAC that says DIRECT", mine.clone(), Box::new(|| mine_says(Asked::Direct)), None, NamedBy::Nobody, false),
+            ("EGRESS_PAC that cannot be read", mine.clone(), Box::new(|| mine_says(Asked::Failed)), None, NamedBy::Nobody, false),
+            ("WPAD", vec![], Box::new(|| said(None, &elsewhere)), Some("wpad:4"), NamedBy::Network, false),
+            ("the machine's PAC names a proxy, WPAD another", vec![], Box::new(|| said(Some(PAC), &elsewhere)), Some("wpad:4"), NamedBy::Network, true),
+            ("... and there is no WPAD", vec![], Box::new(|| said(Some(PAC), &[(PAC, named("pac:3"))])), None, NamedBy::Nobody, true),
+            ("... and says DIRECT", vec![], Box::new(|| said(Some(PAC), &[(PAC, Asked::Direct)])), None, NamedBy::Nobody, false),
+            ("... and has a proxy for http alone", vec![], Box::new(|| said(Some(PAC), &[(PAC, named("http=pac:3"))])), None, NamedBy::Nobody, false),
+            ("... and cannot be read", vec![], Box::new(|| said(Some(PAC), &[(PAC, Asked::Failed), ("", named("wpad:4"))])), Some("wpad:4"), NamedBy::Network, false),
         ];
-        for (what, of, machine, proxy, by) in rows {
-            let (rules, _) = rules_on(&of, machine);
-            let way = rules.way("lgrai.app").await;
+        for (what, of, machine, proxy, by, pac) in rows {
+            let (rules, asked) = rules_on(&of, machine());
+            let way = goes(&rules, proxy).await.unwrap_or_else(|| panic!("{what}"));
             assert_eq!((way.proxy().as_deref(), way.by), (proxy, by), "{what}");
             assert_eq!(rules.last_way("LGRAI.app"), Some(way), "{what}");
+            assert!(!asked.asked.lock().unwrap().contains(&PAC.to_string()), "{what}: a call that goes leaves the PAC unread");
+            // Nothing but the PAC's proxy opens.
+            let (rules, _) = rules_on(&of, machine());
+            assert_eq!(goes(&rules, Some("pac:3")).await.map(|w| w.by), pac.then_some(NamedBy::MachinePac), "{what}");
+            // Another host than global never goes by it.
+            let other = rules.carry("vies.example", |way| async move { if way.by == NamedBy::MachinePac { Ok(()) } else { Err(anyhow!("closed")) } });
+            assert!(other.await.is_err(), "{what}");
         }
     }
 
@@ -1187,18 +1331,18 @@ pub(crate) mod tests {
     async fn the_login_goes_to_a_proxy_an_administrator_named_and_never_to_one_found_on_the_network() {
         let login = ("EGRESS_PROXY_AUTH", "shop:secret");
         let fixed = Some(("fixed:1".to_string(), vec![]));
-        let rows: Vec<(Settings, Said, NamedBy, bool)> = vec![
-            (vec![login, ("EGRESS_PROXY", "set:9")], said(None, &[]), NamedBy::Setting, true),
-            (vec![login], Said { fixed, ..Said::default() }, NamedBy::Machine, true),
-            (vec![login, ("EGRESS_PAC", PAC)], said(None, &[(PAC, named("pac:3"))]), NamedBy::SettingPac, true),
-            (vec![login], said(Some(PAC), &[(PAC, named("pac:3"))]), NamedBy::MachinePac, true),
-            (vec![login], said(None, &[("", named("wpad:4"))]), NamedBy::Network, false),
+        let both = || said(Some(PAC), &[(PAC, named("pac:3")), ("", named("wpad:4"))]);
+        let rows: Vec<(Settings, Said, &'static str, NamedBy, bool)> = vec![
+            (vec![login, ("EGRESS_PROXY", "set:9")], said(None, &[]), "set:9", NamedBy::Setting, true),
+            (vec![login], Said { fixed, ..Said::default() }, "fixed:1", NamedBy::Machine, true),
+            (vec![login, ("EGRESS_PAC", PAC)], said(None, &[(PAC, named("pac:3"))]), "pac:3", NamedBy::SettingPac, true),
+            (vec![login], both(), "pac:3", NamedBy::MachinePac, true),
             // The machine's PAC is there, and it is WPAD that names the proxy.
-            (vec![login], said(Some(PAC), &[(PAC, Asked::Direct), ("", named("wpad:4"))]), NamedBy::Network, false),
+            (vec![login], both(), "wpad:4", NamedBy::Network, false),
         ];
-        for (of, machine, by, given) in rows {
+        for (of, machine, opens, by, given) in rows {
             let (rules, _) = rules_on(&of, machine);
-            let way = rules.way("lgrai.app").await;
+            let way = goes(&rules, Some(opens)).await.unwrap();
             assert_eq!(way.by, by);
             let Route::Proxy { basic, .. } = &way.route else { panic!("{by:?}: no proxy") };
             assert_eq!(*basic, given.then(|| Login::of("shop:secret")), "{by:?}");
@@ -1217,107 +1361,121 @@ pub(crate) mod tests {
         assert!(!format!("{e:#}").contains("secret"), "{e:#}");
     }
 
+    fn pac_readings(machine: &Said) -> usize {
+        machine.asked.lock().unwrap().iter().filter(|a| *a == PAC).count()
+    }
+
     #[tokio::test]
     async fn a_pac_that_gives_no_answer_holds_one_call_for_its_patience_and_the_others_not_at_all() {
-        let machine = Said { slow: Duration::from_secs(3), ..said(Some(PAC), &[(PAC, named("pac:3")), ("", named("wpad:4"))]) };
-        let machine = Arc::new(machine);
+        let machine = Arc::new(Said { slow: Duration::from_secs(3), ..said(Some(PAC), &[(PAC, named("pac:3"))]) });
         let mut rules = Rules::on(&settings(&[]), Some(machine.clone())).unwrap();
-        assert_eq!(rules.pac_patience, PAC_PATIENCE);
         rules.pac_patience = Duration::from_millis(200);
         let rules = Arc::new(rules);
         let started = Instant::now();
-        // Four hosts at once, and one more afterwards.
-        let calls: Vec<_> = (0..4).map(|n| tokio::spawn({ let rules = rules.clone(); async move { rules.way(&format!("host-{n}.example")).await } })).collect();
-        for call in calls {
-            assert_eq!(call.await.unwrap().by, NamedBy::Network);
+        for _ in 0..4 {
+            assert!(goes(&rules, Some("pac:3")).await.is_none());
         }
-        assert_eq!(rules.way("lgrai.app").await.by, NamedBy::Network);
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        assert_eq!(machine.asked.lock().unwrap().iter().filter(|a| *a == PAC).count(), 1, "the PAC is asked once");
-        // It is asked again five minutes later, not sooner.
-        let until = rules.machine_s.lock().await.silent.unwrap();
-        assert!(until > Instant::now() + KEEP - Duration::from_secs(5) && until < Instant::now() + KEEP, "{:?}", until - Instant::now());
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert_eq!(pac_readings(&machine), 1);
+        // It is read again five minutes later, not sooner.
+        let until = rules.tries.lock().await.said.as_ref().unwrap().until;
+        assert!(until > Instant::now() + KEEP - Duration::from_secs(5) && until < Instant::now() + KEEP);
     }
 
-    #[tokio::test]
-    async fn a_pac_that_could_not_be_read_is_asked_again_in_a_minute_and_wpad_no_sooner_than_before() {
-        let (rules, machine) = rules_on(&[], said(Some(PAC), &[(PAC, Asked::Failed)]));
-        assert_eq!(rules.way("lgrai.app").await.by, NamedBy::Nobody);
-        let in_ = |k: Option<Kept>| k.unwrap().until - Instant::now();
-        assert!(in_(kept(&rules.chosen, "lgrai.app")) <= KEEP_FAILED);
-        assert!(in_(kept(&rules.network, "lgrai.app")) > KEEP);
-        // The network came up a moment after the server: a minute later the PAC is read, and WPAD is not detected again.
-        machine.answers.lock().unwrap().insert(PAC.into(), named("pac:3"));
-        rules.chosen.lock().unwrap().values_mut().for_each(|k| k.until = Instant::now());
-        rules.machine_s.lock().await.silent = Some(Instant::now());
-        assert_eq!(rules.way("lgrai.app").await.proxy().as_deref(), Some("pac:3"));
-        assert_eq!(machine.asked.lock().unwrap().iter().filter(|a| a.is_empty()).count(), 1);
+    /// Windows holds a script by the text of its address, across a restart of the server: so does this double.
+    #[derive(Default)]
+    struct Held {
+        script: Mutex<Option<&'static str>>,
+        address: Mutex<&'static str>,
+        held: Mutex<HashMap<String, Asked>>,
     }
 
-    #[tokio::test]
-    async fn a_pac_that_was_read_and_then_cannot_be_leaves_what_it_said_in_force() {
-        /// The PAC's server is down after the first fetch; WinHTTP still holds the script by the address it was read at.
-        struct Held(Mutex<Vec<String>>, Mutex<&'static str>);
-        impl Machine for Held {
-            fn fixed(&self) -> Option<(String, Vec<String>)> {
-                None
-            }
-            fn pac(&self) -> Option<String> {
-                Some(self.1.lock().unwrap().to_string())
-            }
-            fn ask(&self, _host: &str, pac: Option<&str>) -> Asked {
-                let Some(at) = pac else { return Asked::Absent };
-                let mut asked = self.0.lock().unwrap();
-                asked.push(at.to_string());
-                if *at == asked[0] { named("pac:3") } else { Asked::Failed }
-            }
+    impl Machine for Held {
+        fn fixed(&self) -> Option<(String, Vec<String>)> {
+            None
         }
-        let machine = Arc::new(Held(Mutex::default(), Mutex::new(PAC)));
+        fn pac(&self) -> Option<String> {
+            Some(self.address.lock().unwrap().to_string())
+        }
+        fn ask(&self, _host: &str, pac: Option<&str>) -> Asked {
+            let Some(at) = pac else { return Asked::Absent };
+            let now = self.script.lock().unwrap().map_or(Asked::Failed, named);
+            self.held.lock().unwrap().entry(at.to_string()).or_insert(now).clone()
+        }
+    }
+
+    fn held(script: &'static str) -> Arc<Held> {
+        Arc::new(Held { script: Mutex::new(Some(script)), address: Mutex::new(PAC), ..Held::default() })
+    }
+
+    /// A start of the server at `clock`.
+    fn started(machine: &Arc<Held>, clock: u64) -> Arc<Rules> {
         let mut rules = Rules::on(&settings(&[]), Some(machine.clone())).unwrap();
-        assert_eq!(Arc::new(Rules::on(&settings(&[]), Some(machine.clone())).unwrap()).way("lgrai.app").await.by, NamedBy::MachinePac);
-        machine.0.lock().unwrap().clear();
-        rules.minutes = Box::new(|| 2);
-        let rules = Arc::new(rules);
-        assert_eq!(rules.way("lgrai.app").await.by, NamedBy::MachinePac);
-        assert_eq!(machine.0.lock().unwrap().clone(), vec![spelled(PAC, 2)]);
-        // Minutes later: the script is asked for anew, cannot be had, and the one that was read answers.
-        let mut later_on = Arc::into_inner(rules).unwrap();
-        later_on.minutes = Box::new(|| 10);
-        let rules = Arc::new(later_on);
-        later(&rules);
-        assert_eq!(rules.way("lgrai.app").await.proxy().as_deref(), Some("pac:3"));
-        assert_eq!(machine.0.lock().unwrap()[1..], [spelled(PAC, 10), spelled(PAC, 2)]);
-        assert!(kept(&rules.chosen, "lgrai.app").unwrap().until <= Instant::now() + KEEP_FAILED);
-        // The policy names another PAC, and that one cannot be had: what the one before said holds no longer.
-        *machine.1.lock().unwrap() = "http://other.corp/p.pac";
-        later(&rules);
-        rules.machine_s.lock().await.silent = None;
-        assert_eq!(rules.way("lgrai.app").await, Way::direct());
-        *machine.1.lock().unwrap() = PAC;
-        rules.machine_s.lock().await.read_at = Some((PAC.into(), spelled(PAC, 2)));
-        later(&rules);
-        assert_eq!(rules.way("lgrai.app").await.proxy().as_deref(), Some("pac:3"));
-        // Once WinHTTP has let go of it too, a call goes out as if there were no PAC.
-        machine.0.lock().unwrap()[0] = "gone".into();
-        later(&rules);
-        assert_eq!(rules.way("lgrai.app").await, Way::direct());
+        rules.clock = Box::new(move || clock);
+        Arc::new(rules)
+    }
+
+    async fn readable_again(rules: &Rules) {
+        let mut tries = rules.tries.lock().await;
+        tries.failed = None;
+        tries.said.iter_mut().for_each(|s| s.until = Instant::now());
     }
 
     #[tokio::test]
-    async fn a_machine_whose_proxy_changes_while_the_server_runs_is_followed() {
-        let (rules, machine) = rules_on(&[], said(None, &[]));
-        assert_eq!(rules.way("lgrai.app").await.proxy(), None);
-        // A policy sets a PAC; it then names another proxy; then none; then the policy is taken back.
-        *machine.pac.lock().unwrap() = Some(PAC.into());
-        for (says, proxy) in [(named("pac:3"), Some("pac:3")), (named("other:3"), Some("other:3")), (Asked::Direct, None)] {
-            machine.answers.lock().unwrap().insert(PAC.into(), says);
-            later(&rules);
-            assert_eq!(rules.way("lgrai.app").await.proxy().as_deref(), proxy);
+    async fn a_script_that_changed_counts_after_a_restart_and_while_the_server_runs() {
+        let machine = held("old:1");
+        assert!(goes(&started(&machine, 7), Some("new:2")).await.is_none());
+        *machine.script.lock().unwrap() = Some("new:2");
+        assert_eq!(goes(&started(&machine, 8), Some("new:2")).await.unwrap().proxy().as_deref(), Some("new:2"));
+        // The clock of a server is the machine's, not the process's: two steps apart are two spellings.
+        let (one, other) = ((Rules::on(&settings(&[]), None).unwrap().clock)(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 10);
+        assert!(other - one <= 1, "{one} {other}");
+        // While it runs: the proxy it went through is gone, and the script names another. It is read once in five minutes.
+        let rules = started(&machine, 9);
+        assert!(goes(&rules, Some("new:2")).await.is_some());
+        *machine.script.lock().unwrap() = Some("third:3");
+        let mut rules = Arc::into_inner(rules).unwrap();
+        (rules.clock, rules.global) = (Box::new(|| 10), Mutex::default());
+        let rules = Arc::new(rules);
+        assert!(goes(&rules, Some("third:3")).await.is_none());
+        readable_again(&rules).await;
+        assert_eq!(goes(&rules, Some("third:3")).await.unwrap().proxy().as_deref(), Some("third:3"));
+    }
+
+    #[tokio::test]
+    async fn a_pac_that_was_read_and_then_cannot_be_leaves_what_it_said_in_force_for_its_own_address() {
+        let machine = held("pac:3");
+        let rules = started(&machine, 1);
+        assert!(goes(&rules, Some("pac:3")).await.is_some());
+        *machine.script.lock().unwrap() = None;
+        machine.held.lock().unwrap().clear();
+        rules.leave_pac("a test");
+        readable_again(&rules).await;
+        assert!(goes(&rules, Some("pac:3")).await.is_some());
+        let until = rules.tries.lock().await.said.as_ref().unwrap().until;
+        assert!(until <= Instant::now() + KEEP_FAILED);
+        *machine.address.lock().unwrap() = "http://other.corp/p.pac";
+        rules.leave_pac("a test");
+        assert!(goes(&rules, Some("pac:3")).await.is_none());
+    }
+
+    /// ⚠ Each reading leaves a copy of the script in Windows' service.
+    #[tokio::test]
+    async fn the_pac_is_read_once_in_five_minutes_at_most_and_a_proxy_that_failed_is_left_alone_for_one() {
+        let (rules, machine) = rules_on(&[], said(Some(PAC), &[(PAC, named("pac:3"))]));
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        global_at(&rules, "lgrai.app", move |_| {
+            *count.lock().unwrap() += 1;
+            false
+        });
+        for _ in 0..5 {
+            assert!(rules.carry("lgrai.app", |_| async { Err::<(), _>(anyhow!("closed")) }).await.is_err());
         }
-        machine.answers.lock().unwrap().insert(PAC.into(), named("pac:3"));
-        *machine.pac.lock().unwrap() = None;
-        later(&rules);
-        assert_eq!(rules.way("lgrai.app").await.proxy(), None);
+        assert_eq!((pac_readings(&machine), *asked.lock().unwrap()), (1, 1));
+        rules.tries.lock().await.failed = None;
+        assert!(rules.carry("lgrai.app", |_| async { Err::<(), _>(anyhow!("closed")) }).await.is_err());
+        assert_eq!((pac_readings(&machine), *asked.lock().unwrap()), (1, 2));
     }
 
     /// A proxy that answers every CONNECT with `head`, echoes after a 200, and keeps the heads it was sent.
@@ -1344,7 +1502,6 @@ pub(crate) mod tests {
     }
 
     const OK: &str = "HTTP/1.1 200 OK\r\n\r\n";
-    const ASKS: &str = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\nContent-Length: 0\r\n\r\n";
 
     /// A CONNECT through the supervisor's egress, on `rules`: the status line, and what came back of "ping".
     async fn call(rules: &Arc<Rules>, port: u16) -> (String, String) {
@@ -1376,8 +1533,10 @@ pub(crate) mod tests {
         let at = format!("127.0.0.1:{port}");
         let login = [("EGRESS_PROXY_AUTH", "shop:secret")];
         let header = format!("Proxy-Authorization: Basic {}\r\n", Login::of("shop:secret").0);
+        let nobody = closed_port().await;
         let (rules, _) = rules_on(&login, said(Some(PAC), &[(PAC, named(&at))]));
-        assert_eq!(call(&rules, 9).await, ("HTTP/1.1 200 Connection Established".into(), "ping".into()));
+        global_at(&rules, "127.0.0.1", |way| way.by == NamedBy::MachinePac);
+        assert_eq!(call(&rules, nobody).await, ("HTTP/1.1 200 Connection Established".into(), "ping".into()));
         assert!(heads.lock().unwrap().remove(0).contains(&header));
         let (rules, _) = rules_on(&login, said(None, &[("", named(&at))]));
         assert_eq!(call(&rules, 9).await.1, "ping");
@@ -1398,46 +1557,9 @@ pub(crate) mod tests {
         assert!(heard.lock().unwrap().is_empty());
     }
 
-    /// ⚠ Such a server went out directly until the PAC was read: a proxy that does not carry it must not cut it off.
-    #[tokio::test]
-    async fn a_server_that_goes_out_directly_goes_on_so_when_the_pac_s_proxy_does_not_carry_it() {
-        let host = echo_host().await;
-        let (port, heads) = proxy_that_says(ASKS).await;
-        let (rules, machine) = rules_on(&[], said(Some(PAC), &[(PAC, named(&format!("127.0.0.1:{port}")))]));
-        assert_eq!(call(&rules, host).await.1, "ping");
-        assert_eq!(rules.last_way("127.0.0.1").unwrap(), Way::direct());
-        // The next calls do not ask the proxy again, until the answer is five minutes old.
-        assert_eq!(call(&rules, host).await.1, "ping");
-        assert_eq!(heads.lock().unwrap().len(), 1);
-        later(&rules);
-        assert_eq!(call(&rules, host).await.1, "ping");
-        assert_eq!(heads.lock().unwrap().len(), 2);
-        // And a way that stands in for the proxy, and no longer carries, gives way to the PAC at once.
-        let (port, _) = proxy_that_says(OK).await;
-        machine.answers.lock().unwrap().insert(PAC.into(), named(&format!("127.0.0.1:{port}")));
-        let nobody = closed_port().await;
-        assert!(call(&rules, nobody).await.0.starts_with("HTTP/1.1 502"));
-        assert_eq!(call(&rules, nobody).await.1, "ping");
-        assert_eq!(rules.last_way("127.0.0.1").unwrap().by, NamedBy::MachinePac);
-    }
-
     /// A port of loopback on which nobody listens.
     async fn closed_port() -> u16 {
         TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port()
-    }
-
-    #[tokio::test]
-    async fn when_no_way_carries_it_is_the_pac_s_proxy_that_is_named() {
-        let (port, heads) = proxy_that_says(ASKS).await;
-        let nobody = closed_port().await;
-        let (rules, _) = rules_on(&[], said(Some(PAC), &[(PAC, named(&format!("127.0.0.1:{port}")))]));
-        for tries in 1..=2 {
-            let (status, body) = call(&rules, nobody).await;
-            assert!(status.starts_with("HTTP/1.1 502"), "{status}");
-            assert!(body.contains(&format!("the proxy 127.0.0.1:{port} refused the tunnel: HTTP/1.1 407")) && body.contains("EGRESS_PROXY_AUTH"), "{body}");
-            assert_eq!(heads.lock().unwrap().len(), tries, "the proxy is asked at every try");
-        }
-        assert_eq!(rules.last_way("127.0.0.1").unwrap().by, NamedBy::MachinePac);
     }
 
     #[test]
@@ -1535,14 +1657,12 @@ pub(crate) mod tests {
         }
         let js = |answer: &str| format!("function FindProxyForURL(url, host) {{ return \"{answer}\"; }}");
         let script = Arc::new(Mutex::new(js("PROXY one:1")));
-        let mut rules = Rules::on(&settings(&[]), Some(Arc::new(Real(pac_server(script.clone()))))).unwrap();
-        for (minutes, answer, proxy) in [(4000, "PROXY one:1", Some("one:1")), (4006, "PROXY two:2; DIRECT", Some("two:2")), (4012, "DIRECT", None), (5000, "PROXY three:3", Some("three:3"))] {
+        let real = Arc::new(Real(pac_server(script.clone())));
+        for (clock, answer, proxy) in [(4000, "PROXY one:1", Some("one:1")), (4006, "PROXY two:2; DIRECT", Some("two:2")), (4012, "DIRECT", None), (5000, "PROXY three:3", Some("three:3"))] {
             *script.lock().unwrap() = js(answer);
-            rules.minutes = Box::new(move || minutes);
-            let shared = Arc::new(rules);
-            later(&shared);
-            assert_eq!(shared.way("lgrai.app").await.proxy().as_deref(), proxy, "{answer}");
-            rules = Arc::into_inner(shared).unwrap();
+            let mut rules = Rules::on(&settings(&[]), Some(real.clone())).unwrap();
+            rules.clock = Box::new(move || clock);
+            assert_eq!(Arc::new(rules).pac_s_proxy(&mut None, "lgrai.app").await.and_then(|w| w.proxy()).as_deref(), proxy, "{answer}");
         }
     }
 

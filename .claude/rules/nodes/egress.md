@@ -26,12 +26,20 @@ authentication, and PAC off Windows.
   machine's PAC. Never to one WPAD alone found, whoever answers there would be handed it. A new source of a proxy says there which it is.
 - ⚠ **The login is never printed** (`Login`'s `Debug`): a `Route` or a `Way` may stand in a log line, a header may not. Any answer to a CONNECT
   but 200 is a refusal, a redirect too.
-- ⚠ **A server that reached lgrai.app before a new source of a proxy was read still reaches it.** The machine's PAC only adds a way: one that says
-  DIRECT, cannot be read, or gives no answer in 5 s leaves the call to WPAD and then direct, and so does a proxy of its that does not
-  carry the call (`Rules::carry`). A new source comes with its row in the table test `the_way_out_is_the_one_from_before_…`.
+- ⚠ **A server that reached lgrai.app before a new source of a proxy was read still reaches it, by the same way.** The machine's PAC comes last, for
+  global alone, and only where the way from before does not reach it. A new source comes with its row in the table test `the_way_out_is_the_one_from_before_…`.
+- ⚠ **A tunnel that opens, and a TLS handshake that passes, prove nothing**: an inspecting proxy whose CA the machine trusts answers with its own page.
+  A way is taken once global's `/api/health` has answered by it (`Rules::try_pac`), and left when a call's answer is not global's (`Rules::heard`: an object or
+  a 204 is). ⚠ Never send the request again by another way: it may change something. Only the opening is tried twice.
+- ⚠ **For another host nobody can tell**: the API's calls are encrypted to the site, so the supervisor sees bytes. That is why the machine's PAC does not
+  count there, and `EGRESS_PAC` does.
+- ⚠ **A way that is silent is waited for once**: the other one is tried beside it after 5 s (a call of the API may have only 10), and a proxy that failed is left alone for a minute.
 - ⚠ **Every call goes through `Rules::carry`**, never through `Rules::way` and a connect of its own: that would have no way back.
-- ⚠ **WinHTTP keeps a PAC's script by the text of its address, for the whole process**, a failure too: another session, `WinHttpResetAutoProxy` and
-  its no-cache flags change nothing (measured). `spelled` gives the address another spelling each minute. `EGRESS_PAC` is asked as it is written.
+- ⚠ **Windows' service `WinHttpAutoProxySvc` keeps a PAC's script by the text of its address, for every process**, a failure too: a restart, another session,
+  `WinHttpResetAutoProxy` and its no-cache flags change nothing (measured). `spelled` gives the address another spelling at each reading, by the machine's clock.
+  `EGRESS_PAC` is asked as it is written.
+- ⚠ **Each spelling leaves a copy of the script in that service** (about 0.05 MB for one of 10 KB, 0.2 MB for 100 KB, let go of within ten minutes), so the PAC is read at most once in five
+  minutes, and never while calls reach global.
 - ⚠ WinHTTP sends a loopback host directly whatever the PAC says: a test of a PAC names another host.
 - ⚠ A lookup that may hang runs on a thread of its own (`within`), not on a blocking thread of the runtime, which a stop would wait for.
 - ⚠ **What the page is told is a cause, never the error** (`ProxyRefused::cause`, `server-status.ts#PROXY_CAUSES`): the error names the proxy's address.
