@@ -1747,3 +1747,11 @@ A shop entered 3,200 pieces at a price below zero, a slip of a sign, and sold 1,
 - **Page**: `ui-shared/composables/price-below-zero`, `PriceBelowZeroQuestion.vue`, once in `App.vue`. A role that sees no costs is asked
   about the goods without the price.
 - Tests: `integration/price-below-zero.flow.test.ts` (each door), `unit/price-below-zero.test.ts`, `e2e/price-below-zero.spec.ts`.
+
+## A document past 60 lines draws the fields of the rows in view (2026-12-30, #1833, FR-30.33)
+
+- **700 lines**: 2.4 s to the first key instead of 14, 55 MB instead of 725, a key 70 ms instead of 0.8 s. Up to 60 lines as before.
+- **Every line keeps its row**: out of view it is text of the same height, so the page's find, printing and the line numbers
+  hold. The row a person is in, and a line still waiting for its price, keep their fields wherever they are.
+- **A picked article brings its name**: its line no longer reads the article again to show it.
+- Tests: `unit/rows-in-view.test.ts`, `e2e/long-document.spec.ts` (300 lines by the keyboard; each of the eight documents saves).
