@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(whose(499, &holds(Some("498"))).unwrap(), Whose::Anothers);
         assert!(whose(499, &|_| bail!("-25293")).is_err(), "a refusal is never taken for none");
         let word = anothers_word("_lgrserver", 499, std::path::Path::new("/data"));
-        assert!(word.contains("security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain") && word.contains("node.key"), "{word}");
+        assert!(word.contains("security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain") && word.contains("node.key"));
     }
 
     /// Run by `scripts/macos-service-lane.sh` as each user in turn, after `service install`: this is not

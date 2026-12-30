@@ -243,7 +243,7 @@ impl ApiWatch {
     }
 
     /// As if the machine had slept for `secs`, for as long as the supervisor runs.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     fn sleeps(&mut self, secs: u64) {
         self.base = self.base.checked_sub(Duration::from_secs(secs)).unwrap();
     }
@@ -1219,8 +1219,8 @@ impl Supervisor {
         self.serving.started(Api::double("", socket, secret));
     }
 
-    /// The watch's numbers, below the least the helper's tuning allows, and a sleep of the machine.
-    #[cfg(test)]
+    /// The watch's numbers, below the least the helper's tuning allows, and a sleep of the machine. Asked by `by_handover_pipe`, which macOS has not.
+    #[cfg(all(test, not(target_os = "macos")))]
     pub fn watch_by(&self, rules: crate::helper::Tuning, sleeps: u64) {
         let mut w = self.api_watch.lock().unwrap();
         w.set_rules(rules);
