@@ -296,6 +296,8 @@ fn a_service_is_down_only_by_looks_that_were_answered() {
     assert_eq!(looks(0..100), (Look::Unknown, 15));
     // Back in the last second: systemd's own restart may be under way, so it is looked at for as long again.
     assert_eq!(looks(0..14), (Look::Down, 29));
+    // Down before it too: what was seen before the bus went counts no more.
+    assert_eq!(looks(5..8), (Look::Down, 23));
 }
 
 /// A watch during which systemd cannot be asked for longer than a service may be down goes by what the supervisor says of itself.
