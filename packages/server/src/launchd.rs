@@ -560,7 +560,10 @@ mod tests {
         let read = |f: &Path| std::fs::read_to_string(f).unwrap();
         // As a version before FR-20.149 wrote it.
         std::fs::write(&server_file, server.replace("  <key>SessionCreate</key><true/>\n", "")).unwrap();
-        std::fs::set_permissions(&server_file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        // What a run that was killed left, open to all.
+        let left = dir.path().join("ai.lgrai.server.plist.incoming");
+        std::fs::write(&left, "half").unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o666)).unwrap();
         std::fs::write(&helper_file, helper).unwrap();
         assert_eq!(keep().unwrap(), [LABEL]);
         assert_eq!((read(&server_file).as_str(), read(&helper_file).as_str()), (server, helper));
