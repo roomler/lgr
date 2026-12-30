@@ -34,6 +34,7 @@ import { interruptedDocuments, unfinishedReceipts, unfinishedRefusal } from 'ser
 import { licenceGate } from 'services/biz/licence/master-licence.service'
 import { BULGARIAN_TIME_ZONE, localDayWindow } from 'services/biz/local-day'
 import { computePosTotals, roundCents } from 'config/pos-totals'
+import { FISCAL_QTY_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { newSaleRounds } from 'services/biz/line-rounding'
 import { IdempotencyError, clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS } from 'services/biz/hot-path-key'
 import { withVisibleTrails } from 'services/biz/access/price-trails'
@@ -92,6 +93,15 @@ const TENDER = t.Object({
   reference: t.Optional(t.String()),
 })
 
+/**
+ * #1892: a line sells above 0, to the three decimals a fiscal device takes (half a metre, 0.3 kg). Refused by its code
+ * and not by the schema, whose 422 is English and names a field: the till says it in the cashier's words.
+ */
+function saleQuantityRefusal(lines: Array<{ quantity: number }>) {
+  const at = lines.findIndex(l => !(l.quantity > 0) || roundTo(l.quantity, FISCAL_QTY_DECIMALS) !== roundTo(l.quantity, QTY_DECIMALS))
+  return at < 0 ? null : { code: 'sale_quantity_invalid', lines: [{ line: at + 1 }], message: `The quantity on line ${at + 1} must be above 0, with at most three decimals. Nothing was sold.` }
+}
+
 /** The body of a POS sale. */
 const SALE_BODY = t.Object({
   type: t.Union([t.Literal('sale'), t.Literal('return'), t.Literal('exchange')]),
@@ -99,7 +109,7 @@ const SALE_BODY = t.Object({
   lines: t.Array(t.Object({
     productId: t.String(),
     name: t.String(),
-    quantity: t.Number({ minimum: 1 }),
+    quantity: t.Number(), // `saleQuantityRefusal` says which, by a code the till has words for
     unitPrice: t.Number(),
     discount: t.Optional(t.Number()),
     taxRate: t.Optional(t.Number()),
@@ -699,6 +709,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         if (replayed) return replayed
         // FR-20.135: its till cancelled it, for it had no answer. One written while that was asked gives way itself (`runSaleSteps`).
         if (key && keyIsRefused(session, key)) return status(409, { ...SALE_CANCELLED })
+        const quantity = saleQuantityRefusal(body.lines)
+        if (quantity) return status(422, quantity)
         // H5: Server-side total validation. ⚠ After the key: the org may round otherwise than when the sale was made.
         const roundsLines = await newSaleRounds(orgId, body)
         let verified: ReturnType<typeof validateTotals>

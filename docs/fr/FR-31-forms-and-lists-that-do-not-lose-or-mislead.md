@@ -356,6 +356,11 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 
 ### Across this FR
 
+**FR-31.26 — A price a person gave stays (MUST, #1892).**
+- No answer asked for before it comes over a price, a cost or a price level a person typed or picked, on any document that asks for one. What replaces a typed price as a rule still does: a change of the customer, a price chosen for the whole document, another article on the line.
+- An answer for a line that is gone, or that names another article by now, is dropped. It is never put on the line that took its place.
+- An answer does not take the cursor out of the line's price or quantity.
+
 **FR-31.23 — Contracts that do not move (MUST).**
 - Route names stay: the per-user column choice is keyed by them and the e2e suite navigates by them.
 - No payload changes: `_key` and the formatter are display only. The document, movement and count payload tests pass unmodified.
@@ -682,3 +687,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
   journal entry's header) is compared too; a payment is no change; no clock of the computer decides, and an entry that knows
   nothing of its record says so and shows both; a kept edit goes over its record once Retry has read it; a draft movement
   booked meanwhile goes by the booked movement's rule. Test: `unit/kept-record-names`.
+- **FR-31.26** (#1892): a price a person gave stays. `document-form/price-asks.ts` says of each answer whether it may still go on its
+  line; `useLineStock#costGiven` the same for a movement's cost, `gr-product-update#seedPicked` for the article's prices beside a bill's
+  or a receipt's line, `PosTerminalView#applyNamedPrice` for the till's price for all. Tests: `unit/typed-price-late-answer`,
+  `unit/line-stock`, e2e `typed-price-late-answer.spec.ts` (red before the change) and `movement-line-stock.spec.ts`.

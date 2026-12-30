@@ -6,7 +6,7 @@
  */
 import { documentRoundsLines } from 'config/line-rounding'
 import { wholeDiscountOf } from 'config/document-discount'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 import { getDocument, listDocuments, listNotesOf, type DocumentContact, type DocumentListParams } from '../../../api/documents'
 import { getContact, listContacts } from '../../../api/contacts'
 import { getProduct } from '../../../api/products'
@@ -133,6 +133,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           prefilledFrom = ''
           return
         }
+        // #1892: what the person types while the invoice loads is theirs, and is not lost with the lines it replaces.
+        const before = new Map(form.lines.map((l) => [toRaw(l), JSON.stringify(l)]))
+        const discountBefore = form.documentDiscount
         try {
           const { invoice } = await getDocument(newId)
           const notes = await otherNotesOf(invoice)
@@ -145,9 +148,16 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           if (note.currency) form.currency = note.currency
           form.exchangeRate = note.exchangeRate
           if (note.lines.length) {
-            form.lines = note.lines as Line[]
+            // A line of the invoice picked before goes with it, changed or not.
+            const typed = form.lines.filter((l) => l.chargedPrice === undefined && (l.productId || l.description || l.unitPrice) && before.get(toRaw(l)) !== JSON.stringify(l))
+            const discount = form.documentDiscount
+            form.lines = [...(note.lines as Line[]), ...typed]
             form.documentDiscount = note.documentDiscount
             form.invoiceDiscount = note.invoiceDiscount
+            if (discount !== discountBefore) {
+              form.documentDiscount = discount
+              if (form.invoiceDiscount) form.invoiceDiscount = { ...form.invoiceDiscount, own: true }
+            }
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
             syncDocLevelFromLines()
           }

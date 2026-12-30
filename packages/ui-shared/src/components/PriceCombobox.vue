@@ -343,9 +343,18 @@ function onValueClick() {
 const opened = ref(false)
 const deferred = () => !props.autoApplyResolved && !opened.value
 function onFocused(focused: boolean) {
+  if (!focused) keepTyped()
   if (!focused || opened.value) return
   opened.value = true
   if (!options.value.length || !resolvedKey.value) void loadOptions()
+}
+/**
+ * #1892: the price typed is the one the line already shows. The combobox takes no notice of it, so nothing said the
+ * person gave it, and the answer still on its way came over it.
+ */
+function keepTyped() {
+  const typed = parseTypedPrice(field.value?.$el?.querySelector('input')?.value)
+  if (props.typed && typed !== null && roundPrice(typed) === props.modelValue) emit('chosen')
 }
 function maybeLoad() {
   if (deferred()) return

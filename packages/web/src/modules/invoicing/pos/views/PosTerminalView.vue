@@ -252,7 +252,7 @@
 
 <script setup lang="ts">
 import { formatDate, formatMoney, timeInZone } from 'ui-shared/format'
-import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -389,7 +389,7 @@ function addToCart(p: CatalogProduct) {
   if (existing) { existing.quantity++ } else {
     cart.value.push({ productId: p.productId, name: p.productName, quantity: 1, unitPrice: p.unitPrice, taxRate: p.taxRate })
     // A document-wide price applies to lines added after it was chosen, too.
-    if (docPriceName.value) void applyNamedPrice(cart.value.length - 1, docPriceName.value)
+    if (docPriceName.value) void applyNamedPrice(cart.value[cart.value.length - 1], docPriceName.value)
   }
 }
 
@@ -414,6 +414,12 @@ function optionValue(o: PriceOption) { return o.type === 'base' ? BASE_PRICE : o
 function onLinePriceSelected(idx: number, opt: PriceOption) {
   const line = cart.value[idx]
   if (!line || basketFrozen.value) return
+  pricePicks.set(toRaw(line), (pricePicks.get(toRaw(line)) ?? 0) + 1)
+  putPrice(line, opt)
+}
+/** How often the cashier picked a line's own price: a price for the whole document asked for before leaves it (#1892). */
+const pricePicks = new WeakMap<object, number>()
+function putPrice(line: CartItem, opt: PriceOption) {
   line.unitPrice = opt.price
   line.priceName = opt.type === 'base' ? undefined : opt.name
 }
@@ -439,21 +445,24 @@ async function loadDocPriceNames() {
   }
 }
 
-/** Put line `idx` on the price called `name`. Returns false when the product has no such price. */
-async function applyNamedPrice(idx: number, name: string): Promise<boolean> {
-  const line = cart.value[idx]
-  if (!line) return false
+/**
+ * Put a line on the price called `name`. Returns false when the product has no such price. ⚠ The line itself, never its
+ * place: a line removed while the prices loaded put this one's price on the article under it (#1892). A line that is
+ * gone, sold or given its own price meanwhile is left, and so is every line once another price was chosen.
+ */
+async function applyNamedPrice(line: CartItem, name: string, picks = pricePicks.get(toRaw(line))): Promise<boolean> {
   const opt = (await optionsFor(line.productId)).find(o => optionValue(o) === name)
+  if (docPriceName.value !== name || basketFrozen.value || !cart.value.includes(line) || pricePicks.get(toRaw(line)) !== picks) return true
   if (!opt) return false
-  onLinePriceSelected(idx, opt)
+  putPrice(line, opt)
   return true
 }
 
 async function applyDocPrice(name: string | null) {
   if (!name) return // cleared: lines keep the prices they have
   let missing = 0
-  for (let i = 0; i < cart.value.length; i++) {
-    if (!(await applyNamedPrice(i, name))) missing++
+  for (const { line, picks } of cart.value.map(line => ({ line, picks: pricePicks.get(toRaw(line)) }))) {
+    if (!(await applyNamedPrice(line, name, picks))) missing++
   }
   // ⚠ Say so rather than leave a mixed basket looking uniform.
   if (missing) showSnackbar(t('pos.priceForAllMissing', { count: missing }), 'warning')
