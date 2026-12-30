@@ -114,3 +114,24 @@ export async function around<T>(when: (update: any) => boolean, run: (id: string
     return out
   } finally { (Invoice as any).findOneAndUpdate = real }
 }
+
+/**
+ * The renewals of a lease sent from here on (`hot-path-key.ts#keepLease`, whose first goes at once and is waited for by nobody):
+ * `landed` answers once each has. In a shop another run takes a document over only after its lease lapsed; a test that writes that
+ * run's lease before then has it overwritten by one still on its way (#1852).
+ */
+export function renewals(): { landed: () => Promise<void>; undo: () => void } {
+  const real = Invoice.updateOne
+  const sent: Promise<unknown>[] = []
+  ;(Invoice as any).updateOne = function (this: unknown, f: any, u: any, ...rest: any[]) {
+    const q = (real as any).call(Invoice, f, u, ...rest)
+    if (Object.keys(u?.$set ?? {}).join() !== 'leaseUntil') return q
+    const exec = q.exec.bind(q)
+    q.exec = () => { const p = exec(); sent.push(p); return p }
+    return q
+  }
+  return {
+    landed: async () => { expect(sent.length).toBeGreaterThan(0); await Promise.all(sent) },
+    undo: () => { (Invoice as any).updateOne = real },
+  }
+}

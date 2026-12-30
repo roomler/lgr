@@ -1977,3 +1977,14 @@ movement of both live shops was completed.
 - **For an org whose movements are all completed nothing changed**: compared with the program before, over two shops of 3,700 movements each, every part of the three workbooks was equal.
 - **Not done:** 18.8 shows the stock as it is when the table is made. Annex 29 asks for the quantity and value at the start and at the end of the period.
 - Tests: `integration/supto-booked-movements.flow.test.ts`.
+
+## The newest receipt goes back first, whatever the ids say (2026-12-30, #1852)
+
+An invoice paid in parts, 14 and then 10, is refunded newest first: 10, then 14. On CI it went 14 first, once. The order was that of the documents'
+ids. An id holds the second and a counter, and the counter began again from zero between the two payments of one second (`…ffffa3`, then `…00000a`).
+It happens once in 16 million ids of a process, and with two API processes two payments of one second had no order at all. The sums were right
+either way; which receipt was reversed first was not the one FR-23 names.
+
+- **Now** the order is the moment a receipt was made, and its id within one millisecond (`refund-budget.ts#newestFirst`), for the money and for the device.
+- Tests: `unit/refund-newest-first.test.ts`, and `cash-invoice-refunds.flow` with the counter set to begin again between the two payments. The test
+  of a payment another run prints (`print-taken-by-another.flow`) waits until its run's own renewal of the lease has landed (`two-runs.ts#renewals`).
