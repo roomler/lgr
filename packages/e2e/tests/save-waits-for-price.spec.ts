@@ -150,6 +150,8 @@ for (const name of ['cash sale', 'invoice'] as const) {
   })
 
   test(`${name}: no price comes: said, nothing stored, and the second press goes on; a typed price is not waited over`, async ({ page }) => {
+    // The page's own clock is moved on: its ten seconds are not sat out.
+    await page.clock.install()
     const { form, net, customers } = await open(page, name)
     const said = page.locator('.v-snackbar').filter({ hasText: 'the server gave no price for a line' })
     net.fail()
@@ -162,13 +164,17 @@ for (const name of ['cash sale', 'invoice'] as const) {
 
     // Held for good: ten seconds, then the same.
     net.sent.length = 0
-    await expect(said).toBeHidden({ timeout: 12000 })
+    await page.clock.fastForward(8500)
+    await expect(said).toBeHidden()
     net.hold()
     await choose(page, form, customers[0].name)
     await form.save(page).click()
-    await page.waitForTimeout(5000)
+    await page.waitForTimeout(300)
+    await page.clock.fastForward(8500)
+    await page.waitForTimeout(300)
     await expect(said).toBeHidden()
-    await expect(said).toBeVisible({ timeout: 8000 })
+    await page.clock.fastForward(1500)
+    await expect(said).toBeVisible()
     expect(net.sent).toEqual([])
     await form.save(page).click()
     await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 10 }]])

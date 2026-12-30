@@ -3379,6 +3379,8 @@
     },
     "takingBuild": "Loading the new version of LGR…",
     "scansMissed": "Articles scanned while the new version of LGR was loading are not in the cart. Scan them again.",
+    "scanNotRun": "The sale was not recorded: a code gave no article, or the server did not answer for it. Check the cart and the search, then press again to go on.",
+    "articlesMissed": "Neither in the cart nor in the sale, because they came while a sale was being recorded: {articles}. Scan them again.",
     "saleOutcomeUnknown": "No answer from the server — the sale may already be recorded. Press Complete Sale again: it will not ring the basket up twice. The basket stays locked until then.",
     "kept": {
       "here": "It was sent at {time}, before this page was loaded.",

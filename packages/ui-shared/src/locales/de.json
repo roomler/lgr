@@ -1552,6 +1552,8 @@
     },
     "takingBuild": "Die neue Version von LGR wird geladen…",
     "scansMissed": "Artikel, die beim Laden der neuen Version von LGR gescannt wurden, sind nicht im Warenkorb. Scannen Sie sie erneut.",
+    "scanNotRun": "Der Verkauf wurde nicht erfasst: Zu einem Code wurde kein Artikel gefunden, oder der Server hat dazu nicht geantwortet. Prüfen Sie Warenkorb und Suche und drücken Sie dann erneut, um fortzufahren.",
+    "articlesMissed": "Weder im Warenkorb noch im Verkauf, weil sie während der Erfassung eines Verkaufs kamen: {articles}. Scannen Sie sie erneut.",
     "saleOutcomeUnknown": "Keine Antwort vom Server — der Verkauf ist möglicherweise schon gebucht. Erneut auf „Verkauf abschließen“ drücken: der Warenkorb wird nicht doppelt verbucht. Bis dahin bleibt der Warenkorb gesperrt.",
     "kept": {
       "here": "Er wurde um {time} gesendet, bevor diese Seite geladen wurde.",

@@ -12,8 +12,10 @@ import { useSnackbar } from './useSnackbar'
  *
  * Nor does it run over a text that is no figure (#1882), nor before a price that was asked for (#1895), unless it is
  * `anyway`: a delete saves nothing. The figures first: what stands in a field may be the price, or ask for one.
+ *
+ * `noScan`: what is said when a code got no line; the till has no message over its lines to send the cashier to.
  */
-export function useAfterScans() {
+export function useAfterScans(noScan = 'lineScan.notRun') {
   const { t } = useI18n()
   const { showFirst } = useSnackbar()
   const { figuresRead } = useFigures()
@@ -42,7 +44,7 @@ export function useAfterScans() {
       else action()
     }
     const scans = scansSettled()
-    if (scans) after(scans, priced, 'lineScan.notRun')
+    if (scans) after(scans, priced, noScan)
     else priced()
   }
 

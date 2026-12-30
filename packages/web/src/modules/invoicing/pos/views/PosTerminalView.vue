@@ -90,6 +90,7 @@
         :discount-field="discountOn"
         :filters="{ type: true, tags: true }"
         @add="addToCart"
+        @missed="(code: string, takeOut: () => void) => { if (basketFrozen) { articleMissed(code, code); takeOut() } }"
         @quantity="(idx: number, q: number) => { if (!basketFrozen) cart[idx].quantity = q }"
         @remove="(idx: number) => { if (!basketFrozen) cart.splice(idx, 1) }"
         @price="onLinePriceSelected"
@@ -105,6 +106,10 @@
                    does go into the cart, and must not take the word about the lost one away. -->
               <v-alert v-if="scansMissed" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="scans-missed" @click:close="scansMissed = false; terminal?.focusSearch()">
                 {{ $t('pos.scansMissed') }}
+              </v-alert>
+              <!-- #1897: scanned while a sale was recorded. It stays with the sale's result, until it is closed or the next sale is done. -->
+              <v-alert v-if="articlesMissed.size" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="articles-missed" @click:close="articlesMissed.clear(); terminal?.focusSearch()">
+                {{ $t('pos.articlesMissed', { articles: [...articlesMissed.values()].map(m => m.name).join(', ') }) }}
               </v-alert>
               <!-- FR-22.54: the sale just made stays on screen until the next article goes into
                    the cart: its number, what was paid, and what printed — or that nothing did. -->
@@ -154,7 +159,7 @@
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
               </v-alert>
-              <v-btn color="success" size="large" block :disabled="cart.length === 0 || !!finishing || ((saleBlocked || !!unsure) && !answerLost)" :loading="loading" data-testid="complete-sale" @click="completeSale">
+              <v-btn color="success" size="large" block :disabled="cart.length === 0 || saleStopped" :loading="loading || (!!saleWaits && !answerLost)" data-testid="complete-sale" @click="pressSale">
                 {{ $t('pos.completeSale') }}
               </v-btn>
               <v-btn v-if="answerLost && keptHere && canCancel" variant="outlined" block class="mt-3" :disabled="loading" :loading="!!finishing" data-testid="cancel-lost-sale" @click="cancelKept(keptHere)">
@@ -252,7 +257,7 @@
 
 <script setup lang="ts">
 import { formatDate, formatMoney, timeInZone } from 'ui-shared/format'
-import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -275,6 +280,8 @@ import { getOrg } from 'ui-shared/session/session'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
 import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTerminal.vue'
+import { priceAsked } from 'ui-shared/composables/price-lookups'
+import { useAfterScans } from 'ui-shared/composables/useAfterScans'
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
@@ -380,9 +387,14 @@ const {
 const discountOn = computed(() => selectedCols.value.includes('discount'))
 const showDiscount = computed(() => discountOn.value || totals.value.discountTotal > 0)
 
+/** #1897: the articles that came while a sale was recorded: in no cart, so the page names them. `sale`: how many were done by then. */
+const articlesMissed = reactive(new Map<string, { name: string; sale: number }>())
+let salesDone = 0
+function articleMissed(id: string, name: string) { articlesMissed.set(id, { name, sale: salesDone }) }
+
 function addToCart(p: CatalogProduct) {
   if (takingBuild.value) return scanMissed() // an answer that came as the page goes
-  if (basketFrozen.value) return
+  if (basketFrozen.value) return articleMissed(p.productId, p.productName)
   // The next customer's first article: the last sale's result has been seen.
   lastSale.value = null
   const existing = cart.value.find(c => c.productId === p.productId)
@@ -405,6 +417,7 @@ const priceCache = new Map<string, PriceOption[]>()
 async function optionsFor(productId: string): Promise<PriceOption[]> {
   if (!priceCache.has(productId)) {
     const res = await fetchPriceOptions(orgUrl(), productId, undefined, 1, true)
+    if (res.failed) throw new Error('no answer') // never kept as "no such price"
     priceCache.set(productId, res.options || [])
   }
   return priceCache.get(productId)!
@@ -434,7 +447,7 @@ async function loadDocPriceNames() {
   try {
     const seen = new Map<string, string>()
     for (const line of cart.value) {
-      for (const o of await optionsFor(line.productId)) {
+      for (const o of await optionsFor(line.productId).catch(() => [])) {
         const v = optionValue(o)
         if (!seen.has(v)) seen.set(v, priceOptionLabel(o, t, locale.value))
       }
@@ -448,22 +461,25 @@ async function loadDocPriceNames() {
 /**
  * Put a line on the price called `name`. Returns false when the product has no such price. ⚠ The line itself, never its
  * place: a line removed while the prices loaded put this one's price on the article under it (#1892). A line that is
- * gone, sold or given its own price meanwhile is left, and so is every line once another price was chosen.
+ * gone, sold or given its own price meanwhile is left, and so is every line once another price was chosen. "Complete sale"
+ * waits for it (#1897); undefined when no answer came.
  */
-async function applyNamedPrice(line: CartItem, name: string, picks = pricePicks.get(toRaw(line))): Promise<boolean> {
-  const opt = (await optionsFor(line.productId)).find(o => optionValue(o) === name)
-  if (docPriceName.value !== name || basketFrozen.value || !cart.value.includes(line) || pricePicks.get(toRaw(line)) !== picks) return true
-  if (!opt) return false
-  putPrice(line, opt)
-  return true
+function applyNamedPrice(line: CartItem, name: string): Promise<boolean | undefined> {
+  const picks = pricePicks.get(toRaw(line))
+  const wanted = () => docPriceName.value === name && cart.value.includes(line) && pricePicks.get(toRaw(line)) === picks
+  return priceAsked(async () => {
+    const opt = (await optionsFor(line.productId)).find(o => optionValue(o) === name)
+    if (basketFrozen.value || !wanted()) return true
+    if (!opt) return false
+    putPrice(line, opt)
+    return true
+  }, wanted)
 }
 
 async function applyDocPrice(name: string | null) {
   if (!name) return // cleared: lines keep the prices they have
-  let missing = 0
-  for (const { line, picks } of cart.value.map(line => ({ line, picks: pricePicks.get(toRaw(line)) }))) {
-    if (!(await applyNamedPrice(line, name, picks))) missing++
-  }
+  // All asked for at once: asked in turn, a sale pressed between two of them would not know of the second.
+  const missing = (await Promise.all(cart.value.map(line => applyNamedPrice(line, name)))).filter(had => had === false).length
   // ⚠ Say so rather than leave a mixed basket looking uniform.
   if (missing) showSnackbar(t('pos.priceForAllMissing', { count: missing }), 'warning')
 }
@@ -790,6 +806,23 @@ function showSold(data: PosSaleAnswer, body: PosSaleBody, also: string[] = []): 
   return warnings
 }
 
+/** What holds the pay button besides an empty cart. */
+const saleStopped = computed(() => !!finishing.value || ((saleBlocked.value || !!unsure.value) && !answerLost.value))
+const { held: saleWaits, afterScans } = useAfterScans('pos.scanNotRun')
+
+/**
+ * #1897: the pay button. A new sale waits for a code still looked up and a price asked for. ⚠ Never the press that asks again for
+ * a sale whose answer is awaited: it sends what was sent. The button's own `loading` stops the mouse only, not a scanner's Enter.
+ */
+function pressSale() {
+  if (loading.value) return
+  if (answerLost.value) return void completeSale()
+  // The page may have changed during the wait: another basket, or a question open whose words say that nothing is sold.
+  afterScans(() => { if (!answerLost.value && !saleStopped.value && !leaveAsked.value && !closeSessionDialog.value) void completeSale() })
+  // The next scan goes to the search, where its article is known, and not into this button.
+  if (selling.value || saleWaits.value) terminal.value?.focusSearch()
+}
+
 async function completeSale() {
   if (!figuresRead()) return
   if (cart.value.length === 0 || !activeSession.value || (unsure.value && !answerLost.value)) return
@@ -827,6 +860,8 @@ async function completeSale() {
     }
     cart.value = []
     scansMissed.value = false
+    for (const [id, m] of articlesMissed) if (m.sale < salesDone) articlesMissed.delete(id)
+    salesDone++
     // The next customer starts on each product's own price, not the last basket's choice.
     docPriceName.value = null
     // FR-22.54 (B-18): and on cash, with the cursor in an empty search — the method used to stay
@@ -870,7 +905,7 @@ const saleInHand = () => cart.value.length > 0 || loading.value
 // FR-20.129: between two sales this page takes the build served. The last sale stays on screen across the load (FR-22.54).
 const LAST_SALE_KEY = 'lgr_last_sale'
 const { takingBuild, saleDone, scansMissed, takesScans, scanMissed } = useTakeBuild({
-  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value,
+  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value || articlesMissed.size > 0,
   leaving: () => {
     if (lastSale.value) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value }))
   },
