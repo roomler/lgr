@@ -30,7 +30,7 @@ import { dateLeavesNumberYear } from '../number-year-lock.js'
 import { isPendingNumber } from '../cash-register/pending-number.js'
 import { logger } from '../../logger/logger.js'
 import { carryDocumentParty } from './movement-party.js'
-import { documentStockRefusal, followDocumentStock, recostDueOf, recostMark } from './document-stock.js'
+import { documentStockRefusal, editBelowZero, followDocumentStock, recostDueOf, recostMark } from './document-stock.js'
 import { correctsAnother, foreignCurrencyRefusal, orderLinkRefusal, round2, validateRelatedInvoiceRef, validateReservationLineRefs } from './document-checks.js'
 import { changeDocumentParty, givenAddress, isPartyOnlyBody } from './party-change.js'
 import { refuse, Refused } from './refused.js'
@@ -68,6 +68,8 @@ const DISCOUNT_LEFT_OUT = {
 export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   const { orgId, id, user, body } = req
   const r = getRepos()
+  const takeBelowZero = body.takeBelowZero === true
+  delete body.takeBelowZero
 
   // Sanitize empty string IDs to undefined
   if (!body.contactId) body.contactId = undefined
@@ -250,6 +252,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // #1365: an issued document's stock follows its lines, below. Lines it could not book are refused here, before
   // anything is written: the document would say one thing and the warehouse another.
   const linesEdited = Array.isArray(body.lines) && existing.status !== 'draft'
+  // #1841: goods an edit books again, by its lines or by its discount, at a price below zero they did not have.
+  const below = takeBelowZero ? null : await editBelowZero(orgId, existing, { ...existing, ...body })
+  if (below) return refuse(409, below)
   if (linesEdited) {
     const stockRefused = await documentStockRefusal(orgId, existing, { ...existing, ...body })
     if (stockRefused) return refuse(422, stockRefused)

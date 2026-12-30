@@ -8,6 +8,7 @@ import { revertMovement } from '../movement-revert.service.js'
 import { discountMoved } from '../bill-net-price.js'
 import { isSupplierBill } from '../bill-stock-receipt.service.js'
 import { receiptsOverlapping } from '../receipt-bill.service.js'
+import { billBelowZero, type BelowZeroQuestion } from '../price-below-zero.js'
 import { logger } from '../../logger/logger.js'
 
 /**
@@ -164,6 +165,13 @@ export async function documentStockRefusal(orgId: string, before: IInvoice, afte
   } catch (e) {
     return { code: 'edit_short_stock', message: `${after.invoiceNumber}: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.` }
   }
+}
+
+/** #1841: the question an edit raises that books goods again at a price below zero they did not have; null where its stock does not follow. */
+export async function editBelowZero(orgId: string, before: IInvoice, after: IInvoice): Promise<BelowZeroQuestion | null> {
+  const below = await billBelowZero(orgId, after, before)
+  const planned = below && await planOf(orgId, before, after)
+  return planned && 'plan' in planned ? below : null
 }
 
 /** One warehouse's change, as `followDocumentStock` would make it: quantities by article id, before and after. */

@@ -245,14 +245,14 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit-batch', { count: ids.length })
       void (async () => {
         try {
-          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, hand: b.hand },
+          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, takeBelowZero: b.takeBelowZero, hand: b.hand },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
         } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Array(t.String())), hand: t.Optional(t.Array(t.Object({ docFileId: t.String(), movementId: t.String({ pattern: '^[0-9a-fA-F]{24}$' }), same: t.Boolean() }))) }) },
+    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Array(t.String())), takeBelowZero: t.Optional(t.Array(t.String())), hand: t.Optional(t.Array(t.Object({ docFileId: t.String(), movementId: t.String({ pattern: '^[0-9a-fA-F]{24}$' }), same: t.Boolean() }))) }) },
   )
 
   // ── Read back the stored review rows for a selection or a whole date. Runs NO engine: opening
@@ -424,13 +424,13 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit', { docFileId: id })
       void (async () => {
         try {
-          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, same: b.same, another: b.another })
+          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts, takeBelowZero: b.takeBelowZero, same: b.same, another: b.another })
           await completeJob(task.id, result)
         } catch (e: any) { await failJob(task.id, errorWords(e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()), same: t.Optional(t.Union([t.String({ pattern: '^[0-9a-fA-F]{24}$' }), t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))])), another: t.Optional(t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))) })) },
+    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()), takeBelowZero: t.Optional(t.Boolean()), same: t.Optional(t.Union([t.String({ pattern: '^[0-9a-fA-F]{24}$' }), t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))])), another: t.Optional(t.Array(t.String({ pattern: '^[0-9a-fA-F]{24}$' }))) })) },
   )
 
   // ── #1763: the paper is no longer kept with a delivery entered by hand: nothing is unbooked. ──────

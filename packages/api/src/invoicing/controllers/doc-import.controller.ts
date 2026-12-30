@@ -29,6 +29,7 @@ import { commitDocuments, type CommitItem } from 'services/biz/doc-import/commit
 import { withLineCostsOf } from 'services/biz/doc-import/history'
 import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
+import { belowZeroQuestion, importBelowZero, movementComingIn } from 'services/biz/price-below-zero'
 import { bookedFor, reviewFor } from 'services/biz/doc-import/cost-view'
 import { ANALYZE_JOB } from 'services/biz/doc-import/withheld-costs'
 import { duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
@@ -304,6 +305,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             history: t.Optional(t.Boolean()),
             // #1602: a person takes the costs that are not certain. `commitDocuments` asks the role for costs.
             takeStatedCosts: t.Optional(t.Boolean()),
+            takeBelowZero: t.Optional(t.Boolean()),
           })),
         })),
       }),
@@ -338,6 +340,11 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
               results.push({ id, ok: false, code: misfit.code, error: misfit.message })
               continue
             }
+            const below = body.takeBelowZero ? null : await belowZeroQuestion(orgId, movementComingIn(draft), { showsPrices: seesCosts(grantOf(user)) })
+            if (below) {
+              results.push({ id, ...importBelowZero(below) })
+              continue
+            }
             // Confirming is what writes stock — the movement equivalent of issuing a draft.
             const m = await confirmMovement(id)
             // #1556: whoever makes stock documents may confirm one; its number goes to who may read it.
@@ -354,7 +361,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
               results.push({ id, ok: false, ...refusedDraft })
               continue
             }
-            results.push({ id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
+            results.push({ id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false, takeBelowZero: body.takeBelowZero })) })
           }
         } catch (e: any) {
           // A movement another request holds is refused by its number.
@@ -370,6 +377,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
         target: t.Optional(targetSchema),
         ids: t.Array(t.String()),
         adjustStock: t.Optional(t.Boolean()),
+        /** #1841: the prices below zero of these are right. */
+        takeBelowZero: t.Optional(t.Boolean()),
       }),
     },
   )

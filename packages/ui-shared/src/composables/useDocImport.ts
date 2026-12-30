@@ -6,6 +6,7 @@
  * socket: nothing in the app connects that socket today, and at one update per document a
  * 1.5s poll is already finer-grained than the work being reported.
  */
+import { askedBelowZero, type BelowZeroLine } from './price-below-zero'
 import { computed, ref } from 'vue'
 import { httpClient } from './useHttpClient'
 import { warningKey } from './docWarningText'
@@ -90,6 +91,9 @@ export interface CommitResult {
   refused?: string
   reference?: string
   error?: string
+  code?: string
+  /** #1841: with `price_below_zero`: the goods it asks about. */
+  belowZero?: BelowZeroLine[]
   /** #1602: booked, and this has to be seen of it: goods at a cost far from their average. */
   warnings?: string[]
   /** #1763: refused, and these deliveries entered by hand may be this one. */
@@ -326,9 +330,14 @@ export function useDocImport(orgUrl: () => string) {
     error.value = ''
     progress.value = 0
     try {
-      const { data } = await httpClient.post(`${orgUrl()}/doc-import/commit`, { target, items })
-      const result = await waitForTask(data.taskId)
-      committed.value = result?.results || []
+      const book = async (sent: typeof items): Promise<CommitResult[]> => {
+        const { data } = await httpClient.post(`${orgUrl()}/doc-import/commit`, { target, items: sent })
+        return (await waitForTask(data.taskId))?.results || []
+      }
+      // #1841: those whose goods have a price below zero are asked about, and sent again with the answer.
+      committed.value = await askedBelowZero(await book(items), r => r.fileId, asked => book(
+        items.filter(i => asked.some(r => r.fileId === i.fileId)).map(i => ({ ...i, options: { ...i.options, takeBelowZero: true } })),
+      ))
       return committed.value
     } catch (e: any) {
       error.value = message(e)

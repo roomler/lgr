@@ -260,3 +260,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   else the average, else the purchase price. The page and the server still take such a line; the till refuses it.
 - ⚠ **Its `costingMethod` is what says it has a cost** (`saysItsReturn`). One booked before holds its price in `resolvedUnitCost` and came
   in at 0: never read that as a cost. Taken back, it leaves at the average.
+
+## Goods at a price below zero are asked about before they come in (2026-12-30, #1841)
+
+- ⚠ **Every door that takes goods in with a price asks `price-below-zero.ts`, and never refuses**: 409 `price_below_zero` with
+  `belowZero` (the articles, quantity, price), passed by `takeBelowZero: true` in the same request; an import answers it per document,
+  before it makes anything. `/receive`, `/send`, the document's PUT, a movement's confirm and booked edit, `/doc-import/commit` and
+  `/convert`, `/bills/import/convert`, Files. A new door asks it too. Not asked: a line without stock, one below zero by its quantity,
+  a bill made from receipts, goods that stood so before an edit.
+- ⚠ **A role that sees no costs is told the goods, never the price**: `showsPrices`, and `cost-view#bookedFor` for a job's answer.
+- A page wraps its request in `askingBelowZero` (`askedBelowZero` for an import), which asks once for the whole app.
+- A goods receipt typed by hand takes no such price at all (`movementQuantityRefusal`, owner 2026-12-07; the schema's floor).

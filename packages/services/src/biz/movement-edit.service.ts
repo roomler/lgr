@@ -37,6 +37,7 @@ import { movementExternalSides } from './external-warehouses.js'
 import { claimedAsRead, endedHolderRefusal, finishReleaseOf, movementHolder, type EndedHolderRefusal } from './movement-holder.service.js'
 import { articlePrices, priceTakeChanges, pricesAtEdit } from './movement-prices.service.js'
 import { atTheAverage, mirrorLines, type ReversalShape } from './movement-revert.service.js'
+import { belowZeroQuestion, movementComingIn } from './price-below-zero.js'
 import { postingKeyOf } from './postings/posting-rules.js'
 import { inTransaction } from './transaction.js'
 import { bookLines } from './warehouse.service.js'
@@ -54,16 +55,17 @@ export type MovementEditRefusalCode =
   | 'edit_short_stock'
   | 'edit_no_lines'
   | 'cost_unknown'
+  | 'price_below_zero'
   | 'movement_changed'
   | EndedHolderRefusal['code']
 
 /** Why a booked movement is not edited, as the API answers it: a code the page words, and what it names. */
 export class MovementEditError extends Error {
-  constructor(readonly status: 409 | 422, readonly code: MovementEditRefusalCode, message: string, readonly params: Record<string, string> = {}) {
+  constructor(readonly status: 409 | 422, readonly code: MovementEditRefusalCode, message: string, readonly params: Record<string, unknown> = {}) {
     super(message)
   }
 
-  get body(): Record<string, string> {
+  get body(): Record<string, unknown> {
     return { ...this.params, code: this.code, message: this.message }
   }
 }
@@ -115,6 +117,8 @@ export interface BookedMovementEditOptions {
   forDocument?: string
   /** #1782: with `forDocument`, what the goods cost moved (a discount of their bill) though the lines read the same: booked again. */
   recost?: boolean
+  /** #1841: a person said that a price below zero is right. */
+  takeBelowZero?: boolean
 }
 
 /** The marker an import writes into `notes` (`doc-import`), which is also what keeps it from booking a document twice. */
@@ -357,6 +361,11 @@ export async function editBookedMovement(
     }
     const linesChanged = opts.recost === true || lineKey(lines) !== lineKey(original.lines.map(cleanLine))
     const restock = sidesChanged || linesChanged
+    // #1841: a document asks before its own edit is written (`document-stock#editBelowZero`).
+    if (restock && !opts.takeBelowZero && !opts.forDocument) {
+      const below = await belowZeroQuestion(orgId, movementComingIn({ fromWarehouseId: from, toWarehouseId: to, lines }), { known: movementComingIn({ fromWarehouseId: bookedFrom, toWarehouseId: bookedTo, lines: original.lines }), showsPrices: !opts.keepCosts })
+      if (below) throw new MovementEditError(409, below.code, below.message, { movementNumber, belowZero: below.belowZero })
+    }
 
     if (original.inventoryCountId && sidesChanged) {
       const count: any = await InventoryCount.findOne({ _id: original.inventoryCountId, orgId }, { countNumber: 1 }, { session }).lean().exec()

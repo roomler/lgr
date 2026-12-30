@@ -8,6 +8,7 @@
  * booked: what is left out here the commit fills in again (`withheld-costs.ts`), so a figure is ABSENT, never 0.
  */
 import { capOfTier, redactMovementLine, redactMovementTotals, redactProduct, seesCosts, seesLevel } from 'config/access'
+import type { BelowZeroLine } from '../price-below-zero.js'
 import { grantOf } from '../access/evaluate.js'
 import { duplicateFor, tillFor } from './duplicate-view.js'
 import type { ImportActor } from './target-access.js'
@@ -70,8 +71,12 @@ export function reviewFor<T extends Record<string, any>>(user: ImportActor, r: T
 }
 
 /** What an import booked, as who reads it may read it: its warnings name costs (#1602). */
-export const bookedFor = <T extends { warnings?: string[] } | null | undefined>(user: ImportActor, r: T): T =>
-  !r?.warnings?.length || seesCosts(grantOf(user)) ? r : { ...r, warnings: r.warnings.map(withoutAmounts) }
+export const bookedFor = <T extends { warnings?: string[]; belowZero?: BelowZeroLine[] } | null | undefined>(user: ImportActor, r: T): T =>
+  !(r?.warnings?.length || r?.belowZero?.length) || seesCosts(grantOf(user)) ? r : {
+    ...r, ...(r.warnings ? { warnings: r.warnings.map(withoutAmounts) } : {}),
+    // #1841: which goods, not at what.
+    ...(r.belowZero ? { belowZero: r.belowZero.map(({ price: _price, currency: _currency, ...l }) => l) } : {}),
+  }
 
 /** A review row, a stored analysis or an import's answer; anything but a stock document comes back as it is. */
 export function withoutStockFigures<T extends Record<string, any>>(r: T, grant: Grant = null, target: unknown = r?.target): T {

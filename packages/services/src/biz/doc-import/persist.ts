@@ -5,6 +5,7 @@
  * single-document path can run without touching the database.
  */
 import type { ClientSession } from 'mongoose'
+import { billBelowZero, importBelowZero, type BelowZeroLine } from '../price-below-zero.js'
 import { getRepos } from '../../context.js'
 import { File as FileModel, Invoice, Org, Product, StockMovement, SupplierProductAlias, normalizeAlias, Warehouse } from 'db/models'
 import { matchProductsExact } from './matching.js'
@@ -359,8 +360,10 @@ export interface ConvertOptions {
   history?: boolean
   /** Its document was looked for already: by the import that makes the draft, or by a person, who said to import it all the same. */
   looked?: boolean
+  /** #1841: a person said that its prices below zero are right. */
+  takeBelowZero?: boolean
 }
-export type Converted = { ok: boolean; invoiceNumber?: string; direction?: string; error?: string; code?: string; lines?: Array<{ line: number; problem: string }> }
+export type Converted = { ok: boolean; invoiceNumber?: string; direction?: string; error?: string; code?: string; lines?: Array<{ line: number; problem: string }>; belowZero?: BelowZeroLine[] }
 
 /** #1818: said of a sale whose number a voided document has. Nothing of it is kept. */
 export const numberTaken = (number: string) => `a voided document has the number ${number}, and a voided number is not given again`
@@ -433,6 +436,9 @@ export async function convertDraftIn(orgId: string, invoiceId: string, userId: s
   if (opts?.adjustStock !== false) {
     const unresolved = unbookableStockLines(invoice)
     if (unresolved.length) return { ok: false, error: unbookableStockMessage(invoice, unresolved) }
+    // #1841: as `/receive` asks. An import asks before it makes the draft (`commit.ts`).
+    const below = opts?.takeBelowZero ? null : await billBelowZero(orgId, invoice)
+    if (below) return importBelowZero(below)
   }
   // FR-20.81 (P3-6d): a document that needs a new legal number waits with its series; one that
   // carries its own number allocates none.

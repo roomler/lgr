@@ -490,6 +490,7 @@
 </template>
 
 <script setup lang="ts">
+import { askedBelowZero } from 'ui-shared/composables/price-below-zero'
 import { formatDateTime } from 'ui-shared/format'
 import ReconcileOthers from '../components/ReconcileOthers.vue'
 import HandDeliveries from '../components/HandDeliveries.vue'
@@ -854,12 +855,12 @@ async function commitReviewed() {
   if (!sent.length) { notices.value = held; noticesHeadline.value = t('files.review.commitPartial', { ok: 0, fail: held.length }); noticesOpen.value = true; return }
   busy.value = true
   try {
-    const res = await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
-      docFileIds: sent, adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
-      takeStatedCosts: [...takenCosts].filter((id) => sent.includes(id)),
-      hand: sent.flatMap((id) => Object.entries(handAnswers[id] ?? {}).map(([movementId, says]) => ({ docFileId: id, movementId, same: says === 'same' }))),
-    })
-    const results = res.results || []
+    const book = async (ids: string[], take = {}): Promise<any[]> => (await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
+      ...take, docFileIds: ids, adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
+      takeStatedCosts: [...takenCosts].filter((id) => ids.includes(id)),
+      hand: ids.flatMap((id) => Object.entries(handAnswers[id] ?? {}).map(([movementId, says]) => ({ docFileId: id, movementId, same: says === 'same' }))),
+    })).results || []
+    const results = await askedBelowZero(await book(sent), r => r.docFileId, asked => book(asked.map(r => r.docFileId), { takeBelowZero: asked.map(r => r.docFileId) }))
     const ok = results.filter((r: any) => r.ok).length
     const failed = results.filter((r: any) => !r.ok)
     // #1551: a document that was not booked is named, with why; the others were. #1602: and what was booked at a cost far

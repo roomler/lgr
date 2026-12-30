@@ -42,6 +42,7 @@ import {
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
 import { isReceiptLinked, linkedReceiptsOf, receiptsOverlapping, releaseReceiptLinks } from 'services/biz/receipt-bill.service'
 import { carryLinkedBillPrices } from 'services/biz/document/bill-prices'
+import { billBelowZero } from 'services/biz/price-below-zero'
 import { isDispatchLinked, linkedDispatchesOf, releaseDispatchLinks } from 'services/biz/dispatch-invoice.service'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
 import { billStockReceipts, isSupplierBill } from 'services/biz/bill-stock-receipt.service'
@@ -566,6 +567,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
         reason: t.Optional(t.String()),
         // Purchase bills only: inline product-master updates applied atomically with the edit.
         productUpdates: t.Optional(t.Array(AnObject)),
+        takeBelowZero: t.Optional(t.Boolean()), // #1841: the answer to 409 `price_below_zero`; never written.
       }),
     },
   )
@@ -633,6 +635,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     body: t.Optional(t.Object({
       pendingTransferIds: t.Optional(t.Array(t.String())),
       acknowledgeOverlap: t.Optional(t.Unknown()),
+      takeBelowZero: t.Optional(t.Boolean()),
     })),
   })
   .post('/:id/receive', async ({ params: { orgId, id }, body, user, status }) => {
@@ -656,6 +659,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     // question, whose link writes the supplier a bill lacks (FR-22.31a), so „receive anyway" ends here.
     const noParty = partyRefusal(invoice)
     if (noParty) return status(422, noParty)
+    const below = body?.takeBelowZero ? null : await billBelowZero(orgId, invoice)
+    if (below) return status(409, below) // #1841: after what refuses it, so that a bill asked about is one that books.
 
     const draftNumber = (invoice as any).invoiceNumber
     /**
@@ -715,7 +720,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
   }, {
     isSignIn: true,
     // Optional: every caller before FR-22.31c sends none, and a bill with no overlap needs none.
-    body: t.Optional(t.Object({ acknowledgeOverlap: t.Optional(t.Boolean()) })),
+    body: t.Optional(t.Object({ acknowledgeOverlap: t.Optional(t.Boolean()), /** #1841: a price below zero is right. */ takeBelowZero: t.Optional(t.Boolean()) })),
   })
   .post(
     '/:id/payments',
