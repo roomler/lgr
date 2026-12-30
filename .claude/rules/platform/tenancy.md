@@ -102,4 +102,8 @@ Models export both the interface (`IFoo`) and the model (`Foo`) from `db/models`
 
 ## Soft-Delete Pattern
 
+- ⚠ **A deleted row keeps its name, code or number, and a create or a rename that meets it is told so** (#1805): a 409 `name_taken_by_deleted`, given once for all
+  lists where a request's error ends (`spa-fallback.ts`, `services/biz/taken-name.ts`). A new model with `isActive` and a unique key a person types goes in
+  `TAKEN_LISTS` (`taken-names.flow.test.ts` fails until then). Never free the name, rename the deleted row or bring it back on a create: documents name it.
+
 Nomenclature models use `isActive: boolean` + `deactivatedAt?: Date` instead of hard-delete. DELETE endpoints set `isActive: false` + `deactivatedAt: new Date()`. Applies to: Product, Contact, Warehouse, PriceList, ProductCategory, User, FiscalDevice, Workstation, Equipment, Vehicle, Employee, JobPosition. A product nothing uses is removed for good instead (#1564, `product-delete.service.ts`), and a contact on request (`contact-usage.service.ts`): a reader of `Product` by id takes a missing one.

@@ -594,6 +594,11 @@
     "tillUpdating": "Diese Kasse wird aktualisiert. Es wurde nichts gespeichert und nichts gedruckt; versuchen Sie es in einer Minute erneut, sobald sie wieder bereit ist.",
     "tillUpdateWaits": "Diese Kasse wartet darauf, dass ihre Aktualisierung beendet wird. Es wurde nichts gespeichert und nichts gedruckt. Wenn sie in einigen Minuten noch nicht verkauft, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
     "queryTimeout": "Das hat zu lange gedauert und wurde abgebrochen. Versuchen Sie es erneut oder grenzen Sie die Anfrage ein.",
+    "nameTaken": {
+      "other": "„{value}“ wird bereits von einem anderen Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes.",
+      "deleted": "„{value}“ wird bereits von einem gelöschten oder inaktiven Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes.",
+      "deletedBack": "„{value}“ wird bereits von einem gelöschten oder inaktiven Eintrag in „{list}“ verwendet. Wählen Sie etwas anderes, oder öffnen Sie diesen Eintrag und aktivieren Sie ihn wieder."
+    },
     "noSuchRecord": "Nicht gefunden: Diese Adresse nennt keinen Datensatz. Der Link, von dem sie kam, hatte vielleicht keinen.",
     "apply": "Anwenden"
   },
@@ -5802,6 +5807,7 @@
       "commitSelected": "{n} buchen",
       "reused": "zwischengespeichert",
       "commitDone": "{n} Beleg gebucht | {n} Belege gebucht",
+      "allowToImport": "Nicht importiert: Die Buchung, derentwegen diese Datei übergangen wurde, wurde seitdem storniert oder geändert. Soll sie gebucht werden, haken Sie nur diese Datei und „Duplikate zulassen“ an und importieren Sie sie.",
       "commitPartial": "{ok} gebucht, {fail} fehlgeschlagen",
       "parsed": "direkt gelesen",
       "parsedHint": "Aus dem Dokumentlayout gelesen — ohne Modellaufruf",

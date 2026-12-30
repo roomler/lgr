@@ -14,6 +14,8 @@ export class NotFoundError extends DalError {
 
 export class DuplicateError extends DalError {
   public readonly fields: Record<string, string>
+  /** The model's name. */
+  public readonly entity: string
   /**
    * Accepts either a single field/value pair or a map of fields (for compound unique indices).
    * Example: new DuplicateError('Invoice', { orgId: '...', invoiceNumber: 'INV-2026-00010' })
@@ -27,6 +29,7 @@ export class DuplicateError extends DalError {
     super(`${entity} with ${parts} already exists`, 'DUPLICATE')
     this.name = 'DuplicateError'
     this.fields = fields
+    this.entity = entity
   }
 }
 

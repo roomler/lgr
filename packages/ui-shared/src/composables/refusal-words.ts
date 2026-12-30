@@ -66,6 +66,14 @@ export function refusalWords({ t, te }: Words, code: string, data?: Record<strin
   if ((STOCK_REFUSAL_CODES as readonly string[]).includes(code)) return t(`warehouse.refusals.${code}`, data ?? {})
   // #1263: a document issued, or a bill received, without its customer or supplier: the party the refusal names.
   if (code === CONTACT_REQUIRED) return t(contactRequiredKey(data?.party))
+  // #1805: a name, a code or a number another row of the list holds; a deleted row keeps its own. The list as the menu
+  // names it; one with no page has no word here, and the server's sentence stands.
+  if (code === 'name_taken' || code === 'name_taken_by_deleted') {
+    const list = `nav.${String(data?.list)}`
+    if (!te(list)) return null
+    const key = code === 'name_taken' ? 'other' : data?.back ? 'deletedBack' : 'deleted'
+    return t(`common.nameTaken.${key}`, { value: String(data?.value ?? ''), list: t(list) })
+  }
   // B37: an EU VAT check that could not run, in the words of its reason. This is the message a clerk meets first:
   // a 5xx is said here, and the form's own sentence queues behind it (the same words are said once).
   const why = code === 'lookup_unavailable' && typeof data?.reason === 'string' ? `invoicing.vatLookupUnavailable.${data.reason}` : ''
