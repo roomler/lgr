@@ -73,6 +73,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`leave-cart-dialog`), on update too: `openPage` remounts this page under another address, and no leave
   guard runs for that. It also counts as work (`registerUnsavedCheck`), so a new build never reloads it away.
 
+- **The till sells from 0.001, to three decimals** (#1892): the server refuses the rest by its code (`sale_quantity_invalid`), never by a schema
+  minimum, whose 422 is English. The page: 0 takes the line off, below 0 (or 0 once rounded) keeps the old quantity and says so.
 - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
   sends them to CR Sales first. It never says "not sold yet". ⚠ The key outlives the view (the next
   section), but a basket rung up again by hand is a new key and a second sale (reproduced): that is what the question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an

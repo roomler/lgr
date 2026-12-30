@@ -585,6 +585,7 @@ import { documentSigners } from 'config/document-signers'
 import { useI18n } from 'vue-i18n'
 import { emailDocument } from '../../api/document-email'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ExportDialog from 'ui-shared/components/ExportDialog'
@@ -872,9 +873,15 @@ async function reloadChanged() {
   await doc.loadDocument()
 }
 
-const printDeliveryOption = ref<{ reload: () => Promise<void> } | null>(null)
+const printDeliveryOption = ref<{ reload: () => Promise<void>; showLines: () => void } | null>(null)
+const { figuresRead } = useFigures()
 
 async function onPrintConfirm(o: PrintChoice) {
+  // #1882: a quantity of the new delivery that is no figure: its protocol would be numbered and printed with another.
+  if (!figuresRead()) {
+    printDeliveryOption.value?.showLines()
+    return false
+  }
   const done = await doc.onPrintDialogConfirm(deliveryScoped.value ? { ...o, delivery: { ...printDelivery.value } } : o)
   // A print refused with the dialog still open (an over-delivery since it opened, a role that makes none): what
   // remains is read again, so the dialog shows the document as it is now.

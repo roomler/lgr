@@ -134,6 +134,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import { useAppStore } from '../../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
@@ -157,6 +158,7 @@ import {
  */
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const { showError, showSuccess } = useSnackbar()
 
@@ -233,6 +235,7 @@ async function openEdit(o: CostOverride) {
 }
 
 async function save() {
+  if (!figuresRead()) return
   if (problems.value.length) return
   saving.value = true
   try {

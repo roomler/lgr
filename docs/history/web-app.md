@@ -411,6 +411,35 @@ never applied (`tryRestore` runs on mount).
 - "Take the payment again" saves the screen first.
 - Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
 
+## A code over a typed figure, a marked price put right, a late answer under it (#1882, #1892, 2026-12-30)
+
+- The two changes below went out as one, after a review of the first. A code scanned while „1 234,5" stood in a field stored 0 with
+  „Saved successfully": the code's keys were taken back, and the field, a number field again by then, was handed the text.
+- A marked price or rate typed as it was before stayed marked, and the document could not be saved: the list tells of a change only.
+- Together: the price's list read a figure by a name the other change had taken away, so leaving it failed; and a late answer
+  cleared the mark, so the wrong text went with no word. The answer goes under the text now.
+- At the till a code scanned behind „2,5" made it 2.538 and added no article; behind „3" the code had one digit too many.
+- Tests: `e2e/scan-beside-typing.spec.ts` (every form), `typed-figures.spec.ts`, `typed-price-late-answer.spec.ts`; the reviewer's two
+  mutations that nothing caught are caught there.
+
+## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
+
+- With a slow server, Save pressed right after another customer, a quantity or "last price" stored the price from before, though the page
+  showed the new one a moment later. In the back-office cash sale the article scanned just before was missing from the sale.
+- When no price comes the page says so before anything else: its message waited behind the server's error, and was read after the second press.
+- Tests: `e2e/save-waits-for-price.spec.ts` (7 of 8 red before; the cash sale's quantity waited already), `unit/latest-only.test.ts`.
+
+## A typed price stays, whichever late answer comes after it (#1892, FR-31.26, 2026-12-30)
+
+- On a new line of a cash sale a price typed before the server answered for the article or its quantity was replaced by the answer. The same on
+  the invoice, the proforma, the offer and the notes, by the document-wide price and by the customer's last price.
+- Worse with a slow server: the answer moved the cursor from the price to the quantity, so „9.5" became 9 and the „.5" went into the quantity.
+- A price typed that was the one shown already said nothing to the form, and was replaced too.
+- A movement's cost gave way to the average cost; a selling price or a price level typed beside a bill's or a receipt's line to the article's own.
+- At the till, a line removed while the price for all loaded put one article's price on another.
+- On a credit note, what was typed while its invoice loaded was lost with the lines the invoice replaced. It is kept under them.
+- Tests: `unit/typed-price-late-answer.test.ts`, `unit/line-stock.test.ts`, `e2e/typed-price-late-answer.spec.ts`, `e2e/movement-line-stock.spec.ts`.
+
 ## Saving a document of some hundred lines no longer freezes the page (#1802, FR-30.31, 2026-12-29)
 
 - Between the click on Save and the request, Vuetify's form asked its fields one by one, and its watcher read all of them
@@ -426,3 +455,25 @@ never applied (`tryRestore` runs on mount).
   went to the notes, 8 times of 8. It makes a new line now, as Enter does, in the invoicing documents and the movement.
 - Off a last line with nothing in it, Tab leaves the grid. It did so only with a list open: else the cursor stayed.
 - Tests: `unit/form-composables.test.ts`, `e2e/line-grid-tab.spec.ts`.
+
+## A typed figure is read, or it stays and is said (#1882, FR-31.16, 2026-12-30)
+
+- A price of the list typed „1 234,50", „1.234,50", „3,,50" or „12.50лв" was dropped and the old one kept; in a number field
+  „1.234,50" was 1.2345, and a pasted „1 234,50" 123450 where the browser drops a comma. Nothing said so.
+- One reader, `config/price-precision#readFigure` (`plainFigure` its text). A browser's number field drops a space and a
+  second sign before the page hears of them, so `DecimalField` shows such a text itself, as `type="text"`, until it is a
+  figure and left; every other number field gets the figure („1.234," turns into „1234." under the cursor:
+  `ui-shared/composables/typed-insert.ts`).
+- What is no figure stays, marked, and the model keeps what it held; `typed-figures.ts#figuresRead` stops the action and
+  names the line and the field. A delete or a cancel runs. Ctrl+S with the cursor in the price's list saved the old price:
+  the typed one is taken first.
+- Not marked: the number fields that are no `DecimalField` (a payment's amount, an order tree's quantities, the count of the
+  till's cash, accounting, payroll). They show what they hold, and the browser takes no second sign there. A letter typed
+  goes into no number field, as before.
+- The till's cart takes a quantity and a discount at the field's `change`. A browser sends none when a Backspace brings back
+  the text a script put in, and `DecimalField` puts one in for a second sign: „3,5," and a Backspace showed 3.5 and sold 1.
+  The field sends the `change` that did not come. The same for a bill's price and the article's buying price beside it.
+- The Print dialog's new delivery was made with the old quantity over a marked one: Print asks `figuresRead()` too.
+- Tests: `unit/price-precision.test.ts`, `e2e/typed-figures.spec.ts`, and `e2e/typed-figures-agree.spec.ts`: random texts typed
+  key by key, with corrections, in the till and every document; what is shown, held and stored must be one figure
+  (`FIGURES=300` for a long run). All run in both number formats of Chromium.

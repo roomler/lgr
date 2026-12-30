@@ -10,6 +10,7 @@ import { installInAppLinks } from '../nav/navigate'
 import { vCap } from '../access/v-cap'
 import { usePageFavorites } from '../composables/usePageFavorites'
 import { installDecimalComma } from '../composables/decimal-comma'
+import { installGroupedFigures } from '../composables/typed-insert'
 import { tolerateForeignAnchors } from '../composables/foreign-anchor'
 
 type LocaleMessages = Record<string, Record<string, unknown>>
@@ -80,6 +81,8 @@ export function registerPlugins(app: App, options?: RegisterPluginsOptions) {
   app.use(createPinia())
   // FR-27.7: `v-cap="'feature.action'"` shows a control only to a role that holds it.
   app.directive('cap', vCap)
+  // #1882: „1.234,50" and „1 234,50" are 1234.50 in every number field.
+  installGroupedFigures()
   // Owner, 2026-11-12: a comma typed into a number field is a decimal separator. Asked of the browser once, before
   // mount: where its number fields drop a comma, the comma becomes a point.
   installDecimalComma()

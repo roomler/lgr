@@ -5,6 +5,14 @@
     "moveDown": "Nach unten",
     "reset": "Zurücksetzen"
   },
+  "typedFigure": {
+    "notNumber": "„{text}“ ist keine Zahl.",
+    "notRun": "{where}: „{text}“ ist keine Zahl, daher wurde nichts ausgeführt. Korrigieren Sie die Eingabe und drücken Sie dann erneut.",
+    "onLine": "Zeile {line}, {field}"
+  },
+  "linePrice": {
+    "notRun": "Nicht ausgeführt: Der Server hat für eine Zeile keinen Preis geliefert. Angezeigt wird der bisherige Preis. Prüfen Sie ihn und drücken Sie dann erneut, um damit fortzufahren."
+  },
   "lineScan": {
     "unknown": "Der gescannte Code {code} wurde nicht übernommen: Er gehört zu keinem oder zu mehreren Artikeln. Suchen Sie den Artikel nach seinem Namen.",
     "failed": "Der gescannte Code {code} wurde nicht übernommen: Der Server hat nicht geantwortet. Scannen Sie ihn erneut.",
@@ -1474,6 +1482,8 @@
     "session": "Sitzung",
     "searchProducts": "Produkte suchen...",
     "cart": "Warenkorb",
+    "quantityInvalid": "Die Menge in Zeile {lines} muss größer als 0 sein, mit höchstens drei Dezimalstellen. Es wurde nichts verkauft.",
+    "quantityKept": "Die Menge muss größer als 0 sein. Es bleibt {quantity}.",
     "emptyCart": "Warenkorb ist leer",
     "subtotal": "Zwischensumme",
     "tax": "Steuer",
