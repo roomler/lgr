@@ -74,3 +74,11 @@ export function focusQuantityAfterPick(lineId: () => string | null, root: () => 
     try { input.select() } catch { /* a number input may refuse select() */ }
   }, 200)
 }
+
+/** FR-33.21: the cursor to that line's quantity now, from wherever a scan left it. */
+export function focusLineQuantityNow(lineId: string, root: ParentNode | null | undefined): void {
+  const input = root?.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(lineId)}"] input`)
+  if (!input || input.disabled || input.readOnly) return
+  input.focus()
+  input.select()
+}

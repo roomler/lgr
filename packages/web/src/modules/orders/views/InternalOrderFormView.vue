@@ -84,6 +84,7 @@
             <TreeColumnsButton :codes="codeColumns" />
           </template>
           <v-card-text class="pa-2">
+            <ScanMissed :missed="missed" @clear="clearMissed" />
             <div ref="linesRef">
               <OrderTree ref="treeRef" :nodes="shownNodes" :columns="treeColumns">
                 <template #item="{ node }">
@@ -381,6 +382,8 @@ import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
+import { lineForScan, useLineScan } from 'ui-shared/composables/line-scan'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
@@ -408,7 +411,7 @@ import { buildCustomerOrderTree, customerLineNodeId } from '../../invoicing/comp
 import { isLateReservation } from '../../invoicing/composables/order-tree/figures'
 import type { TreeActionType, TreeNode } from '../../invoicing/composables/order-tree/types'
 import { useOrderFormBase } from '../../invoicing/composables/order-form/useOrderFormBase'
-import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
+import { fillPickedLines, focusLineQuantityNow, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
 import { useCustomerOrderParty } from '../../invoicing/composables/order-form/order-party'
 import {
   NO_FIGURES, coverageColor, customerLinesFrom, customerOrderBody, emptyLine, figuresByLine, rowOrderLink, type LineFigures, type LineRow,
@@ -600,6 +603,22 @@ const linesRef = ref<HTMLElement>()
 function focusLineQuantity(idx: number) {
   focusQuantityAfterPick(() => (form.lines[idx] ? customerLineNodeId(form.lines[idx], idx) : null), () => linesRef.value)
 }
+
+// FR-33.21: a code scanned on the lines, wherever the cursor stands, gives its line.
+const { missed, clearMissed } = useLineScan({
+  orgUrl,
+  enabled: () => !fieldsLocked.value,
+  lineOf: (el) => {
+    const id = el.closest<HTMLElement>('[data-root-id]')?.dataset.rootId
+    return form.lines.find((l, li) => customerLineNodeId(l, li) === id) ?? null
+  },
+  place: (product, from, here) => {
+    const line = form.lines[lineForScan<LineRow>(form.lines, from, here, emptyLine, (l) => !l.productId && !l.description)]
+    takeNewProduct(line, product)
+    return line
+  },
+  focusQuantity: (line) => focusLineQuantityNow(customerLineNodeId(line, form.lines.indexOf(line)), linesRef.value),
+})
 
 // ── the lines as a tree (FR-28.44) ──
 // What a row is and what a line adds up to is the node model's (`composables/order-tree/customer-order-tree.ts`), rebuilt

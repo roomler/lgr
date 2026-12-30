@@ -39,6 +39,7 @@
           </v-col>
         </v-row>
 
+        <ScanMissed :missed="missed" @clear="clearMissed" />
         <!-- Supplier groups -->
         <div v-for="(group, gi) in form.supplierGroups" :key="group._id || gi" class="mt-4">
           <!-- FR-28.43: a supplier's card folds away, and says what it holds while it is folded. A group
@@ -471,6 +472,8 @@ import NewProductButton from 'ui-shared/components/product-form/NewProductButton
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
+import { lineForScan, useLineScan } from 'ui-shared/composables/line-scan'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
@@ -491,7 +494,7 @@ import { internalOrderLineQuery } from '../../invoicing/composables/order-tree/l
 import { buildSupplierOrderTree, createOrderFigures, lineNodeId } from '../../invoicing/composables/order-tree/supplier-order-tree'
 import type { TreeActionType, TreeNode } from '../../invoicing/composables/order-tree/types'
 import { useOrderFormBase } from '../../invoicing/composables/order-form/useOrderFormBase'
-import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
+import { fillPickedLines, focusLineQuantityNow, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
 import { useSupplierContactPicker, useSupplierOrderParty } from '../../invoicing/composables/order-form/order-party'
 import { emptyGroup, emptyLine, supplierGroupsFrom, supplierOrderBody, type AllocRow, type GroupRow, type LineRow } from '../../invoicing/composables/order-form/supplier-order'
 import { useStagedReservations } from '../../invoicing/composables/order-form/useStagedReservations'
@@ -591,6 +594,27 @@ function focusLineQuantity(line: LineRow) {
     return gi < 0 ? null : lineNodeId(line, gi, form.supplierGroups[gi].lines.indexOf(line))
   }, () => document)
 }
+
+// FR-33.21: a code scanned on a supplier's lines, wherever the cursor stands, gives its line there.
+const { missed, clearMissed } = useLineScan({
+  orgUrl,
+  enabled: () => !readonly.value,
+  lineOf: (el) => {
+    const id = el.closest<HTMLElement>('[data-root-id]')?.dataset.rootId
+    for (const [gi, g] of form.supplierGroups.entries()) for (const [li, l] of g.lines.entries()) if (id && lineNodeId(l, gi, li) === id) return l
+    return null
+  },
+  place: (product, from, here) => {
+    const lines = (form.supplierGroups.find((g) => from && g.lines.includes(from)) ?? form.supplierGroups[form.supplierGroups.length - 1]).lines
+    const line = lines[lineForScan<LineRow>(lines, from, here, emptyLine, (l) => !l.productId && !l.description)]
+    takeNewProduct(line, product)
+    return line
+  },
+  focusQuantity: (line) => {
+    const gi = form.supplierGroups.findIndex((g) => g.lines.includes(line))
+    if (gi >= 0) focusLineQuantityNow(lineNodeId(line, gi, form.supplierGroups[gi].lines.indexOf(line)), document)
+  },
+})
 
 // ── #203: client reservations staged in the form, saved with the order (`reservationChanges`) ──
 const {

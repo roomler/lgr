@@ -125,6 +125,7 @@
       <!-- FR-22.28: the grid takes the keyboard the way the invoice lines do (Tab / Enter / arrows,
            a new line past the last one), and fits a 1366 px laptop: the article column takes what
            the fixed columns leave instead of half the viewport. -->
+      <ScanMissed :missed="missed" @clear="clearMissed" />
       <div ref="lineTableRef" class="overflow-x-auto" @keydown.capture="onGridKeydown">
         <v-table density="compact" class="line-table" hover>
           <thead>
@@ -274,6 +275,8 @@
 import { rowKey } from 'ui-shared/composables/row-key'
 import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import ScanMissed from 'ui-shared/components/ScanMissed.vue'
+import { lineForScan, useLineScan } from 'ui-shared/composables/line-scan'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
 import { confirmMovement } from '../composables/confirm-delivery'
@@ -966,7 +969,7 @@ async function onLineProductSelected(idx: number, product: any) {
  * dialog's focus return, which would otherwise take it back.
  */
 const lineTableRef = ref<HTMLElement>()
-function focusQuantity(idx: number) {
+function focusQuantity(idx: number, after = 200) {
   setTimeout(() => {
     const row = lineTableRef.value?.querySelectorAll('tbody > tr')[idx]
     // By its column, not its place: the columns are the person's to show and order.
@@ -974,8 +977,22 @@ function focusQuantity(idx: number) {
     if (!input || input.disabled) return
     input.focus()
     try { input.select() } catch { /* number inputs may refuse select() */ }
-  }, 200)
+  }, after)
 }
+
+// FR-33.21: a code scanned on the lines, wherever the cursor stands, gives its line.
+const { missed, clearMissed } = useLineScan({
+  orgUrl: () => appStore.orgUrl(),
+  enabled: () => !readonly.value,
+  lineOf: (el) => form.value.lines[[...(lineTableRef.value?.querySelectorAll('tbody > tr') ?? [])].indexOf(el.closest('tr')!)] ?? null,
+  place: async (product, from, here) => {
+    const idx = lineForScan<any>(form.value.lines, from, here, emptyLine, (l) => !l.productId)
+    const line = form.value.lines[idx]
+    await onLineProductSelected(idx, product)
+    return line
+  },
+  focusQuantity: (line) => focusQuantity(form.value.lines.indexOf(line), 0),
+})
 
 /**
  * Load the line's product and stage its current fields and tiers on the line, with their base —

@@ -253,6 +253,8 @@ function syncFromInitial(p: { _id: string; name: string } | null | undefined) {
     return
   }
   if (selectedProduct.value?._id === p._id) return
+  // An article put on the line from outside (a scan, FR-33.21): the list a code's keys opened is over.
+  menuOpen.value = false
   const init = { sku: '', unit: '', sellingPrice: 0, purchasePrice: 0, taxRate: 0, ...p, displayName: p.name } as ProductResult
   selectedProduct.value = init
   if (!products.value.some(x => x._id === init._id)) products.value = [init, ...products.value]
