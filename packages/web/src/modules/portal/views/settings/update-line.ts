@@ -60,7 +60,9 @@ const IN_THE_WAY: Record<string, string> = {
 function alarmLine(u: UpdateHealth, t: Translate): string {
   const way = u.inTheWay
   const nights = t(u.lastStep ? 'servers.updateLastStepAlarm' : way ? 'servers.updateAlarmNights' : 'servers.updateAlarm', { n: u.blockedWindows ?? 0 })
-  return way ? `${nights} · ${t(IN_THE_WAY[way.by] ?? 'servers.updateInTheWay.other', { why: way.why })}` : nights
+  // ⚠ A restart is the last step itself; it installs no update that waits.
+  const other = u.lastStep ? 'servers.updateInTheWay.other' : 'servers.updateInTheWay.otherUpdate'
+  return way ? `${nights} · ${t(IN_THE_WAY[way.by] ?? other, { why: way.why })}` : nights
 }
 
 /** Said in red: kept out for seven nights, or failing, or no version runs clean. */

@@ -104,10 +104,14 @@ The restart that follows (FR-20.146: when, `restart_that_follows.rs`; made, `hel
 - **A window counts whatever shut the gate** (`UPDATE_AUTO=off`, a task, a lost restart), under a name of its own: nothing else says
   that a version stays unconfirmed. ⚠ `UPDATE_AUTO=off` makes no restart by itself, for replaced libraries neither.
 - ⚠ **By day the gate says only the clock**, so what kept the night is noted while it is open (`updates.rs#Deferrals::note`), a try that
-  failed over a till at another hour. A new reason of a gate names what its owner does (`By`), and each `By` has words in four languages.
+  failed over a till at another hour, and a till over a look the API did not answer (`By::Silent`). A new reason of a gate names what its
+  owner does (`By`), with words in four languages. ⚠ No restart installs an update that waits: `other` has words of its own for it.
 - ⚠ **Every stop and restart of the helper goes through `helper.rs#stop_for_switch` and `#restart`**, never `world` itself: they write first
-  that a start is owed (`install::StartOwed`), beside the state and never in it (a run compares the state whole).
-- ⚠ **A service manager that cannot be asked says nothing of the server** (`helper.rs#runs`): "stopped" there restarts one that serves.
+  that a start is owed (`install::StartOwed`, for a day), beside the state and never in it (a run compares the state whole), and turn the
+  helper's own restart on: Windows starts nothing else after a helper that was killed.
+- ⚠ **A service manager that cannot be asked says nothing of the server**: every look goes through `helper.rs#World::look`, the watch's
+  through `#seen`, never `pointer::observe` with a default. "Stopped" there restarts one that serves with no gate, or fails its version.
+  `Look::Unknown` (the server silent too) starts nothing. The watch keeps the supervisor's own pid, or an API's exits count twice.
 - ⚠ **The night's restart asks the helper, never in place** (`night_restart.rs#Decision::AskTheHelper`), at its own gate, once a night.
 - **The supervisor's own way back** (row 72) is marked at first sight and made at the gate. No way back leaves that state yet
   (`by_handover.rs#back` refuses), so it is held by tests alone.
