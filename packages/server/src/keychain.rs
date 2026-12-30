@@ -245,7 +245,7 @@ mod tests {
         let word = anothers_word("_lgrserver", 499, std::path::Path::new("/data"));
         assert!(word.contains("security delete-generic-password -s ai.lgrai.server.node-key /Library/Keychains/System.keychain") && word.contains("node.key"));
         // The data of an old id is closed to the new account, and its database then does not start.
-        assert!(word.contains("sells on only if _lgrserver owns the data") && word.contains("chown -R _lgrserver:_lgrserver \"/data\""), "{word}");
+        assert!(word.contains("sells on only if _lgrserver owns the data") && word.contains("chown -R _lgrserver:_lgrserver \"/data\""));
     }
 
     /// Run by `scripts/macos-service-lane.sh` as each user in turn, after `service install`: this is not

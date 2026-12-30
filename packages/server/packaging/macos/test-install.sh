@@ -143,5 +143,5 @@ secret && fail "--purge left the node key's secret"
 id _lgrserver >/dev/null 2>&1 && fail "--purge left the account"
 rm -rf "$work"
 [[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || { echo "::error::the server's PDF browser does not print: $printed"; exit 1; }
-[[ "$power" == *'"fileVault":false'*'"portable":false'* ]] || { echo "::error::the status reads this Mac wrong: $power"; exit 1; }
+jq -e '.portable == false and .fileVault == false' <<< "$power" >/dev/null || { echo "::error::the status reads this Mac wrong: $power"; exit 1; }
 echo "PASSED"
