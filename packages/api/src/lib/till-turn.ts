@@ -6,7 +6,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { DEAD_MS, beatWithin, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
-import { deviceRefusedBy, tillRefusedBy, turnQuiet } from 'services/biz/desktop/till-turn.service'
+import { deviceRefusal, tillRefusedBy, turnQuiet } from 'services/biz/desktop/till-turn.service'
 import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { within, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
@@ -16,7 +16,7 @@ import { RegisterRefusal } from 'services/biz/cash-register/register.service'
  * `started`, or the turn comes back, and the yes itself, given by each process that holds one of its devices.
  *
  * - **At the device's turn** (`fiscal/device-turn.ts`): every document that prints takes the turn, and the turn reads
- *   the yes the rollout's record keeps (`deviceRefusedBy`, installed here), before anything reaches the device.
+ *   the yes the rollout's record keeps (`deviceRefusal`, installed here), before anything reaches the device.
  * - **At the doors** (`assertTillNotUpdating`, beside the printer check in `cash-register-till.ts`): a sale, a storno,
  *   a counter receipt and a counter refund, before anything is written, by the device the request prints on and, behind
  *   a shop's server, by the till whose token its window's proxy stamps on it (`via: lan:<desktopId>`).
@@ -32,7 +32,7 @@ import { RegisterRefusal } from 'services/biz/cash-register/register.service'
  */
 
 /** The device's turn reads the record's word, bounded on the server by the turn's own deadline (#1434, N6). */
-export const refusalOfRecord: TurnRefusal = (deviceId, maxTimeMS) => deviceRefusedBy(deviceId, Date.now(), maxTimeMS)
+export const refusalOfRecord: TurnRefusal = (deviceId, maxTimeMS) => deviceRefusal(deviceId, Date.now(), maxTimeMS)
 setTurnRefusal(refusalOfRecord)
 
 /** The words a refused door says: the till is updating. */

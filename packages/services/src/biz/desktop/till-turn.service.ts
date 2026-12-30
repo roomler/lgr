@@ -226,11 +226,21 @@ function refusingFilter(now: number, device = true): Record<string, unknown> {
   }
 }
 
-/**
- * The name of the turn or the yes that refuses the device now, by the record every process reads, or null. By the
- * device alone, across orgs: the device's turn knows no org, and a device id is one device.
- */
+/** The name of the turn or the yes that refuses the device now, one only being asked for included, or null. */
 export async function deviceRefusedBy(deviceId: string, now = Date.now(), maxTimeMS?: number): Promise<string | null> {
+  const r = await deviceRefusal(deviceId, now, maxTimeMS)
+  return r && (typeof r === 'string' ? r : r.asking)
+}
+
+/** Whether the hub has said this yes: it stands for its 2 minutes from then. Before, it stands for a part's life (`RECORD_PART_MS`). */
+export const yesSaid = (y: { at: Date | string; until: Date | string }): boolean => ms(y.until) - ms(y.at) >= TAKE_BACK_MS
+
+/**
+ * What refuses the device now, by the record every process reads: the name of a turn or a yes, `asking` where a yes is
+ * asked for and not said (#1845), or null. By the device alone, across orgs: the device's turn knows no org, and a
+ * device id is one device.
+ */
+export async function deviceRefusal(deviceId: string, now = Date.now(), maxTimeMS?: number): Promise<string | { asking: string } | null> {
   const q = DesktopRollout.findOne(
     {
       $or: [
@@ -249,9 +259,9 @@ export async function deviceRefusedBy(deviceId: string, now = Date.now(), maxTim
   const r = await q.lean()
   if (!r) return null
   if (r.turn?.deviceIds?.includes(deviceId) && turnRefuses(r.turn, now)) return r.turn.name
-  if (r.turn?.parts?.some(p => p.deviceIds.includes(deviceId) && ms(p.until) > now)) return r.turn.name
+  if (r.turn?.parts?.some(p => p.deviceIds.includes(deviceId) && ms(p.until) > now)) return { asking: r.turn.name }
   const y = r.yeses?.find(x => x.deviceIds.includes(deviceId) && ms(x.until) > now)
-  if (y) return y.name
+  if (y) return yesSaid(y) ? y.name : { asking: y.name }
   return r.silentRefused?.find(x => x.deviceIds.includes(deviceId))?.name ?? 'yes'
 }
 

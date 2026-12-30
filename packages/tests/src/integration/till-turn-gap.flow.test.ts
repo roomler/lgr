@@ -1,11 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { Desktop, DesktopRollout, Invoice } from 'db/models'
 import { leaveRequest, runInRequest } from 'db/home/request-context'
-import { deviceTurn, documentOnItsWay, giveYesPart, takeYesPartBack, ON_ITS_WAY_MS } from 'fiscal/device-turn'
+import { DeviceUpdatingError, deviceTurn, documentOnItsWay, giveYesPart, setTurnRefusal, takeYesPartBack, ON_ITS_WAY_MS } from 'fiscal/device-turn'
 import { askTurn, deviceRefusedBy, takeTurnWord, type TurnCtx } from 'services/biz/desktop/till-turn.service'
-import { confirmTurn } from 'services/biz/desktop/till-turn-confirm.service'
+import { confirmTurn, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
+import { confirmAlone, takeAloneWord } from 'services/biz/desktop/till-yes-alone.service'
 import { createApiApp } from '../../../api/src/api.js'
-import { assertTillNotUpdating, yesParts } from '../../../api/src/lib/till-turn.js'
+import { assertTillNotUpdating, refusalOfRecord, yesParts } from '../../../api/src/lib/till-turn.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
@@ -32,7 +33,7 @@ beforeAll(async () => {
   app = { handle: (r: Request) => api.handle(new Request(r.url.replace('localhost/org/', 'localhost/api/org/'), r)) }
 }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
-afterEach(async () => { forgetDevices(); await clearCollections() }, 30_000)
+afterEach(async () => { setTurnRefusal(refusalOfRecord); forgetDevices(); await clearCollections() }, 30_000)
 
 /** A till in LGR Desktop that carries the shop's printer, its turn given at the first question. */
 async function desktopOf(w: TillWorld) {
@@ -42,8 +43,10 @@ async function desktopOf(w: TillWorld) {
   } as any)
   const ctx: TurnCtx = { offer: { version: V, minVersion: null }, cloud: false, serverOnTrial: async () => false, sells: async () => ({ sells: false, why: [] }) as any }
   const ask = async (): Promise<any> => askTurn(w.orgId, row as any, { version: V, wayBack: true, runs: '0.2.0' }, ctx)
-  const confirm = async (turn: string): Promise<any> => confirmTurn(w.orgId, row as any, { turn, version: V }, { ...ctx, parts: yesParts })
-  return { row, ask, confirm }
+  const confirm = async (turn: string, parts: YesParts = yesParts): Promise<any> => confirmTurn(w.orgId, row as any, { turn, version: V }, { ...ctx, parts })
+  /** The question of a till with no turn (FR-20.141). */
+  const alone = async (question: string, parts: YesParts = yesParts): Promise<any> => confirmAlone(w.orgId, row as any, { question, version: V }, { ...ctx, parts })
+  return { row, ask, confirm, alone }
 }
 
 /** `meanwhile` run once, right after a door has read that no update refuses it: before anything is written. */
@@ -190,5 +193,132 @@ describe('#1545: a shop on a browser\'s serial line, whose printer goes between 
     expect(out.status).toBe(200)
     expect(out.json.receiptError ?? out.json.transaction?.receiptError).toBeTruthy()
     expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+  })
+})
+
+/** A question whose note is on the record and whose holder is asked only once `go` says so: `noted` when the note is there. */
+function heldQuestion(real: YesParts = yesParts) {
+  let noted!: () => void, go!: () => void
+  const isNoted = new Promise<void>(r => { noted = r })
+  const goes = new Promise<void>(r => { go = r })
+  const parts: YesParts = { give: async (...a) => { noted(); await goes; return real.give(...a) }, takeBack: (...a) => real.takeBack(...a) }
+  return { parts, isNoted, go }
+}
+/** `then` run once, as the first print reads the note in its device's turn: after that read, before what it does about it. */
+function atTheTurn(then: () => unknown) {
+  let met = 0
+  setTurnRefusal(async (...a) => {
+    const word = await refusalOfRecord(...a)
+    if (word && met++ === 0) await then()
+    return word
+  })
+  return () => met
+}
+const receipts = (w: TillWorld) => w.sim!.executed.filter(c => c.cmd === 0x38).length
+
+const QUESTION = 'a-question-of-a-till-with-no-turn'
+type Till = Awaited<ReturnType<typeof desktopOf>>
+const ASKS: Record<string, (till: Till, parts: YesParts) => Promise<any>> = {
+  'with a turn': async (till, parts) => till.confirm((await till.ask()).turn, parts),
+  'with no turn': (till, parts) => till.alone(QUESTION, parts),
+}
+
+/**
+ * #1845: the hub notes that it asks for a yes BEFORE it asks the process that holds the device. A document past its door
+ * met that note in the device's turn: paid, its receipt refused, and the question answered no because of that same document.
+ */
+describe('#1845: a document past its door meets a question that nobody has answered', () => {
+  for (const [how, asks] of Object.entries(ASKS)) for (const [name, path] of Object.entries(PATHS)) {
+    it(`${name}, the question ${how}: answered no, and the receipt prints whole, once`, async () => {
+      const w = await tillWorld(app)
+      const till = await desktopOf(w)
+      const go = await path(w)
+      const [before, opened] = [receipts(w), prints(w)]
+      const q = heldQuestion()
+      const met = atTheTurn(q.go)
+      let said: Promise<any> | undefined
+      const out = await afterTheDoor(async () => { said = asks(till, q.parts); await q.isNoted }, go)
+      expect(await said).toMatchObject({ answer: 'no', reason: 'receipt_open' })
+      expect(met()).toBeGreaterThan(0)
+      expect([out.status === 200 || out.status === 201, out.json.receiptError ?? out.json.transaction?.receiptError]).toEqual([true, undefined])
+      expect([receipts(w) - before, prints(w) - opened > 1]).toEqual([1, true])
+      expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    })
+  }
+
+  for (const [how, asks] of Object.entries(ASKS)) it(`the question ${how} becomes a yes all the same (its holder saw no mark): nothing prints under it`, async () => {
+    const w = await tillWorld(app)
+    const till = await desktopOf(w)
+    const q = heldQuestion({ give: async (_o, ids) => ({ ok: true, given: ids }), takeBack: async () => {} })
+    atTheTurn(q.go)
+    let said: Promise<any> | undefined
+    const out = await afterTheDoor(async () => { said = asks(till, q.parts); await q.isNoted }, () => w.sell(2))
+    const yes = await said
+    expect(yes).toMatchObject({ answer: 'yes' })
+    expect(out.json.receiptError).toContain('is updating')
+    expect(prints(w)).toBe(0)
+  })
+
+  it('the same press again and another till\'s sale while the first one waits: one receipt, and nothing written for the other', async () => {
+    const w = await tillWorld(app)
+    const till = await desktopOf(w)
+    const q = heldQuestion()
+    const beside: Promise<any>[] = []
+    atTheTurn(async () => {
+      beside.push(w.sell(2, {}, 'the-same-press'))
+      const other = await w.sell(1, {}, 'another-press')
+      expect(other).toMatchObject({ status: 409, json: { code: 'till_updating' } })
+      q.go()
+    })
+    let said: Promise<any> | undefined
+    const first = await afterTheDoor(async () => { said = till.alone(QUESTION, q.parts); await q.isNoted }, () => w.sell(2, {}, 'the-same-press'))
+    expect(await said).toMatchObject({ answer: 'no', reason: 'receipt_open' })
+    const again = await beside[0]
+    expect([first.status, first.json.receiptError]).toEqual([200, undefined])
+    // Told to wait or given the first one's outcome; pressed once more it is that outcome.
+    expect([200, 409]).toContain(again.status)
+    const last = await w.sell(2, {}, 'the-same-press')
+    expect(last.json.transaction._id).toBe(first.json.transaction._id)
+    expect([await Invoice.countDocuments({ orgId: w.oid }), receipts(w)]).toEqual([1, 1])
+  })
+
+  it('a question whose asker died is waited out, and then the receipt prints', async () => {
+    const w = await tillWorld(app)
+    const till = await desktopOf(w)
+    const until = new Date(Date.now() + 2_000)
+    const note = () => DesktopRollout.create({ orgId: w.oid, version: V, yeses: [{ name: QUESTION, desktopId: till.row._id, deviceIds: [w.deviceId], at: new Date(), until }] } as any)
+    const out = await afterTheDoor(note, () => w.sell(2))
+    expect([out.status, out.json.receiptError, receipts(w)]).toEqual([200, undefined, 1])
+    expect(Date.now()).toBeGreaterThanOrEqual(until.getTime())
+  })
+
+  it('a part left here by a question that is over holds the document back, and does not refuse it', async () => {
+    const w = await tillWorld(app)
+    await desktopOf(w)
+    expect(giveYesPart(w.deviceId, 'left', false)).toBe(true)
+    const off = setTimeout(() => takeYesPartBack(w.deviceId, 'left'), 1_000)
+    const out = await w.sell(2)
+    clearTimeout(off)
+    expect([out.status, out.json.receiptError, receipts(w)]).toEqual([200, undefined, 1])
+  })
+
+  it('what no door let through is refused by a question at once, and so is anything by a yes that was said', async () => {
+    const w = await tillWorld(app)
+    const till = await desktopOf(w)
+    const q = heldQuestion()
+    const said = till.alone(QUESTION, q.parts)
+    await q.isNoted
+    let ran = false
+    const print = () => captureRejection(deviceTurn(w.deviceId, async () => { ran = true }))
+    const began = performance.now()
+    expect(await print()).toBeInstanceOf(DeviceUpdatingError)
+    q.go()
+    expect(await said).toMatchObject({ answer: 'yes' })
+    const over = documentOnItsWay(w.deviceId)
+    expect(await print()).toBeInstanceOf(DeviceUpdatingError)
+    await takeAloneWord(w.orgId, till.row as any, { step: 'installing', turn: QUESTION, version: V } as any)
+    expect(await print()).toBeInstanceOf(DeviceUpdatingError)
+    over()
+    expect([ran, performance.now() - began < 5_000]).toEqual([false, true])
   })
 })
