@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import type { Elysia } from 'elysia'
 import { lineNet } from 'config/pos-totals'
-import { FiscalPeriod, FiscalYear, Invoice, JournalEntry, Org, PostingJob, Product, StockLevel, StockMovement } from 'db/models'
+import { Account, FiscalPeriod, FiscalYear, Invoice, JournalEntry, Org, PostingJob, Product, StockLevel, StockMovement } from 'db/models'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
-import { voidJournalEntry } from 'services/biz/accounting.service'
+import { deleteDraftEntry, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
 import { runPosting } from 'services/biz/postings/posting.service'
+import { getRepos } from 'services/context'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
+import { captureRejection } from '../helpers/capture-rejection'
 import { createTestContact } from '../helpers/factories'
 import { TODAY, line } from '../helpers/receipt-world'
 import { forgetDevices, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
@@ -116,9 +118,13 @@ const ROWS: Row[] = [
   { it: 'price up, nothing sold', set: { stock: 100 }, before: [[10, 3]], to: [[[10, 30]]], ends: ['110@4.5455', 500, 500, 'p30 p270'] },
   { it: 'part sold, other stock beside it', set: { stock: 100 }, before: [[100, 3]], sold: 50, to: [[[100, 1]]], ends: ['150@1.1667', 175, 175, 'p300 p125 p200'] },
   { it: 'part sold, nothing beside it', before: [[100, 3]], sold: 40, to: [[[100, 1]]], ends: ['60@1', 60, 60, 'p300 p120 p120'] },
+  { it: 'one article on two lines, part sold', before: [[2, 3], [18, 5]], sold: 15, to: [[[2, 1], [18, 5]]], ends: ['5@5', 25, 25, 'p96 p72 p1'] },
+  { it: 'one article on two lines, both corrected', before: [[2, 3], [18, 5]], sold: 15, to: [[[2, 30], [18, 50]]], ends: ['5@50', 250, 250, 'p96 p72 p226'] },
+  { it: 'one article on two lines, the first given free', before: [[2, 0], [100, 5]], sold: 60, to: [[[2, 0], [100, 4]]], ends: ['42@4', 168, 168, 'p500 p294.12 p37.88'] },
   { it: 'all sold since', before: [[100, 3]], sold: 100, to: [[[100, 1]]], ends: ['0@1', 0, 0, 'p300 p300'] },
   // 5 apart, as if it had come in at 3 from the start: the level below zero took the 5 sold at 2 for 3 (`moveLevel`).
   { it: 'sold before it arrived', set: { stock: 0 }, soldFirst: 5, before: [[10, 30]], to: [[[10, 3]]], ends: ['5@3', 20, 15, 'p10 p300 p270'] },
+  { it: 'sold before it arrived, on two lines', set: { stock: 0 }, soldFirst: 5, before: [[4, 30], [6, 30]], to: [[[4, 3], [6, 3]]], ends: ['5@3', 20, 15, 'p10 p300 p270'] },
   { it: 'entry a draft', set: { stock: 100, autoPost: false }, before: [[10, 30]], to: [[[10, 3]]], ends: ['110@2.0909', 230, 230, 'd300 d270'] },
   { it: 'entry owed', set: { stock: 100 }, before: [[10, 30]], owed: true, to: [[[10, 3]]], ends: ['110@2.0909', 230, 230, 'p300 p270'] },
   { it: 'came in at 0, priced later', set: { stock: 100 }, before: [[10, 0.0001]], to: [[[10, 3]]], ends: ['110@2.0909', 230, 230, 'p30'] },
@@ -285,9 +291,150 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
     expect(JSON.stringify((await w.call('GET', `/warehouse/movement/${r.id}`)).json)).not.toContain('correctedBeyond')
   })
 
+  it('⚠ a draft entry deleted by hand: corrected, the goods get it anew, a draft for what they are worth now, and a void takes it back', async () => {
+    const drop = async (w: Shop, at = 0) => expect(await deleteDraftEntry(w.orgId, String((await entries(w))[at]._id))).toBe(true)
+    const seen = async (w: Shop) => [await account(w), await shelf(w), (await entries(w)).map(e => e.status[0] + e.totalDebit).join(' ')]
+    for (const kind of KINDS) {
+      const w = await shop({ stock: 100, autoPost: false })
+      const r = await receive(w, kind, [[10, 30]])
+      await settle(w)
+      await drop(w)
+      ok(await r.correct([10, 3]))
+      expect(await seen(w)).toEqual([230, 230, 'd30'])
+      // And again, its correction gone with it.
+      ok(await r.correct([10, 4]))
+      expect(await seen(w)).toEqual([240, 240, 'd30 d10'])
+      await drop(w)
+      ok(await r.correct([10, 5]))
+      expect(await seen(w)).toEqual([250, 250, 'd50'])
+      ok(await r.undo())
+      await settle(w)
+      expect(await seen(w)).toEqual([200, 200, 'd50 d50'])
+      await clean()
+
+      // Part sold, corrected, deleted, corrected: what was sold at the old cost is in it.
+      const v = await shop({ autoPost: false })
+      const s = await receive(v, kind, [[100, 3]])
+      await settle(v)
+      await issue(v, 'outgoing', [ln(v, 40, 10)])
+      await settle(v)
+      ok(await s.correct([100, 1]))
+      await drop(v)
+      ok(await s.correct([100, 2]))
+      expect(await seen(v)).toEqual([120, 120, 'd120 d240'])
+      ok(await s.undo())
+      await settle(v)
+      expect((await seen(v)).slice(0, 2)).toEqual([await shelf(v), await shelf(v)])
+      await clean()
+
+      // Priced from nothing, that entry deleted, and priced again.
+      const z = await shop({ stock: 100, autoPost: false })
+      const f = await receive(z, kind, [[10, 0.0001]])
+      await settle(z)
+      ok(await f.correct([10, 3]))
+      await drop(z)
+      ok(await f.correct([10, 5]))
+      expect(await seen(z)).toEqual([250, 250, 'd50'])
+      await clean()
+
+      // Deleted and never corrected: voided, as before.
+      const n = await shop({ stock: 100, autoPost: false })
+      const g = await receive(n, kind, [[10, 30]])
+      await settle(n)
+      await drop(n)
+      ok(await g.undo())
+      await settle(n)
+      expect(await seen(n)).toEqual([200, 200, ''])
+      await clean()
+    }
+  })
+
+  it('⚠ the entry voided, or its draft deleted, by hand while the edit runs: no correction is left alone', async () => {
+    for (const kind of KINDS) for (const how of ['void', 'delete'] as const) {
+      const w = await shop({ stock: 100, autoPost: how === 'void' })
+      const r = await receive(w, kind, [[10, 30]])
+      await settle(w)
+      const id = String((await entries(w))[0]._id)
+      const repo = getRepos().stockMovements as any, was = repo.updateInOrg
+      let fired = 0
+      repo.updateInOrg = async function (...a: any[]) {
+        if (!fired++) await (how === 'void' ? voidJournalEntry(id) : deleteDraftEntry(w.orgId, id))
+        return was.apply(this, a)
+      }
+      try { ok(await r.correct([10, 3])) } finally { delete repo.updateInOrg }
+      expect(fired).toBeGreaterThan(1)
+      expect((await entries(w)).map(e => e.status[0] + e.totalDebit)).toEqual(how === 'void' ? ['v300'] : ['d30'])
+      expect(await shelf(w)).toBe(230)
+      await clean()
+    }
+  })
+
+  it('⚠ the correction and its goods are one write: what fails after the entry leaves neither', async () => {
+    for (const kind of KINDS) {
+      const w = await shop({ stock: 100 })
+      const r = await receive(w, kind, [[10, 30]])
+      await settle(w)
+      const repo = getRepos().journalEntries as any, was = repo.create
+      repo.create = async function (...a: any[]) { await was.apply(this, a); throw new Error('gone') }
+      try { await r.correct([10, 3]) } finally { delete repo.create }
+      expect([await account(w), await shelf(w), (await entries(w)).length]).toEqual([500, 500, 1])
+      ok(await r.correct([10, 3]))
+      expect([await account(w), await shelf(w), (await entries(w)).length]).toEqual([230, 230, 2])
+      await clean()
+    }
+  })
+
+  it('⚠ by hand, the date: one that came in at 0 moves, its books open or closed; one with an entry stays, asked alone too', async () => {
+    const other = new Date(Date.parse(TODAY()) + (TODAY().endsWith('-01-01') ? 1 : -1) * 86_400_000).toISOString().slice(0, 10)
+    for (const cost of [0, 30]) for (const closed of [false, true]) {
+      const w = await shop({ stock: 100 })
+      const r = await receive(w, 'hand', [[10, cost]])
+      await issue(w, 'incoming', [ln(w, 1, 1)])
+      await settle(w)
+      if (closed) await closeMonth(w)
+      const a = await w.call('PUT', `/warehouse/movement/${r.id}`, { date: other })
+      expect([cost, closed, a.status, a.json?.code]).toEqual([cost, closed, cost ? 409 : 200, cost ? 'edit_entry_day' : undefined])
+      expect((await StockMovement.findById(r.id).lean<any>()).date.toISOString().slice(0, 10)).toBe(cost ? TODAY() : other)
+      if (!cost) {
+        // Priced on that day: its entry is the goods' own, on their day, or waiting where the books are closed.
+        ok(await w.call('PUT', `/warehouse/movement/${r.id}`, { date: other, lines: handLines(w, [[10, 3]]) }))
+        const last = (await entries(w)).at(-1)
+        expect([last.totalDebit, last.status, last.heldBack?.code, last.date.toISOString().slice(0, 10)]).toEqual([30, closed ? 'draft' : 'posted', closed ? 'period_closed' : undefined, other])
+      }
+      await clean()
+    }
+  })
+
+  it('⚠ a correction in draft is posted after its entry; held and then posted it is no reversal, and is voided alone', async () => {
+    for (const held of [false, true]) {
+      const w = await shop({ stock: 100, autoPost: false })
+      await Account.create([INV, COGS].map((_id, i) => ({ _id, orgId: w.org._id, code: `30${i}`, name: _id, type: i ? 'expense' : 'asset', subType: i ? 'operating_expense' : 'current_asset', balance: 0 })) as any)
+      const r = await receive(w, 'hand', [[10, 30]])
+      await settle(w)
+      if (held) await JournalEntry.updateMany({ orgId: w.org._id }, { $set: { heldBack: { code: 'period_closed', reason: 'x', at: new Date() } } })
+      ok(await r.correct([10, 3]))
+      const [first, second] = (await entries(w)).map(e => String(e._id))
+      const early: any = await captureRejection(postJournalEntry(second!, String(w.user._id)))
+      expect([early?.code, early?.message]).toEqual(['original_held', expect.stringContaining('This entry corrects ')])
+      await postJournalEntry(first!, String(w.user._id))
+      await postJournalEntry(second!, String(w.user._id))
+      const now = (await entries(w))[1]
+      expect([now.status, now.reverses, now.heldBack]).toEqual(['posted', undefined, undefined])
+      expect(await account(w)).toBe(230)
+      await voidJournalEntry(second!)
+      expect((await entries(w)).map(e => e.status)).toEqual(['posted', 'voided'])
+      await clean()
+    }
+  })
+
   it('⚠ in any order of receipts, corrections, sales and voids, the account follows the shelf', async () => {
     let seed = 1841
     const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
+    // D1: every other time one article on two lines, each at its own price.
+    const split = (q: number, price: number): Array<[number, number]> => {
+      const first = q > 1 && rnd(2) ? 1 + rnd(q - 1) : 0
+      return first ? [[first, (1 + rnd(3000)) / 100], [q - first, price]] : [[q, price]]
+    }
     for (let run = 0; run < 4; run++) {
       const w = await shop({ stock: 50 })
       const live: Array<Awaited<ReturnType<typeof receive>> & { q: number }> = []
@@ -296,12 +443,12 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
         const what = rnd(10), price = (1 + rnd(3000)) / 100
         if (what < 3 || !live.length) {
           const q = 1 + rnd(40)
-          live.push({ ...await receive(w, KINDS[rnd(2)]!, [[q, price]]), q })
+          live.push({ ...await receive(w, KINDS[rnd(2)]!, split(q, price)), q })
           held += q
         } else if (what < 6) {
           const r = live[rnd(live.length)]!, q = held - r.q > 0 && rnd(2) ? 1 + rnd(40) : r.q
           if (held - r.q + q < 0) continue
-          ok(await r.correct([q, price]))
+          ok(await r.correct(...split(q, price)))
           held += q - r.q
           r.q = q
         } else if (what < 9) {

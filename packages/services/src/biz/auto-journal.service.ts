@@ -496,8 +496,8 @@ export async function createMovementValuationEntry(
 
 /**
  * #1841: the entry of what a correction of received goods changed (`postings/movement-correction.ts`), beside the `entry` it
- * corrects (null: the goods came in at nothing and had none). Below zero, the goods are worth that much less. It is what
- * that entry is in: posted, a draft, or held with it.
+ * corrects. Below zero, the goods are worth that much less. It is what that entry is in: posted, a draft, or held with it.
+ * With no entry to correct it is the goods' own, for what they are worth now, and the movement names it.
  */
 export async function createMovementCorrectionEntry(
   orgId: string,
@@ -510,13 +510,13 @@ export async function createMovementCorrectionEntry(
 ): Promise<IJournalEntry> {
   const { movement, entry, date } = c
   const more = c.amount > 0, amount = Math.abs(c.amount)
-  const said = `Correction${entry ? ` of ${entry.entryNumber}` : ''}: ${movement.movementNumber}`
+  const said = entry ? `Correction of ${entry.entryNumber}: ${movement.movementNumber}` : `Inventory receipt: ${movement.movementNumber}`
   const lines = [
-    buildLine(c.accounts.inventory, said, more ? amount : 0, more ? 0 : amount, 'EUR', 1),
-    buildLine(c.accounts.other, said, more ? 0 : amount, more ? amount : 0, 'EUR', 1),
+    buildLine(c.accounts.inventory, entry ? said : `Inventory in: ${movement.movementNumber}`, more ? amount : 0, more ? 0 : amount, 'EUR', 1),
+    buildLine(c.accounts.other, entry ? said : `Purchase: ${movement.movementNumber}`, more ? 0 : amount, more ? amount : 0, 'EUR', 1),
   ]
   const posted = c.status === 'posted'
-  return createPostingEntry(repos, orgId, {
+  const made: IJournalEntry = await createPostingEntry(repos, orgId, {
     orgId,
     journalId: entry?.journalId ?? c.journalId,
     entryNumber: await nextJournalEntryNumber(orgId, date),
@@ -535,6 +535,8 @@ export async function createMovementCorrectionEntry(
       ? { heldBack: { code: 'original_held', reason: `It corrects ${entry.entryNumber}, which is held itself: post ${entry.entryNumber} first, then this one.`, at: new Date(), originalId: entry.id } }
       : {}),
   }, opts)
+  if (!entry) await repos.stockMovements.updateInOrg(movement.id, orgId, { journalEntryId: made.id }, {}, { session: opts.session })
+  return made
 }
 
 /**

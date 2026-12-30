@@ -191,9 +191,11 @@ const reversalsOf = (orgId: string, originalId: string): Filter<IJournalEntry> =
   $or: [{ orgId, reverses: originalId }, { orgId, 'heldBack.originalId': originalId }, { orgId, postingKey: `${RETIRED}${originalId}` },
     { orgId, ...correctionsFor(originalId) }],
 } as Filter<IJournalEntry>)
-/** The entries that correct this one, or the receipt of this id. */
+/** The entries that correct this one. */
 export const correctionsFor = (id: string): Record<string, unknown> => ({ postingKey: { $regex: `^${CORRECTED}${id}:` } })
 const corrects = (entry: Pick<IJournalEntry, 'postingKey'>): boolean => String(entry.postingKey ?? '').startsWith(CORRECTED)
+/** The id of the entry this one corrects, or undefined when it is no correction. */
+const correctedIdOf = (entry: Pick<IJournalEntry, 'postingKey'>): string | undefined => corrects(entry) ? entry.postingKey!.slice(CORRECTED.length).split(':')[0] : undefined
 /**
  * #1465: the reversals held for an entry, which go the way it goes (#1467: of either kind, `original_held` or a withdrawn
  * payment's held `period_closed`). A draft deleted or voided, or an entry voided, is out of the books for good, and its
@@ -206,6 +208,8 @@ const VOIDED: Partial<IJournalEntry> = { status: 'voided' }
 /** The id of the entry a reversal reverses, by whichever link it carries (`reversalsOf`), or undefined when it is none. */
 export function reversedIdOf(entry: Pick<IJournalEntry, 'reverses' | 'heldBack' | 'postingKey'>): string | undefined {
   const key = String(entry.postingKey ?? '')
+  // #1841: a correction held with its entry names it as a held reversal does, and is none.
+  if (corrects(entry)) return undefined
   const id = entry.reverses ?? entry.heldBack?.originalId ?? (key.startsWith(RETIRED) ? key.slice(RETIRED.length) : undefined)
   return id ? String(id) : undefined
 }
@@ -394,29 +398,30 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
   if (closed) throw new PeriodClosedError(closed)
   // #1459: a reversal held for its original waits until the original is posted. #1467 mend: any reversal, by any link
   // (`reversedIdOf`), held or a plain draft: posted first, it undid in the books what was not in them (a receipt's
-  // inventory reverted, then the original deleted: −10).
-  const originalId = reversedIdOf(entry)
+  // inventory reverted, then the original deleted: −10). #1841: and a correction, which changes what is not in them yet.
+  const originalId = reversedIdOf(entry) ?? correctedIdOf(entry)
   if (originalId) {
+    const does = corrects(entry) ? 'corrects' : 'reverses'
     const original = await r.journalEntries.findByIdInOrg(originalId, entry.orgId)
     if (original?.status !== 'posted') {
       const name = original?.entryNumber ?? 'an entry'
       throw new OriginalHeldError(original?.status === 'voided'
-        ? `This entry reverses ${name}, which is voided: there is nothing in the books for it to undo.`
-        : `This entry reverses ${name}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
+        ? `This entry ${does} ${name}, which is voided: there is nothing in the books for it to ${corrects(entry) ? 'correct' : 'undo'}.`
+        : `This entry ${does} ${name}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
     }
     // #1465: and after it. The original, a draft until now, may have been dated again; days in the org's zone, as the
     // reports read both.
     const zone = zoneOrBulgarian((await r.orgs.findById(entry.orgId))?.settings?.timezone)
     const [its, theirs] = [localDayOf(entry.date, zone), localDayOf(original.date, zone)]
     if (theirs > its) {
-      throw new ReversalBeforeOriginalError(`This entry reverses ${original.entryNumber}, dated ${theirs}, after this entry's ${its}: date this entry ${theirs} or later, then post it.`)
+      throw new ReversalBeforeOriginalError(`This entry ${does} ${original.entryNumber}, dated ${theirs}, after this entry's ${its}: date this entry ${theirs} or later, then post it.`)
     }
   }
 
   // Claimed before the balances move: of two posts at once, one moves them and the other is refused. An automatic
   // posting held as a draft (`heldBack`) is held no more. #1467: a reversal held for its original before `reverses` was
   // written keeps the link `heldBack` held, so its original's void still sees it posted.
-  const original = entry.heldBack?.code === 'original_held' && !entry.reverses ? entry.heldBack.originalId : undefined
+  const original = entry.heldBack?.code === 'original_held' && !entry.reverses && !corrects(entry) ? entry.heldBack.originalId : undefined
   const updated = await r.journalEntries.updateInOrg(entryId, entry.orgId, {
     status: 'posted',
     postedBy: userId,

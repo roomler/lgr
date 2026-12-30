@@ -376,10 +376,10 @@ export async function editBookedMovement(
     }
 
     // #1841: what the books hold of received goods follows the edit, or the edit is refused before anything is booked.
-    const found = restock || edit.date ? await receiptBooksOf(orgId, original, session) : null
-    if (found && 'refusal' in found) {
-      if (restock) throw new MovementEditError(409, found.refusal.code, found.refusal.message, found.refusal.params)
-    } else if (found && edit.date) {
+    const found = restock || edit.date ? await receiptBooksOf(orgId, edit.date ? { ...original, date: new Date(edit.date) } : original, session) : null
+    if (found && 'refusal' in found && restock) throw new MovementEditError(409, found.refusal.code, found.refusal.message, found.refusal.params)
+    // Its entry stands on its day, whether a difference could be booked or not; goods without one may move.
+    if (found && ('refusal' in found || found.entry || found.owed) && edit.date) {
       const zone = await orgTimeZone(orgId), day = localDayOf(original.date, zone)
       if (localDayOf(new Date(edit.date), zone) !== day) {
         throw new MovementEditError(409, 'edit_entry_day', `${movementNumber} has its journal entry of ${day}: its date stays. To receive it on another day, revert it.`, { movementNumber, day })

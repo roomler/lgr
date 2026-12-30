@@ -834,8 +834,12 @@ hand refused the edit instead.
 | 100 at 3.00, all sold, corrected to 1.00 | 0, 0 | refused | 0, 0, no entry |
 | the same, then voided | -300, -100 | refused | -100, -100 |
 | came in at nothing, priced at 3.00 | 200, 230 | 200, 230 | 230, 230 |
+| its draft entry deleted by hand | 200, 230 | refused | 230, 230, a draft again |
+| 2 at 3.00 and 18 at 5.00 of one article alone, 15 sold, the first to 1.00 | 24, 25 | refused | 25, 25 |
 | 5 sold before 10 came at 30.00, corrected to 3.00 | 290, 15 | refused | 20, 15, as if it had come at 3.00 |
 | the books of the day and of today closed | 500, 230 | refused | refused, said before the edit |
 
 - A sale booked at the old cost is not costed again, and the bill's own entry (payable, expense, VAT) stays as posted.
 - Tests: `integration/price-corrected-after-entry.flow.test.ts`, with random orders of receipts, corrections, sales and voids.
+- The review found what the first version booked wrong: one article on two lines (its second line's level counted too), a draft
+  entry deleted by hand (the difference alone), and an entry voided while the edit ran (the correction left alone, 21 of 25).

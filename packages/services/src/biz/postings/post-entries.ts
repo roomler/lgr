@@ -267,8 +267,8 @@ async function postMovementReversal(payload: { orgId: string; postingKey?: strin
   const postingKey = postingKeyOf({ event: 'stock.movement.confirmed', movementId: originalId })
   // #1827: the two come to nothing only where the goods left at what they came in at. Else the original's is made first.
   const own = original?.journalEntryId ?? await postedAs(payload.orgId, postingKey)
-  const corrections = await correctionsOf(payload.orgId, originalId, own ? String(own) : undefined)
-  const entryId = own ?? corrections.shift()?.id
+  const corrections = own ? await correctionsOf(payload.orgId, String(own)) : []
+  const entryId = own
     ?? (Math.abs(more) >= 0.005 ? await postMovementValuation({ orgId: payload.orgId, movementId: originalId, postingKey }) : null)
   if (!entryId) return null
   const entry = await r.journalEntries.findByIdInOrg(String(entryId), payload.orgId)

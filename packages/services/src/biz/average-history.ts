@@ -118,14 +118,21 @@ export const linesWorth = (m: Pick<IStockMovement, 'lines'>): number =>
 /**
  * #1841: what a receipt's goods lost where they came onto a level below zero: what came in sets the average alone there, so
  * the level is worth less, or more, than what it was and what came. 0 from a level at 0 or above.
+ *
+ * ⚠ Asked once an article, of what its FIRST line found, over all its lines: a later line found the level midway through the
+ * same story, so asked too it counts the same goods twice. In an edit it found worse: the goods are taken out first, and with
+ * some of them sold it meets a level below zero that never was (2 at 3.00 and 18 at 5.00, 15 sold: 44 too much).
  */
 export function lostBelowZero(m: Pick<IStockMovement, 'toWarehouseId' | 'lines'>): number {
   if (!m.toWarehouseId) return 0
   let lost = 0
+  const asked = new Set<string>()
   for (const first of m.lines) {
-    const found = first.levelBefore
+    const id = idOf(first.productId), found = first.levelBefore
+    if (asked.has(id)) continue
+    asked.add(id)
     if (!found || !(found.quantity < -EPS)) continue
-    const its = m.lines.filter(l => idOf(l.productId) === idOf(first.productId))
+    const its = m.lines.filter(l => idOf(l.productId) === id)
     const lines = its.map(l => ({ quantity: Number(l.quantity) || 0, cost: Number(l.resolvedUnitCost ?? l.unitCost) || 0 }))
     const end = replay({ quantity: found.quantity, avgCost: found.avgCost }, [{ into: true, lines }])
     lost += found.quantity * found.avgCost + linesWorth({ lines: its }) - end.quantity * end.avgCost
