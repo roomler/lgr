@@ -254,6 +254,7 @@
 import { formatDate, formatMoney, timeInZone } from 'ui-shared/format'
 import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { computePosTotals, tillTotals } from 'config/pos-totals'
 import { lineRoundingOf } from 'config/line-rounding'
@@ -297,6 +298,7 @@ interface Session { _id: string; sessionNumber: string; warehouseId: string; ope
 interface Warehouse { id: string; name: string }
 
 const { t, locale } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const { showSuccess, showError, showSnackbar } = useSnackbar()
 const fiscalBridge = useFiscalBridge()
@@ -780,6 +782,7 @@ function showSold(data: PosSaleAnswer, body: PosSaleBody, also: string[] = []): 
 }
 
 async function completeSale() {
+  if (!figuresRead()) return
   if (cart.value.length === 0 || !activeSession.value || (unsure.value && !answerLost.value)) return
   loading.value = true
   selling.value = true

@@ -33,13 +33,13 @@ test('a price with a sign that is no figure is the person\'s, at 60 ms a key and
   await scannedOnce(page, 'bill')
   const price = rows(page).first().getByTestId('price-plain').locator('input')
   for (const pace of [60, 0]) {
-    for (const [typed, value] of [['1 234,50', 1234.5], ['3,,50', 3.5], ['12.50лв', 12.5], ['1234567лв', 1234567]] as const) {
+    for (const [typed, value] of [['1 234,50', '1234.5000'], ['3,,50', '3,,50'], ['12.50лв', '12.5000'], ['1234567лв', '1234567.0000']] as const) {
       await price.click()
       await price.press('Control+a')
       await keys(page, typed, pace, false)
       await page.waitForTimeout(400)
       await price.press('Tab')
-      expect.soft(Number(await price.inputValue()), `„${typed}" at ${pace} ms a key`).toBe(value)
+      expect.soft(await price.inputValue(), `„${typed}" at ${pace} ms a key`).toBe(value)
       await expect.soft(missed(page)).toHaveCount(0)
     }
   }

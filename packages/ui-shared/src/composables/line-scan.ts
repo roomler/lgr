@@ -91,8 +91,8 @@ interface Burst extends KeyRun {
   unsay: (() => void) | null
 }
 
-/** Fields that hold a figure though they are lists: a line's price and its tax rate. */
-const FIGURE_LISTS = '.price-combobox, [data-testid="tax-rate-combobox"]'
+/** Fields that hold a figure though they are no number fields: a line's price and its tax rate, and a `DecimalField` that shows a text (#1882). */
+const FIGURE_LISTS = '.price-combobox, [data-testid="tax-rate-combobox"], .decimal-field'
 
 function fieldOf(el: EventTarget | null, onLine: (el: Element) => boolean): { input: HTMLInputElement | null; field: ScanField; article: boolean } | null {
   if (el === document.body || (el instanceof HTMLElement && el.closest('button') && !el.closest('.v-overlay'))) {

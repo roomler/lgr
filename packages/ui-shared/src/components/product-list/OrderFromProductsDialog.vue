@@ -248,6 +248,7 @@
 import { formatQuantity } from '../../format/format'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from '../../composables/typed-figures'
 import { httpClient } from '../../composables/useHttpClient'
 import { contactTitle, useContactSearch } from '../../composables/useContactSearch'
 import { inactiveContactItemProps } from '../../composables/inactive-contact'
@@ -295,6 +296,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 
 const loading = ref(false)
 const loadError = ref('')
@@ -439,6 +441,7 @@ watch(appendTo, async (id) => {
 })
 
 async function submit() {
+  if (!figuresRead()) return
   if (!canSubmit.value) return
   submitting.value = true
   submitError.value = ''

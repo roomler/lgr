@@ -426,3 +426,25 @@ never applied (`tryRestore` runs on mount).
   went to the notes, 8 times of 8. It makes a new line now, as Enter does, in the invoicing documents and the movement.
 - Off a last line with nothing in it, Tab leaves the grid. It did so only with a list open: else the cursor stayed.
 - Tests: `unit/form-composables.test.ts`, `e2e/line-grid-tab.spec.ts`.
+
+## A typed figure is read, or it stays and is said (#1882, FR-31.16, 2026-12-30)
+
+- A price of the list typed „1 234,50", „1.234,50", „3,,50" or „12.50лв" was dropped and the old one kept; in a number field
+  „1.234,50" was 1.2345, and a pasted „1 234,50" 123450 where the browser drops a comma. Nothing said so.
+- One reader, `config/price-precision#readFigure` (`plainFigure` its text). A browser's number field drops a space and a
+  second sign before the page hears of them, so `DecimalField` shows such a text itself, as `type="text"`, until it is a
+  figure and left; every other number field gets the figure („1.234," turns into „1234." under the cursor:
+  `ui-shared/composables/typed-insert.ts`).
+- What is no figure stays, marked, and the model keeps what it held; `typed-figures.ts#figuresRead` stops the action and
+  names the line and the field. A delete or a cancel runs. Ctrl+S with the cursor in the price's list saved the old price:
+  the typed one is taken first.
+- Not marked: the number fields that are no `DecimalField` (a payment's amount, an order tree's quantities, the count of the
+  till's cash, accounting, payroll). They show what they hold, and the browser takes no second sign there. A letter typed
+  goes into no number field, as before.
+- The till's cart takes a quantity and a discount at the field's `change`. A browser sends none when a Backspace brings back
+  the text a script put in, and `DecimalField` puts one in for a second sign: „3,5," and a Backspace showed 3.5 and sold 1.
+  The field sends the `change` that did not come. The same for a bill's price and the article's buying price beside it.
+- The Print dialog's new delivery was made with the old quantity over a marked one: Print asks `figuresRead()` too.
+- Tests: `unit/price-precision.test.ts`, `e2e/typed-figures.spec.ts`, and `e2e/typed-figures-agree.spec.ts`: random texts typed
+  key by key, with corrections, in the till and every document; what is shown, held and stored must be one figure
+  (`FIGURES=300` for a long run). All run in both number formats of Chromium.

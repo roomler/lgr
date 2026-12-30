@@ -62,8 +62,10 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
   }
 
   // Caret at the very start / end of a text field (number inputs report null selection → false).
-  function atStart(i: HTMLInputElement) { return i.selectionStart === 0 && i.selectionEnd === 0 }
-  function atEnd(i: HTMLInputElement) { const n = (i.value ?? '').length; return i.selectionStart === n && i.selectionEnd === n }
+  function atStart(i: HTMLInputElement) { return !figureField(i) && i.selectionStart === 0 && i.selectionEnd === 0 }
+  function atEnd(i: HTMLInputElement) { const n = (i.value ?? '').length; return !figureField(i) && i.selectionStart === n && i.selectionEnd === n }
+  /** A `DecimalField` is one also while it shows a text (#1882): the arrows do there what they do in every other. */
+  function figureField(i: HTMLInputElement) { return i.type === 'number' || !!i.closest('.decimal-field') }
 
   async function onGridKeydown(e: KeyboardEvent) {
     const k = e.key
@@ -113,7 +115,7 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
 
     // ── Vertical ──
     // Arrow Up/Down are skipped on number fields so the native spinner keeps working.
-    if ((k === 'ArrowUp' || k === 'ArrowDown') && target.type === 'number') return
+    if ((k === 'ArrowUp' || k === 'ArrowDown') && figureField(target)) return
 
     if (k === 'Enter' || k === 'ArrowDown') {
       const dir = (k === 'Enter' && e.shiftKey) ? -1 : 1

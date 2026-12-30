@@ -44,7 +44,8 @@ function fixture(): Promise<Fixture> {
     const store = warehouses.find((w: any) => w.code === 'ST-01') || warehouses[0]
     const warehouseId = store.id || store._id
     const stamp = `trw${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`
-    const digits = String(Date.now()).slice(-10)
+    // Not the clock: two workers at one millisecond made equal barcodes, and a scan of one found neither (#1882).
+    const digits = String(Math.floor(Math.random() * 1e10)).padStart(10, '0')
     const move = async (productId: string, type: 'receipt' | 'adjustment', quantity: number) => {
       const side = type === 'receipt' ? 'toWarehouseId' : 'fromWarehouseId'
       const { stockMovement } = await call('POST', '/warehouse/movement', {
@@ -78,6 +79,8 @@ function fixture(): Promise<Fixture> {
 test.afterAll(async () => {
   if (!made) return
   const f = await made
+  // A worker can be given another part of this file after this: it makes its own articles, these are gone.
+  made = undefined
   const admin = await apiLogin()
   for (const a of [f.five, f.zero, f.long]) await apiDelete(admin, `/warehouse/product/${a.id}`)
 })

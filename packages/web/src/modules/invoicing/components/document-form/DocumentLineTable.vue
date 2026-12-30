@@ -428,7 +428,7 @@ const { missed, waiting, clearMissed } = useLineScan({
   lineOf: (el) => form.lines[gridRows().indexOf(el.closest('tr')!)] ?? null,
   place: onProductScanned,
   focusQuantity: (line) => {
-    const input = gridRows()[form.lines.indexOf(line)]?.querySelector<HTMLInputElement>('input[type="number"]')
+    const input = gridRows()[form.lines.indexOf(line)]?.querySelector<HTMLInputElement>('.decimal-field input')
     if (!input || input.disabled || input.readOnly) return
     input.focus()
     input.select()

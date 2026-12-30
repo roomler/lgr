@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   PERCENT_DECIMALS, PRICE_DECIMALS, PRICE_MIN_DECIMALS, FISCAL_QTY_DECIMALS, cascadeTiers, followsPurchasePrice, formatFixed, formatPriceText,
-  formatQtyText, formatUpTo, marginOver, markFollowers, parseTyped, parseTypedPrice, priceAtMargin, roundPercent, roundPrice, roundTo, roundLevel,
+  formatQtyText, formatUpTo, marginOver, markFollowers, parseTyped, plainFigure, readFigure, readPrice, priceAtMargin, roundPercent, roundPrice, roundTo, roundLevel,
   LEVEL_DECIMALS, QTY_DECIMALS,
 } from 'ui-shared/composables/price-precision'
 import { cascadePurchasePrice, seedFromProduct } from 'ui-shared/composables/gr-product-update'
@@ -150,21 +150,45 @@ describe('parseTyped: what was typed', () => {
 
 // The price a person types on a sales document line (PriceCombobox). Until 2026-11-12 it read the text with `Number`,
 // so "12,5" was NaN and the typed price was dropped without a word.
-describe('parseTypedPrice: a price typed on a line', () => {
+describe('readFigure: one reader for every field a figure is typed in (#1882)', () => {
+  it('thousands apart by a space, a narrow one or an apostrophe, and by both signs', () => {
+    for (const text of ['1 234,50', '1 234.50', '1\u00a0234,50', '1\u202f234,50', "1'234.50", '1’234,50', '1.234,50', '1,234.50', ' 1234,50 ']) {
+      expect([text, readFigure(text)]).toEqual([text, 1234.5])
+    }
+    expect([readFigure('1 234'), readFigure('12 345 678,9'), readFigure('1.234.567,5'), readFigure('-1.234,50'), readFigure('1.234,')]).toEqual([1234, 12345678.9, 1234567.5, -1234.5, 1234])
+  })
+
+  it('one sign is a decimal point, three figures behind it too: a quantity of 1.234 kg', () => {
+    expect([readFigure('1.234'), readFigure('1,234'), readFigure('12,'), readFigure(',5'), readFigure('-0,75'), readFigure('1e3'), readFigure(3)]).toEqual([1.234, 1.234, 12, 0.5, -0.75, 1000, 3])
+  })
+
+  it('nothing is null, and text that is no figure NaN, never the one for the other', () => {
+    expect([readFigure(''), readFigure('  '), readFigure(null), readFigure(undefined)]).toEqual([null, null, null, null])
+    for (const text of ['3,,50', '12.50лв', '1.234.567', '1,23,456.5', '1234,567.50', '1 23', '1 2345', "1 234'567", '0.123,45', '1.234,50,', '-', '.', '1e', 'abc', '0x10', 'Infinity', '10 €', Number.NaN]) {
+      expect([text, readFigure(text)]).toEqual([text, Number.NaN])
+    }
+  })
+
+  it('plainFigure writes it as a number field takes it, its zeros kept', () => {
+    expect([plainFigure('1.234,50'), plainFigure('1 234,50'), plainFigure('1,234.'), plainFigure('2,50'), plainFigure('3,,50')]).toEqual(['1234.50', '1234.50', '1234.', '2.50', null])
+  })
+})
+
+describe('readPrice: a price typed on a line', () => {
   it('a comma is a decimal point: "12,5" is 12.5, as "12.5" is', () => {
-    expect([parseTypedPrice('12,5'), parseTypedPrice('12.5'), parseTypedPrice(' 0,0472 '), parseTypedPrice('7')]).toEqual([12.5, 12.5, 0.0472, 7])
+    expect([readPrice('12,5'), readPrice('12.5'), readPrice(' 0,0472 '), readPrice('7')]).toEqual([12.5, 12.5, 0.0472, 7])
   })
 
   it("an offered price's name after the dash is not part of the figure", () => {
-    expect([parseTypedPrice('10.00 — Selling price'), parseTypedPrice('9,90 — Цена 3')]).toEqual([10, 9.9])
+    expect([readPrice('10.00 — Selling price'), readPrice('9,90 — Цена 3')]).toEqual([10, 9.9])
   })
 
   it('nothing, no number, or a figure under zero is no price', () => {
-    expect([parseTypedPrice(''), parseTypedPrice(null), parseTypedPrice('abc'), parseTypedPrice('-1'), parseTypedPrice('— Selling price')]).toEqual([null, null, null, null, null])
+    expect([readPrice(''), readPrice(null), readPrice('abc'), readPrice('-1'), readPrice('— Selling price')]).toEqual([null, null, Number.NaN, Number.NaN, null])
   })
 
   it('zero is a price (a line given away), and a number is taken as it is', () => {
-    expect([parseTypedPrice('0'), parseTypedPrice(0), parseTypedPrice(12.5)]).toEqual([0, 0, 12.5])
+    expect([readPrice('0'), readPrice(0), readPrice(12.5)]).toEqual([0, 0, 12.5])
   })
 })
 
