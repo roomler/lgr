@@ -72,39 +72,11 @@ update_bundle() { # <v> [<a change of its home>]: from the bytes a server downlo
   rm -rf "$top"
 }
 breaks() { slim "$1"; echo "throw new Error('a broken release, on purpose')" > "$1/package/app/server.js"; }
-# Asked once the server said that its browser does not print, while it is still installed: the browser run as the service
-# runs it, by launchd and as its user, once as it is and once for each thing that may be missing there. Never a failure.
-why_it_does_not_print() {
-  local home=$root/current/chrome/chrome-headless-shell probe=/Library/LaunchDaemons/b28.print.plist out="$data/run/b28" way args env
-  sudo -u _lgrserver mkdir -p "$out"
-  for way in as-it-is mock-keychain own-home own-tmp no-sandbox; do
-    args='' env=''
-    case $way in
-      mock-keychain) args='<string>--use-mock-keychain</string>' ;;
-      no-sandbox) args='<string>--no-sandbox</string>' ;;
-      own-home) env="<key>HOME</key><string>$out</string>" ;;
-      own-tmp) env="<key>TMPDIR</key><string>$out</string>" ;;
-    esac
-    sudo tee $probe >/dev/null <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>Label</key><string>b28.print</string><key>UserName</key><string>_lgrserver</string>
-<key>EnvironmentVariables</key><dict>$env</dict><key>RunAtLoad</key><true/>
-<key>ProgramArguments</key><array><string>$home</string>$args<string>--enable-logging=stderr</string><string>--user-data-dir=$out/p-$way</string>
-<string>--print-to-pdf=$out/$way.pdf</string><string>about:blank</string></array>
-<key>StandardErrorPath</key><string>$out/$way.txt</string></dict></plist>
-PLIST
-    sudo launchctl bootstrap system $probe || true
-    sleep 12
-    echo "-- $way: $(sudo test -s "$out/$way.pdf" && echo prints || echo 'does not print'); $(sudo launchctl print system/b28.print 2>&1 | grep -E 'last (exit|terminating)' | tr -s '\t\n' ' ')"
-    sudo tail -n 15 "$out/$way.txt" || true
-    sudo launchctl bootout system/b28.print 2>/dev/null || true
-  done
-  sudo rm -rf "$probe" "$out"
-  # The programs that ended by a signal, by macOS's own account: the reason and the first frames of the thread that did.
-  sudo find /Library/Logs/DiagnosticReports "$HOME/Library/Logs/DiagnosticReports" -name 'chrome*' -print 2>/dev/null | head -3 | while IFS= read -r f; do
+# Why the browser ended, by macOS's own account: where the thread that ended it stood. Said, never a failure.
+crashes() {
+  sudo find /Library/Logs/DiagnosticReports -name 'chrome*.ips' 2>/dev/null | head -3 | while IFS= read -r f; do
     echo "-- $f"
-    sudo tail -n +2 "$f" | jq -c '{termination, asi, exception, osVersion, frames: [.threads[] | select(.triggered) | .frames[:25][] | "\(.symbol // "?") \(.imageIndex)+\(.imageOffset)"], images: [.usedImages[:6][].name]}' || true
+    sudo tail -n +2 "$f" | jq -r '. as $r | .threads[] | select(.triggered) | .frames[:12][] | "\($r.usedImages[.imageIndex].name) \(.symbol // "?")"' || true
   done
 }
 until_true() { # <seconds> <what> <command...>
@@ -166,6 +138,8 @@ power=$(sudo lgr-server status --json | jq -c .power)
 sudo lgr-server status
 fdesetup status
 pmset -g
+# As the service runs it, beside a person signed in at the Mac: what ended the browser on macOS 15 (nodes/macos.md).
+[ "$(stat -f %Su /dev/console)" != root ] || echo "::warning::nobody is signed in at this Mac: a browser that only fails beside somebody is not seen"
 # Said at the end, so one run of a Mac answers for the rest too.
 for _ in $(seq 60); do
   printed=$(sudo cat "$data"/logs/lgr-server.log | grep -E 'PDFs print with this browser|PDF browser' || true)
@@ -173,7 +147,7 @@ for _ in $(seq 60); do
   sleep 1
 done
 echo "$printed"
-[[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || why_it_does_not_print
+[[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || crashes
 sudo touch "$data/keys/kept"
 said=$(sudo lgr-server backup now) || fail "backup now failed: $said"
 [[ "$said" == *'nothing to back up'* ]] || fail "backup now said: $said"
@@ -227,7 +201,8 @@ sudo launchctl kill SIGTERM $job
 until_true 180 "$next serves" serves $next
 
 echo "what each start said of the browser:"
-sudo grep -hE 'PDFs print with this browser|PDF browser' "$data"/logs/lgr-server.log || true
+starts=$(sudo grep -hE 'PDFs print with this browser|PDF browser' "$data"/logs/lgr-server.log || true)
+echo "$starts"
 
 say "removed, the data kept"
 sudo $root/installer/uninstall.sh
@@ -255,5 +230,6 @@ secret && fail "--purge left the node key's secret"
 id _lgrserver >/dev/null 2>&1 && fail "--purge left the account"
 rm -rf "$work"
 [[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || { echo "::error::the server's PDF browser does not print: $printed"; exit 1; }
+[[ "$starts" != *'the PDF browser does not print'* ]] || { echo "::error::the server's PDF browser did not print at every start"; exit 1; }
 jq -e '.portable == false and .fileVault == false' <<< "$power" >/dev/null || { echo "::error::the status reads this Mac wrong: $power"; exit 1; }
 echo "PASSED"

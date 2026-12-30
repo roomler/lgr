@@ -80,13 +80,13 @@ for who in nobody "$(id -un)" root; do
   said=$(asked_by "$who"); echo "$who: $said"
   case "$said" in *refused*) ;; *) fail "$who is handed the secret" ;; esac
 done
-# The service's user, in a daemon: with no session, as the server runs.
+# The service's user, in a daemon with a session of its own, as the server runs.
 sudo tee /Library/LaunchDaemons/b26.keychain.plist >/dev/null <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>Label</key><string>b26.keychain</string>
 <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>exec $ROOT/installer/keychain-check $ASK</string></array>
-<key>UserName</key><string>_lgrserver</string><key>RunAtLoad</key><true/>
+<key>UserName</key><string>_lgrserver</string><key>SessionCreate</key><true/><key>RunAtLoad</key><true/>
 <key>StandardOutPath</key><string>$DATA/run/keychain-check</string></dict></plist>
 PLIST
 sudo launchctl bootstrap system /Library/LaunchDaemons/b26.keychain.plist

@@ -44,6 +44,9 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 
 - The Mac is kept awake by an assertion of the service's process (`awake.rs`). ⚠ Never by a setting (`pmset`): a setting outlives a removal,
   and is a person's. What only a person can set (a power cut, FileVault) `status` says, asked of macOS at that moment.
+- ⚠ **The service has a session of its own (`SessionCreate`), or no PDF prints on macOS 15** while somebody is signed in at the Mac: the
+  browser finds that person's screen, AppKit asks for their window manager, and macOS ends a program that asks across users (SIGTRAP in
+  `xpc_connection_set_target_uid`). A browser tried by hand prints: ask the service's own line, or a LaunchDaemon with the same keys.
 - ⚠ Whatever deletes the versions ends what runs from them first (`end_leftovers`): launchd ends a supervisor after 60 s, and its database runs on.
 
 ## The macOS package (FR-20.148)
