@@ -87,7 +87,8 @@ pub const NO_BACKUP: &str = "no backup: ";
 pub fn failed_try(owed: &Owed, last: Option<&LastAttempt>, since: Option<i64>) -> Option<Cause> {
     let a = last.filter(|a| a.version == owed.serves && since.is_none_or(|t| a.at >= t))?;
     let why = a.error.as_deref()?;
-    Some(Cause::failed(if why.starts_with(NO_BACKUP) { By::Backup } else { By::Other }, why))
+    let by = if why.contains(crate::install::FOLDER_SILENT) { By::BackupFolder } else if why.starts_with(NO_BACKUP) { By::Backup } else { By::Other };
+    Some(Cause::failed(by, why))
 }
 
 /// What one look found, for the status.

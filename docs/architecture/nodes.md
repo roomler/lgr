@@ -761,7 +761,7 @@ Updates that come by themselves (plan step P1-8c, `updates.rs`, `helper.rs`, `si
   shorter than a download and a backup an update never lands while the status says only
   `installing` or `deferred`. `update apply` takes the backup too,
   unless `--no-backup` (a server that is not running), and waits for one that is at work (FR-20.150, `--no-wait`); `lgr-server backup now` is the same backup,
-  by hand.
+  by hand. A backup folder that does not answer fails it, is named, and ends the night for that version (FR-20.151).
 
 ### The database's compatibility version (plan step P1-2)
 

@@ -97,7 +97,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     counters empty meanwhile, and an earlier stay's mark would lock the org arriving whole.
   - The drive copy follows `pushBundleToLocalPath`'s rule: there, and NOT on the data's disk
     (`localDisk.sameAsData`). The base path is never created.
-  - **The drive is BOUNDED** (`onDrive`: 10 s, one operation at a time). `BACKUP_LOCAL_PATH` may
+  - **The drive is BOUNDED** (`onDrive`: 10 s in all, in the backup folder's one turn, #1883). `BACKUP_LOCAL_PATH` may
     be a share, and a share whose server went away blocks a `stat` for good (NFS `hard`, CIFS) or a
     minute (UNC), while the API's start and the minute's other detectors wait on this tick. Past
     the bound, or while an earlier request still hangs, the drive is "not there". The local mark

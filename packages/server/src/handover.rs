@@ -268,11 +268,14 @@ impl Drop for Hold {
 /// unix second. And FR-20.150: what has run for so long that it held the whole window before, as the gate counts it: a backup
 /// that hangs shuts the gate for a window, so no try was made that could have named it. It is cut by the stop, as any stop cuts it.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Past(Option<i64>, Option<Duration>);
+pub struct Past(Option<i64>, Option<Duration>, Option<Duration>);
 
 impl Past {
-    fn of(state: Option<anyhow::Result<UpdateState>>, version: &str, held_a_window: Option<Duration>) -> Self {
-        Past(state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes), held_a_window)
+    /// `backup`: #1883, how old a backup is, and nothing else, that the gate went past. ⚠ A way `back` is no update and has no gate: it
+    /// goes past what was named alone, and an old backup holds it as any other work does.
+    fn of(state: Option<anyhow::Result<UpdateState>>, version: &str, back: bool, held_a_window: Option<Duration>, backup: Option<Duration>) -> Self {
+        let named = state.and_then(Result::ok).and_then(|s| s.prepared(version)?.passes);
+        if back { Past(named, None, None) } else { Past(named, held_a_window, backup) }
     }
 
     /// ⚠ Never by a time that is not past (the clock was set back since): nothing is left out for it then.
@@ -284,9 +287,13 @@ impl Past {
     /// What is left of `work`. ⚠ Only a scheduled run, a background task, a request and the backup that the control socket was asked
     /// for are ever left out: never a receipt, nor a move, nor what has no time to tell it by.
     pub fn leaves(self, work: Vec<Value>) -> Vec<Value> {
-        let Some(age) = self.age() else { return work };
-        let may = |w: &Value| matches!(w["what"].as_str(), Some("run" | "task" | "request")) || crate::install::is_a_backup(w["what"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default());
-        let past = |w: &Value| may(w) && w["ms"].as_u64().is_some_and(|ms| Duration::from_millis(ms) >= age);
+        let age = self.age();
+        let past = |w: &Value| {
+            let backup = crate::install::is_a_backup(w["what"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default());
+            let may = backup || matches!(w["what"].as_str(), Some("run" | "task" | "request"));
+            let age = age.filter(|_| may).into_iter().chain(self.2.filter(|_| backup)).min();
+            age.zip(w["ms"].as_u64()).is_some_and(|(age, ms)| Duration::from_millis(ms) >= age)
+        };
         work.into_iter().filter(|w| !past(w)).collect()
     }
 }
@@ -449,8 +456,7 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
     let api = Asked { socket, secret };
     let way = sup.way().ok_or_else(|| CalledOff::attempt("no ingress is open yet"))?;
     let back = marked(sup.update_state(), version, &sup.serving().version())?;
-    // A way back is no update: by what was named alone.
-    let past = Past::of(sup.update_state(), version, sup.a_window_ago().filter(|_| !back));
+    let past = Past::of(sup.update_state(), version, back, sup.a_window_ago(), sup.past_a_backup());
     let Some((runs, start)) = sup.child_now(API_CHILD).filter(|(runs, _)| *runs || back) else { return Err(CalledOff::attempt("the API does not run")) };
     match no_move(&api).await {
         // A way back is owed though the API that failed says nothing: nothing can be waited for then.
@@ -591,6 +597,11 @@ mod tests {
     /// Version 1.0.0 serves, 2.0.0 stands by, proven, and the attempt at it is marked. Its process.
     async fn stands_by() -> (Shop, u32) {
         proven(shop().await).await
+    }
+
+    /// ⚠ The one called off is still ending for a moment after its process is gone, and until then no other is started.
+    async fn another_stands_by(shop: &Shop) {
+        until("another one is started", || async { shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, PLENTY).is_ok() }).await;
     }
 
     async fn proven(shop: Shop) -> (Shop, u32) {
@@ -819,7 +830,7 @@ mod tests {
             assert_eq!(shop.wrote("1.0.0", "starts").len(), 2, "{does}");
             // Another try is another standby.
             shop.tells("2.0.0", json!({}));
-            shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, PLENTY).unwrap();
+            another_stands_by(&shop).await;
             shop.reaches("proven").await;
             assert_eq!(shop.sup.hand_over(SHORT).await, Ok(()), "{does}");
             shop.never_two();
@@ -834,15 +845,32 @@ mod tests {
         let of = |what: &str, ms: u64| json!({ "what": what, "name": what, "ms": ms });
         let work = vec![of("request", 300), of("task", 2000), of("run", 50_000_000), of("fiscal", 50_000_000)];
         let now = crate::install::now_secs();
-        let left = |by: Option<i64>| Past(by, None).leaves(work.clone()).len();
+        let left = |by: Option<i64>| Past(by, None, None).leaves(work.clone()).len();
         assert_eq!((left(None), left(Some(now + 40_000)), left(Some(now + 1)), left(Some(now - 40_000))), (4, 4, 4, 3));
-        assert_eq!((Past(Some(now + 40_000), None).age(), Past(Some(now), None).age().is_none_or(|age| age.as_secs() == 1)), (None, true));
+        assert_eq!((Past(Some(now + 40_000), None, None).age(), Past(Some(now), None, None).age().is_none_or(|age| age.as_secs() == 1)), (None, true));
         // FR-20.150: by its age, whatever the clock did: what held the whole window before, `backup now` among it, and no other ask.
         let old = |what: &str, name: &str| json!({ "what": what, "name": name, "ms": 100_000_000 });
         let work = vec![old("run", "backup"), old("control", "/backup"), old("control", "/serve"), old("fiscal", "fiscal"), of("run", 50_000_000)];
-        let left = |by: Option<i64>, secs: u64| Past(by, Some(Duration::from_secs(secs))).leaves(work.clone()).iter().map(|w| w["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let left = |by: Option<i64>, secs: u64| Past(by, Some(Duration::from_secs(secs)), None).leaves(work.clone()).iter().map(|w| w["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(left(Some(now + 40_000), 90_000), ["/serve", "fiscal", "run"]);
         assert_eq!(left(None, 100_001).len(), 5, "one that began in the window before is counted");
+        // #1883: a backup alone, by the age from which the gate goes past it.
+        let work = vec![of("run", 2_000_000), json!({ "what": "run", "name": "backup", "ms": 2_000_000 }), json!({ "what": "control", "name": "/backup", "ms": 1_000_000 })];
+        let left = Past(None, None, Some(Duration::from_secs(1800))).leaves(work);
+        assert_eq!(left.iter().map(|w| w["name"].as_str().unwrap()).collect::<Vec<_>>(), ["run", "/backup"]);
+    }
+
+    /// #1883: a way back goes past what was named alone. An old backup holds it as other work does, each try called off by it, up to the
+    /// restart that follows the tries.
+    #[test]
+    fn a_way_back_goes_past_no_old_work_that_was_not_named() {
+        let old = vec![json!({ "what": "run", "name": "backup", "ms": 200_000_000 }), json!({ "what": "task", "name": "import", "ms": 200_000_000 })];
+        let left = |back: bool, passes: Option<i64>| {
+            let state = UpdateState { preparing: Some(crate::install::Preparing { version: "1.0.0".into(), passes, ..Default::default() }), ..Default::default() };
+            Past::of(Some(Ok(state)), "1.0.0", back, Some(Duration::from_secs(90_000)), Some(Duration::from_secs(1800))).leaves(old.clone()).len()
+        };
+        let named = Some(crate::install::now_secs() - 100_000);
+        assert_eq!((left(false, None), left(true, None), left(true, named)), (0, 2, 0));
     }
 
     /// Row 81: the API that runs exits by itself in the hold. It is not started again beside the new one, which serves.
@@ -1005,7 +1033,7 @@ mod tests {
         shop.untouched(first as u64).await;
         // Its keeper keeps it as before: the next one is handed over to.
         shop.tells("1.0.0", json!({}));
-        shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, PLENTY).unwrap();
+        another_stands_by(&shop).await;
         shop.reaches("proven").await;
         assert_eq!(shop.sup.hand_over(SHORT).await, Ok(()));
         assert!(!alive(first));
