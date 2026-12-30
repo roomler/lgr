@@ -7,7 +7,10 @@
   },
   "lineScan": {
     "unknown": "Der gescannte Code {code} wurde nicht übernommen: Er gehört zu keinem oder zu mehreren Artikeln. Suchen Sie den Artikel nach seinem Namen.",
-    "failed": "Der gescannte Code {code} wurde nicht übernommen: Der Server hat nicht geantwortet. Scannen Sie ihn erneut."
+    "failed": "Der gescannte Code {code} wurde nicht übernommen: Der Server hat nicht geantwortet. Scannen Sie ihn erneut.",
+    "early": "„{code}“ wurde eingegeben, bevor der gescannte Artikel seine Zeile hatte, und nicht übernommen. Geben Sie es erneut ein, sobald die Zeile da ist.",
+    "waiting": "Gescannter Code {code}: Der Artikel wird gesucht. Warten Sie auf seine Zeile.",
+    "notRun": "Nicht ausgeführt: Ein gescannter Code ergab keine Zeile, oder eine Eingabe wurde nicht übernommen. Lesen Sie die Meldung über den Zeilen und drücken Sie dann erneut."
   },
   "keyboard": {
     "ctrl": "Strg"

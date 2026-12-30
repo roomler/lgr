@@ -84,7 +84,7 @@
             <TreeColumnsButton :codes="codeColumns" />
           </template>
           <v-card-text class="pa-2">
-            <ScanMissed :missed="missed" @clear="clearMissed" />
+            <ScanMissed :missed="missed" :waiting="waiting" @clear="clearMissed" />
             <div ref="linesRef">
               <OrderTree ref="treeRef" :nodes="shownNodes" :columns="treeColumns">
                 <template #item="{ node }">
@@ -597,7 +597,7 @@ function onProductSelected(line: LineRow, product: any) {
 const canAddLines = computed(() => !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value))
 
 const linesRef = ref<HTMLElement>()
-const { missed, clearMissed, focusLineQuantity } = useOrderScan<LineRow>({ orgUrl, open: () => !fieldsLocked.value,
+const { missed, waiting, clearMissed, focusLineQuantity } = useOrderScan<LineRow>({ orgUrl, open: () => !fieldsLocked.value,
   groups: () => [form.lines], idOf: (l, _gi, li) => customerLineNodeId(l, li), root: () => linesRef.value, blank: emptyLine, take: takeNewProduct,
 })
 

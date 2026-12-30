@@ -22,7 +22,7 @@ export function useOrderScan<L extends { productId?: string; description: string
     const gi = opts.groups().findIndex((lines) => lines.includes(line))
     return gi < 0 ? null : opts.idOf(line, gi, opts.groups()[gi].indexOf(line))
   }
-  const { missed, clearMissed } = useLineScan({
+  const { missed, waiting, clearMissed } = useLineScan({
     orgUrl: opts.orgUrl,
     enabled: opts.open,
     lineOf: (el) => {
@@ -45,5 +45,5 @@ export function useOrderScan<L extends { productId?: string; description: string
       if (id) focusLineQuantityNow(id, opts.root())
     },
   })
-  return { missed, clearMissed, focusLineQuantity: (line: L) => focusQuantityAfterPick(() => rowOf(line), opts.root) }
+  return { missed, waiting, clearMissed, focusLineQuantity: (line: L) => focusQuantityAfterPick(() => rowOf(line), opts.root) }
 }

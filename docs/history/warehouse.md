@@ -578,7 +578,10 @@ Global reference collection **`din_catalog`** (model `DinCatalog`, no tenantPlug
   document the keys queue behind a redraw.
 - ⚠ A plain text field on a line keeps what is scanned into it: a bill's and a receipt's code columns are filled that way.
 - A form with article lines of its own calls `useLineScan` (`ui-shared/composables/line-scan.ts`) and shows `ScanMissed`.
-- Tests: `unit/scan-burst.test.ts`, `e2e/tests/scan-into-lines.spec.ts`.
+- After its review, the same day: „1 234,50" and „12.50лв" are a person's; an action pressed while a code is looked up waits
+  for it (`useAfterScans.ts`), and does not run when it gave no line; a figure typed meanwhile is not entered, and that
+  is said; the parts of a code cut by a pause of up to 0.2 s are one code.
+- Tests: `unit/scan-burst.test.ts`, `e2e/tests/scan-into-lines.spec.ts`, `e2e/tests/scan-beside-typing.spec.ts`.
 
 ## Orders as a tree (FR-28, #622, slices 5 and 6)
 

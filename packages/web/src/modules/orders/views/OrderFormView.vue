@@ -39,7 +39,7 @@
           </v-col>
         </v-row>
 
-        <ScanMissed :missed="missed" @clear="clearMissed" />
+        <ScanMissed :missed="missed" :waiting="waiting" @clear="clearMissed" />
         <!-- Supplier groups -->
         <div v-for="(group, gi) in form.supplierGroups" :key="group._id || gi" class="mt-4">
           <!-- FR-28.43: a supplier's card folds away, and says what it holds while it is folded. A group
@@ -587,7 +587,7 @@ function onProductSelected(line: LineRow, product: any) {
   if (!line.quantity) line.quantity = 1
   focusLineQuantity(line)
 }
-const { missed, clearMissed, focusLineQuantity } = useOrderScan<LineRow>({
+const { missed, waiting, clearMissed, focusLineQuantity } = useOrderScan<LineRow>({
   orgUrl, open: () => !readonly.value, groups: () => form.supplierGroups.map((g) => g.lines), idOf: lineNodeId,
   root: () => document, blank: emptyLine, take: takeNewProduct,
 })
