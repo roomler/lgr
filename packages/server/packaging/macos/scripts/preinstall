@@ -1,0 +1,40 @@
+#!/bin/sh
+# LGR Server for macOS (FR-20 B27; FR-20.13, AC 14): before anything of the package is on the disk.
+#
+# A machine that cannot run a master is refused here, with the reason in /var/log/install.log, and the Installer
+# puts nothing on it. The processor and the macOS version are the package's own (distribution.xml). The same checks
+# as `packages/server/src/preflight.rs`; `unit/macos-package.test.ts` holds the numbers equal.
+#
+# ⚠ Only on a first install: an upgrade of a machine that runs a master today is never refused for having less free
+# disk than a new install needs.
+set -e
+
+# preflight.rs MIN_USABLE_RAM (3.25 GiB) and MIN_FREE_DISK.
+MIN_RAM_KIB=3407872
+MIN_FREE_KIB=20971520
+DATA="/Library/Application Support/LGR"
+
+[ -e /opt/lgr-server/update/state.json ] && exit 0
+
+failed=""
+refuse() {
+  failed="$failed
+  - $1"
+}
+
+ram=$(($(/usr/sbin/sysctl -n hw.memsize) / 1024))
+[ "$ram" -ge "$MIN_RAM_KIB" ] || refuse "$((ram / 1048576)) GB of RAM usable (a machine with 4 GB is the least)"
+
+# The data directory may not exist yet: it is measured where it will be.
+where=$DATA
+while [ ! -e "$where" ]; do where=$(/usr/bin/dirname "$where"); done
+free=$(/bin/df -Pk "$where" | /usr/bin/awk 'NR == 2 { print $4 }')
+[ "${free:-0}" -ge "$MIN_FREE_KIB" ] || refuse "$((${free:-0} / 1048576)) GB free for $DATA (at least 20 GB needed)"
+# A local disk: `df -l` lists no network file system.
+/bin/df -l "$where" >/dev/null 2>&1 || refuse "$DATA is not on a local disk"
+
+if [ -n "$failed" ]; then
+  echo "LGR Server cannot run on this machine, so nothing was installed:$failed" >&2
+  exit 1
+fi
+exit 0

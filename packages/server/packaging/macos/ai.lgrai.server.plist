@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.lgrai.server</string>
+  <key>ProgramArguments</key>
+  <array><string>/opt/lgr-server/current/lgr-server</string><string>service</string><string>run</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>LGR_SERVER_DATA</key><string>/Library/Application Support/LGR</string></dict>
+  <key>UserName</key><string>_lgrserver</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+</dict>
+</plist>

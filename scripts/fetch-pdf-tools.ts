@@ -14,6 +14,10 @@
  *   bun scripts/fetch-pdf-tools.ts --out <home>      # into a home
  *   bun scripts/fetch-pdf-tools.ts --update-lock     # after a bump: the new digests of both
  *
+ * `--target macos-arm64` with either: a Mac's, by `packages/server/pdf-tools-macos.lock.json` (FR-20 B27). There the
+ * libraries are in `tools/lib/`, where the programs look for them (`@loader_path/../lib`), the Bulgarian data in
+ * `tools/share/tessdata/`, and `tools/etc/fonts.conf` says where a Mac's fonts are.
+ *
  * ⚠ Separate programs, called and never linked: poppler is under the GPL (taken here under version 3,
  * which its Apache-licensed libraries need).
  * ⚠ A library is pinned with what loads it. {@link missingImports} reads every import table, because a
@@ -24,8 +28,12 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { treeDigest } from './fetch-pdf-browser.ts'
 import { archive, unpack } from './fetch-server-runtime.ts'
+import { readMachO } from './lib/macho.ts'
 
 export const PDF_TOOLS_LOCK = join(resolve(import.meta.dir, '..'), 'packages', 'server', 'pdf-tools.lock.json')
+export const PDF_TOOLS_MACOS_LOCK = join(resolve(import.meta.dir, '..'), 'packages', 'server', 'pdf-tools-macos.lock.json')
+/** The targets whose home carries them: a .deb depends on its distribution's. */
+export type ToolsTarget = 'windows-x64' | 'macos-arm64'
 export const PDF_PROGRAMS = ['pdftotext.exe', 'pdftoppm.exe', 'pdfinfo.exe', 'tesseract.exe']
 
 export interface PdfToolsPackage {
@@ -35,8 +43,8 @@ export interface PdfToolsPackage {
   licence: string
   url: string
   sha256: string
-  /** What goes into `tools/bin/`, by its path in the package. */
-  files: string[]
+  /** What goes into `tools/`, by its path in the package; `[path, name]` when its users load it by another name. */
+  files: (string | [string, string])[]
   tessdata?: string
   /** The licence texts, by their path in the package. */
   licences: string[]
@@ -49,9 +57,15 @@ export interface PdfToolsPackage {
 /** `tree` pins all of `tools/`, `texts` all of `licences/pdf-tools/`. */
 export interface PdfToolsLock { tree: string; texts: string; packages: PdfToolsPackage[] }
 
-export function readPdfToolsLock(): PdfToolsLock {
-  return JSON.parse(readFileSync(PDF_TOOLS_LOCK, 'utf8'))
+const lockFile = (target: ToolsTarget) => (target === 'macos-arm64' ? PDF_TOOLS_MACOS_LOCK : PDF_TOOLS_LOCK)
+
+export function readPdfToolsLock(target: ToolsTarget = 'windows-x64'): PdfToolsLock {
+  return JSON.parse(readFileSync(lockFile(target), 'utf8'))
 }
+
+/** A file of a part: where it stands in the package, and its name in `tools/`. */
+export const placed = (f: string | [string, string]): { from: string; name: string } =>
+  typeof f === 'string' ? { from: f, name: basename(f) } : { from: f[0], name: f[1] }
 
 /** The DLLs a Windows program or library names in its import and delay-import tables (64-bit PE). */
 export function importsOf(pe: Buffer): string[] {
@@ -93,6 +107,61 @@ export function missingImports(dir: string): string[] {
     .map(d => `${f} needs ${d}`))
 }
 
+/**
+ * What keeps the tools of a Mac's home from starting on a clean Mac, as `<file> needs <library>`: a library that is
+ * neither in `tools/lib` nor the system's own, and a file for another processor or for a macOS above `floor`.
+ */
+export function missingOnMacos(tools: string, floor = 13): string[] {
+  const here = new Set(readdirSync(join(tools, 'lib')))
+  const files = [...readdirSync(join(tools, 'bin')).map(f => join('bin', f)), ...[...here].map(f => join('lib', f))]
+  return files.flatMap((f) => {
+    const m = readMachO(readFileSync(join(tools, f)))
+    const wrong = m.loads
+      .filter(l => !/^\/(usr\/lib|System\/Library)\//.test(l) && !(l.startsWith('@rpath/') && here.has(l.slice('@rpath/'.length))))
+      .map(l => `${basename(f)} needs ${l}`)
+    // Each looks in tools/lib from where it stands: a program beside it, a library in it.
+    const looks = f.startsWith('bin') ? '@loader_path/../lib' : '@loader_path'
+    if (m.loads.some(l => l.startsWith('@rpath/')) && !m.rpaths.some(r => r.replace(/\/$/, '') === looks)) wrong.push(`${basename(f)} does not look in tools/lib`)
+    if (!m.arm64) wrong.push(`${basename(f)} is not for Apple silicon`)
+    if (!m.minos || Number(m.minos.split('.')[0]) > floor) wrong.push(`${basename(f)} needs macOS ${m.minos}`)
+    return wrong
+  })
+}
+
+/** Where a Mac's fonts are, for a page whose font the PDF leaves out. The package installs its own in /Library/Fonts. */
+const FONTS_CONF = `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/Library/Fonts</dir>
+  <dir>/System/Library/Fonts</dir>
+  <cachedir prefix="xdg">fontconfig</cachedir>
+</fontconfig>
+`
+
+/** The notice of a Mac's tools: {@link toolsNotice} is the Windows one, whose bytes its lock pins. */
+export function macosToolsNotice(lock: PdfToolsLock): string {
+  return [
+    'The programs this server reads PDF files with, in tools/. LGR runs them as separate programs and',
+    'is linked with none of them. Each part is the package named below, signed again for macOS by LGR\'s',
+    'publisher and changed in nothing else. It ships under its own licence, whose text is in the directory',
+    'of its name here.',
+    '',
+    'poppler is free software under the GNU General Public License, version 3. libiconv, libintl (of gettext), libglib',
+    'and graphite2 are under the GNU Lesser General Public License. nss, nspr and the Public Suffix List in libpsl are',
+    'under the Mozilla Public License, version 2.0 (https://mozilla.org/MPL/2.0/). Their source, with the recipe and the',
+    'patches they were built by, is in source/ here: you may change it, rebuild it and replace the files in tools/.',
+    '',
+    'Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.',
+    'This software is based in part on the work of the Independent JPEG Group.',
+    'This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (https://www.openssl.org/).',
+    '',
+    ...partsOf(lock),
+    '',
+  ].join('\n')
+}
+
+const partsOf = (lock: PdfToolsLock) => lock.packages.flatMap(p => [`${p.name} ${p.version}  (${p.licence})`, `  files:   ${p.files.map(f => placed(f).name).join(', ')}${p.tessdata ? `, tessdata/${basename(p.tessdata)}` : ''}`, `  package: ${p.url}`, `           sha256 ${p.sha256}`, `  from:    ${p.upstream}`])
+
 /** What the licences ask to be said, and where each part came from. */
 export function toolsNotice(lock: PdfToolsLock): string {
   return [
@@ -109,7 +178,7 @@ export function toolsNotice(lock: PdfToolsLock): string {
     'This software is based in part on the work of the Independent JPEG Group.',
     'This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (https://www.openssl.org/).',
     '',
-    ...lock.packages.flatMap(p => [`${p.name} ${p.version}  (${p.licence})`, `  files:   ${p.files.map(f => basename(f)).join(', ')}${p.tessdata ? `, tessdata/${basename(p.tessdata)}` : ''}`, `  package: ${p.url}`, `           sha256 ${p.sha256}`, `  from:    ${p.upstream}`]),
+    ...partsOf(lock),
     '',
   ].join('\n')
 }
@@ -133,12 +202,15 @@ export async function pinnedTrees(home: string, lock: Pick<PdfToolsLock, 'tree' 
 }
 
 /** The tools and their licences into `home`; refused unless both are the trees the lock pins. */
-export async function fetchPdfTools(home: string, cache = join(homedir(), '.cache', 'lgr-pdf-tools'), pinned = true): Promise<Pick<PdfToolsLock, 'tree' | 'texts'>> {
-  const lock = readPdfToolsLock()
+export async function fetchPdfTools(home: string, cache = join(homedir(), '.cache', 'lgr-pdf-tools'), pinned = true, target: ToolsTarget = 'windows-x64'): Promise<Pick<PdfToolsLock, 'tree' | 'texts'>> {
+  const lock = readPdfToolsLock(target)
+  const mac = target === 'macos-arm64'
   const bin = join(home, 'tools', 'bin')
+  const tessdata = mac ? join(home, 'tools', 'share', 'tessdata') : join(bin, 'tessdata')
+  const lib = mac ? join(home, 'tools', 'lib') : bin
   const licences = join(home, 'licences', 'pdf-tools')
   for (const d of [join(home, 'tools'), licences]) rmSync(d, { recursive: true, force: true })
-  mkdirSync(join(bin, 'tessdata'), { recursive: true })
+  for (const d of [bin, lib, tessdata]) mkdirSync(d, { recursive: true })
   mkdirSync(join(licences, 'source'), { recursive: true })
   const work = mkdtempSync(join(tmpdir(), 'lgr-pdf-tools-'))
   try {
@@ -149,7 +221,7 @@ export async function fetchPdfTools(home: string, cache = join(homedir(), '.cach
       const build = basename(p.url, '.conda')
       const parts = { pkg: `pkg-${build}.tar.zst`, info: `info-${build}.tar.zst` }
       unpack(await archive(p, cache), Object.values(parts), dir)
-      const wanted = [...p.files, ...p.licences, ...(p.tessdata ? [p.tessdata] : [])]
+      const wanted = [...p.files.map(f => placed(f).from), ...p.licences, ...(p.tessdata ? [p.tessdata] : [])]
       // Which of the two carries the licence texts differs from build to build.
       for (const part of ['pkg', 'info'] as const) {
         const tar = join(dir, `${part}.tar`)
@@ -159,8 +231,8 @@ export async function fetchPdfTools(home: string, cache = join(homedir(), '.cach
         if (here.length) unpack(tar, here, dir)
       }
       for (const m of wanted) if (!existsSync(join(dir, m))) throw new Error(`${basename(p.url)} has no ${m}`)
-      for (const f of p.files) cpSync(join(dir, f), join(bin, basename(f)))
-      if (p.tessdata) cpSync(join(dir, p.tessdata), join(bin, 'tessdata', basename(p.tessdata)))
+      for (const { from, name } of p.files.map(placed)) cpSync(join(dir, from), join(name.endsWith('.dylib') ? lib : bin, name))
+      if (p.tessdata) cpSync(join(dir, p.tessdata), join(tessdata, basename(p.tessdata)))
       const texts = p.licences.map(l => join(dir, l))
       if (p.source) {
         const source = await archive(p.source, cache)
@@ -178,9 +250,13 @@ export async function fetchPdfTools(home: string, cache = join(homedir(), '.cach
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
-  writeFileSync(join(licences, 'README.txt'), toolsNotice(lock))
-  const missing = missingImports(bin)
-  if (missing.length) throw new Error(`the PDF tools would not start on a clean Windows: ${missing.join(', ')}`)
+  if (mac) {
+    mkdirSync(join(home, 'tools', 'etc'), { recursive: true })
+    writeFileSync(join(home, 'tools', 'etc', 'fonts.conf'), FONTS_CONF)
+  }
+  writeFileSync(join(licences, 'README.txt'), mac ? macosToolsNotice(lock) : toolsNotice(lock))
+  const missing = mac ? missingOnMacos(join(home, 'tools')) : missingImports(bin)
+  if (missing.length) throw new Error(`the PDF tools would not start on a clean ${mac ? 'Mac' : 'Windows'}: ${missing.join(', ')}`)
   return pinnedTrees(home, lock, pinned)
 }
 
@@ -188,19 +264,24 @@ if (import.meta.main) {
   const args = process.argv.slice(2)
   const arg = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
   const out = arg('--out')
+  const target = (arg('--target') ?? 'windows-x64') as ToolsTarget
+  if (target !== 'windows-x64' && target !== 'macos-arm64') {
+    console.error('--target is windows-x64 or macos-arm64: a Linux server takes its distribution\'s tools')
+    process.exit(2)
+  }
   if (args.includes('--update-lock')) {
     const home = mkdtempSync(join(tmpdir(), 'lgr-pdf-tools-home-'))
     try {
-      const { tree, texts } = await fetchPdfTools(home, arg('--cache'), false)
-      writeFileSync(PDF_TOOLS_LOCK, readFileSync(PDF_TOOLS_LOCK, 'utf8').replace(/"tree": "[^"]*"/, `"tree": "${tree}"`).replace(/"texts": "[^"]*"/, `"texts": "${texts}"`))
+      const { tree, texts } = await fetchPdfTools(home, arg('--cache'), false, target)
+      writeFileSync(lockFile(target), readFileSync(lockFile(target), 'utf8').replace(/"tree": "[^"]*"/, `"tree": "${tree}"`).replace(/"texts": "[^"]*"/, `"texts": "${texts}"`))
       console.log(tree, texts)
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
   } else if (out) {
-    await fetchPdfTools(resolve(out), arg('--cache'))
+    await fetchPdfTools(resolve(out), arg('--cache'), true, target)
   } else {
-    console.error('usage: bun scripts/fetch-pdf-tools.ts --out <home> | --update-lock  [--cache <dir>]')
+    console.error('usage: bun scripts/fetch-pdf-tools.ts --out <home> | --update-lock  [--target windows-x64|macos-arm64] [--cache <dir>]')
     process.exit(2)
   }
 }

@@ -8,7 +8,9 @@
  *   bin/mongod[.exe]      the database, the same
  *   bin/*.dll             on Windows, the VC++ runtime mongod links (app-local, as roomler ships it)
  *   chrome/               chrome-headless-shell, pinned by packages/server/pdf-browser.lock.json
- *   tools/                on Windows, what it reads a PDF with, pinned by packages/server/pdf-tools.lock.json
+ *   tools/                on Windows, what it reads a PDF with, pinned by packages/server/pdf-tools.lock.json; on
+ *                         macOS the same programs, by pdf-tools-macos.lock.json
+ *   fonts/                on macOS, the two faces the documents print in, pinned by fonts.lock.json
  *   package/              `bun run build:server`'s output (dist/lgr-server)
  *   licences/             mongod's SSPL and notices and where its source is; the PDF tools' and their
  *                         source; Chrome's are in chrome/
@@ -19,10 +21,15 @@
  *     --server-bin packages/server/target/release/lgr-server.exe --package dist/lgr-server \
  *     --crt <dir with msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll> --out dist/home
  *
+ * `--codesign <identity>` (macOS, on a Mac): every program and library of the home is signed by
+ * `packaging/macos/sign-home.sh` before it is counted, `-` for a build with test keys (FR-20 B27).
+ *
  * ⚠ It assembles, it does not build: a step after the signing must never rebuild the supervisor.
+ * ⚠ Nothing of a home may be signed after this: HOME.json counts its bytes, and a signature adds some.
  */
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { fetchFonts } from './fetch-fonts.ts'
 import { fetchPdfTools } from './fetch-pdf-tools.ts'
 import { TARGETS, fetchServerRuntime, readRuntimeLock, type Target } from './fetch-server-runtime.ts'
 
@@ -30,7 +37,7 @@ const ROOT = resolve(import.meta.dir, '..')
 const MARKER = 'HOME.json'
 const CRT = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
 /** Chrome for Testing's platform for each target. None for Linux ARM: that master names a browser. */
-const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x64': 'linux', 'linux-arm64': null }
+const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x64': 'linux', 'linux-arm64': null, 'macos-arm64': 'mac_arm' }
 
 /**
  * FR-20 B47 (FR-20.126): the release file, `packages/server/release.json`, where a person writes the last two of a
@@ -144,10 +151,16 @@ if (import.meta.main) {
   const crt = arg('--crt')
   const out = arg('--out')
   if (!target || !TARGETS.includes(target) || !version || !/^\d+\.\d+\.\d+$/.test(version) || !serverBin || !out) {
-    console.error(`usage: bun scripts/assemble-server-home.ts --target ${TARGETS.join('|')} --version N.N.N --server-bin <lgr-server> [--package dist/lgr-server] [--crt <dir>] --out <home>`)
+    console.error(`usage: bun scripts/assemble-server-home.ts --target ${TARGETS.join('|')} --version N.N.N --server-bin <lgr-server> [--package dist/lgr-server] [--crt <dir>] [--codesign <identity>] --out <home>`)
     process.exit(2)
   }
   const windows = target.startsWith('windows')
+  const macos = target === 'macos-arm64'
+  const identity = arg('--codesign')
+  if (identity && (!macos || process.platform !== 'darwin')) {
+    console.error('--codesign signs a macOS home, on a Mac.')
+    process.exit(2)
+  }
   if (windows && !crt) {
     console.error('A Windows home carries the VC++ runtime mongod links: name its directory with --crt.')
     process.exit(2)
@@ -184,6 +197,15 @@ if (import.meta.main) {
 
   // FR-20.88: on Linux the distribution's, which the .deb depends on.
   if (windows) await fetchPdfTools(home)
+  if (macos) {
+    await fetchPdfTools(home, undefined, true, 'macos-arm64')
+    await fetchFonts(home)
+  }
+  // The last change to a file of the home: what follows counts them.
+  if (identity) {
+    const r = Bun.spawnSync(['/bin/bash', join(ROOT, 'packages', 'server', 'packaging', 'macos', 'sign-home.sh'), home, identity], { stdout: 'inherit', stderr: 'inherit' })
+    if (r.exitCode !== 0) throw new Error('sign-home failed')
+  }
 
   const lock = readRuntimeLock()
   const pdf = JSON.parse(readFileSync(join(ROOT, 'packages', 'server', 'pdf-browser.lock.json'), 'utf8'))
