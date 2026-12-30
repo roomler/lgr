@@ -17,7 +17,8 @@ import { SCAN_IDLE_MS, SCAN_KEY_GAP_MS, TYPED_ON_MS, isScannedCode, type ScanEnd
  *   one under the line the cursor was on. Codes read one after another follow each other, wherever the cursor has got to.
  * - **A code that names none, or several, is said** in `missed`, which stays until the person closes it.
  *
- * ⚠ Only number fields, the article's search and lists are listened to. A plain text field keeps what is scanned into it:
+ * ⚠ Only number fields, the article's search, a line's lists and a cursor that is in no field (after a click on a button,
+ * whose own click the code's Enter would be) are listened to. A plain text field keeps what is scanned into it:
  * a bill's and a receipt's code columns are filled with a scanner.
  * ⚠ The pace is read from the events' own time, never the clock's: on a long document the keys of a person queue behind
  * a slow redraw and are heard all at once.
@@ -52,7 +53,8 @@ export interface LineScanOptions {
 interface Burst {
   typed: string
   last: number
-  input: HTMLInputElement
+  /** None: the cursor is in no field. */
+  input: HTMLInputElement | null
   field: ScanField
   article: boolean
   /** It goes on with what a person was typing in this text field. */
@@ -68,7 +70,10 @@ interface Burst {
 /** Fields that hold a figure though they are lists: a line's price and its tax rate. */
 const FIGURE_LISTS = '.price-combobox, [data-testid="tax-rate-combobox"]'
 
-function fieldOf(el: EventTarget | null, onLine: (el: Element) => boolean): { input: HTMLInputElement; field: ScanField; article: boolean } | null {
+function fieldOf(el: EventTarget | null, onLine: (el: Element) => boolean): { input: HTMLInputElement | null; field: ScanField; article: boolean } | null {
+  if (el === document.body || (el instanceof HTMLElement && el.closest('button') && !el.closest('.v-overlay'))) {
+    return document.querySelector('.v-dialog.v-overlay--active') ? null : { input: null, field: 'text', article: false }
+  }
   if (!(el instanceof HTMLInputElement) || el.closest('.v-overlay, [data-tree-editor]')) return null
   if (el.type === 'number' || el.closest(FIGURE_LISTS)) return { input: el, field: 'number', article: false }
   if (el.closest('[data-testid="product-field"]')) return { input: el, field: 'text', article: true }
@@ -88,7 +93,7 @@ export function useLineScan(opts: LineScanOptions) {
   const missed = ref<MissedScan[]>([])
   let burst: Burst | null = null
   /** Where a person typed last, and when. */
-  let typedAt: { input: HTMLInputElement; at: number } | null = null
+  let typedAt: { input: HTMLInputElement | null; at: number } | null = null
   let idle: ReturnType<typeof setTimeout> | null = null
   /** An Enter this soon after a code taken for its pause is the code's own, come late. */
   let lateEnterUntil = 0
@@ -114,9 +119,9 @@ export function useLineScan(opts: LineScanOptions) {
 
   function start(at: NonNullable<ReturnType<typeof fieldOf>>, now: number): Burst {
     const { input } = at
-    const whole = input.value === '' || (input.selectionStart === 0 && input.selectionEnd === input.value.length)
-    const line = opts.lineOf(input)
-    const typedOn = at.field === 'text' && typedAt?.input === input && now - typedAt.at < TYPED_ON_MS
+    const whole = !!input && (input.value === '' || (input.selectionStart === 0 && input.selectionEnd === input.value.length))
+    const line = input && opts.lineOf(input)
+    const typedOn = at.field === 'text' && !!input && typedAt?.input === input && now - typedAt.at < TYPED_ON_MS
     return { ...at, typedOn, typed: '', last: 0, line, here: at.article && !!line && whole, fields: new Map(), changes: typedChanges() }
   }
 
@@ -155,8 +160,8 @@ export function useLineScan(opts: LineScanOptions) {
     burst ??= start(at, e.timeStamp)
     if (at.field === 'number') burst.field = 'number'
     const { fields, changes } = burst
-    if (!fields.has(at.input)) fields.set(at.input, at.input.value)
-    const line = opts.lineOf(at.input)
+    if (at.input && !fields.has(at.input)) fields.set(at.input, at.input.value)
+    const line = at.input && opts.lineOf(at.input)
     if (line) changes.before(line)
     burst.typed += e.key
     burst.last = e.timeStamp
@@ -211,7 +216,10 @@ export function useLineScan(opts: LineScanOptions) {
       if (gone) return
       if (product) await put(b, product, held, seen)
       else await say(b, { code, why })
-    }).catch(() => { missed.value = [...missed.value, { code, why: 'failed' }] }).finally(() => { waiting-- })
+    }).catch((e) => {
+      console.error('A scanned code could not be put on its line', e)
+      missed.value = [...missed.value, { code, why: 'failed' }]
+    }).finally(() => { waiting-- })
   }
 
   async function put(b: Burst, product: any, held: unknown, seen: number) {
@@ -232,7 +240,7 @@ export function useLineScan(opts: LineScanOptions) {
   /** FR-33.11: the code stays in the search it was read into, its list open on what it finds, unless another follows. */
   async function say(b: Burst, miss: MissedScan) {
     missed.value = [...missed.value.filter((m) => m.code !== miss.code), miss]
-    if (!b.article || waiting > 1 || burst || document.activeElement !== b.input || b.input.value !== '') return
+    if (!b.article || !b.input || waiting > 1 || burst || document.activeElement !== b.input || b.input.value !== '') return
     typeInto(b.input, miss.code)
     await nextTick()
     // The next code takes its place.

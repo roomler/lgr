@@ -108,6 +108,20 @@ for (const form of FORMS) {
   })
 }
 
+test('a code read with the cursor in no field gives its line, and its Enter clicks no button', async ({ page }) => {
+  const { names, barcodes } = await articles()
+  await open(page, FORMS.find((f) => f.name === 'invoice')!)
+  await page.getByRole('button', { name: /add line/i }).click()
+  await expect(page.locator('.line-table tbody tr')).toHaveCount(2)
+  await keys(page, barcodes[0])
+  await expect.poll(() => lines(page), { timeout: 10000 }).toEqual([`${names[0]} × 1`])
+  await expect(page.locator('.line-table tbody tr').nth(1).locator('input[type="number"]').first()).toBeFocused()
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+  await keys(page, barcodes[1])
+  await expect.poll(() => lines(page), { timeout: 10000 }).toEqual([`${names[0]} × 1`, `${names[1]} × 1`])
+  await expect(page.locator('.line-table tbody tr')).toHaveCount(4)
+})
+
 test('a person is left alone: a quantity and a price typed fast, a pasted code', async ({ page }) => {
   const { names, barcodes } = await articles()
   await open(page, FORMS.find((f) => f.name === 'bill')!)

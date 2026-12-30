@@ -276,7 +276,7 @@ import { rowKey } from 'ui-shared/composables/row-key'
 import { intlLocale } from 'ui-shared/format'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import ScanMissed from 'ui-shared/components/ScanMissed.vue'
-import { lineForScan, useLineScan } from 'ui-shared/composables/line-scan'
+import { focusMovementQuantity, useMovementScan } from '../composables/movement-scan'
 import MovementCostField from '../components/MovementCostField.vue'
 import NoWarehouseQuestion from '../components/NoWarehouseQuestion.vue'
 import { confirmMovement } from '../composables/confirm-delivery'
@@ -963,35 +963,13 @@ async function onLineProductSelected(idx: number, product: any) {
   await afterPick([line])
 }
 
-/**
- * The quantity is what a line needs next, so the caret goes there once the article is chosen —
- * by click, by Enter or from the new-article dialog. Deferred past the search's own close and a
- * dialog's focus return, which would otherwise take it back.
- */
 const lineTableRef = ref<HTMLElement>()
-function focusQuantity(idx: number, after = 200) {
-  setTimeout(() => {
-    const row = lineTableRef.value?.querySelectorAll('tbody > tr')[idx]
-    // By its column, not its place: the columns are the person's to show and order.
-    const input = row?.querySelector('td[data-col="qty"] input') as HTMLInputElement | null
-    if (!input || input.disabled) return
-    input.focus()
-    try { input.select() } catch { /* number inputs may refuse select() */ }
-  }, after)
-}
+/** The caret to the line's quantity, what it needs next, once its article is chosen. */
+const focusQuantity = (idx: number) => focusMovementQuantity(lineTableRef.value, idx)
 
-// FR-33.21: a code scanned on the lines, wherever the cursor stands, gives its line.
-const { missed, clearMissed } = useLineScan({
-  orgUrl: () => appStore.orgUrl(),
-  enabled: () => !readonly.value,
-  lineOf: (el) => form.value.lines[[...(lineTableRef.value?.querySelectorAll('tbody > tr') ?? [])].indexOf(el.closest('tr')!)] ?? null,
-  place: async (product, from, here) => {
-    const idx = lineForScan<any>(form.value.lines, from, here, emptyLine, (l) => !l.productId)
-    const line = form.value.lines[idx]
-    await onLineProductSelected(idx, product)
-    return line
-  },
-  focusQuantity: (line) => focusQuantity(form.value.lines.indexOf(line), 0),
+const { missed, clearMissed } = useMovementScan({
+  orgUrl: () => appStore.orgUrl(), enabled: () => !readonly.value, lines: () => form.value.lines, root: () => lineTableRef.value,
+  blank: emptyLine, take: onLineProductSelected,
 })
 
 /**

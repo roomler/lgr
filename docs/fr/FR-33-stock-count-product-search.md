@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Specified 2026-11-24. Slice A (FR-33.1 to .3) built, §11. Slice B-server (FR-33.13 to .15, .17, the lookup of .11) built, §11. FR-33.12 built, §11. Slice B-UI (FR-33.4 to .10, .16, .18, .19) built, §11. The walk P10 (FR-33.20) built, §11. FR-33.11 (the scanner in the form) built, §11. The defaults in §9 stand unless the owner answers otherwise on the issue. |
+| **Status** | Specified 2026-11-24. Slice A (FR-33.1 to .3) built, §11. Slice B-server (FR-33.13 to .15, .17, the lookup of .11) built, §11. FR-33.12 built, §11. Slice B-UI (FR-33.4 to .10, .16, .18, .19) built, §11. The walk P10 (FR-33.20) built, §11. FR-33.11 (the scanner in the form) built, §11. FR-33.21 (a scanner on every form's lines) built, §11. The defaults in §9 stand unless the owner answers otherwise on the issue. |
 | **Builds on** | FR-28 (one product search: the hit row, Details, the dialog that is the Products list, "Show all N results", F4, what follows a pick), FR-30.17 (the count form at 25 000 levels: built in #848 but never on master, §1.3), FR-22.28 (the receipt form, for which the line grid's keyboard, `useGridNavigation`, moved to ui-shared), FR-22.55 (Enter adds the exact barcode or SKU match, at the till and in the back-office cash sale), FR-31 (lines keyed by identity, `DecimalField`, the unsaved-edits guard, refusals that stay, the latest question wins), FR-27 (the `inventory-counts.*` capabilities, `IMPLIES`, the server prices a count: FR-27.11.C.4), FR-04 (a count and its adjustment movement) |
 | **Touches** | `web/src/modules/inventory` (`InventoryCountFormView.vue`, its API module), `ui-shared` (`ProductSearch`, `ProductPickerDialog`, `product-hit`, locales), `web/src/modules/invoicing` (`ProductLineDescription`'s Enter), `config` (`access/levels.ts`, one import-pure text matcher), `api/warehouse` (`inventory-count.controller.ts`, a product code lookup), `api/invoicing` (`pos.controller.ts`: its lookup moves out), `services` (`inventory-count-pricing.ts`, the code lookup), `tests`, `e2e` |
 | **Tracking** | [gjovanov/lgr#933](https://github.com/gjovanov/lgr/issues/933) |
@@ -276,6 +276,14 @@ The lines are a plain table up to 200 and a virtual table above, keyed by the ar
 - In `ProductSearch` and in `ProductLineDescription`, Enter never puts on a line a hit that answers an earlier text. While the answer to what the field holds is on its way, Enter waits for it, then takes its first row. With FR-33.11, it takes the code's one article.
 - A test types a second word and presses Enter within the pause, with the first answer still on screen, on an invoice line and on a count line.
 
+**FR-33.21 — A scanner on a form's lines, wherever the cursor stands (MUST; #1833, 2026-12-30).** For the invoicing documents, the bill, both orders, the stock movement and the count.
+- A code read by a scanner is never left in a number field, and each code gives its line: the line whose empty or wholly selected search it was read into, else the next free one under the cursor's line, else a new one at the end. On a count it is the article's own line (FR-33.7). Codes read with no pause are taken in the order read.
+- A field a code ran into has its value back, and so has everything the typing changed on that line (a price it pinned, a count's "counted").
+- A code that names no article or several, or gets no answer, is said over the lines until the person closes the message.
+- A scan is told from a person by its pace and by what it holds. In a number field: eight digits and more, or text that is no figure. „1200" and a price of any length are a person's at any pace.
+- The rule is FR-33.11's lookup. This changes FR-33.12 in one point: Enter behind a SCANNED code takes the code's one article, never the first hit. Typed or pasted, it is as FR-33.12 says.
+- The till and the back-office cash sale keep their own (FR-22.55).
+
 ### 3.3 What a count must hold (slice B, server, shipped before the UI)
 
 **FR-33.13 — One line per article (MUST).**
@@ -510,3 +518,15 @@ The demo organization is small, so production proves the behaviour and the fixtu
 **Fixed.** `inventory/composables/count-cursor.ts#cursorWherePickLeft`: a cursor inside an overlay Vuetify no longer marks `v-overlay--active` (the dialog that delivered the pick, on its way out) is where the pick left it, as `<body>` and the entry line's Details button are. A cursor in the fresh entry field, in another field, or in an open overlay is a person's and stays. The single pick from the search list was not affected (the field it was in is replaced, so the cursor is on `<body>`); it goes through the same rule. `ProductSearch`, `ProductLineDescription` and `field-search.ts` are unchanged.
 
 **Tests.** `unit/count-cursor.test.ts`: the places a pick leaves the cursor (the closing dialog's button and search field among them) and the places a person moves it to. `e2e/count-search.spec.ts` makes the dialog's leave last 1.5 s: after "Add 2 articles" the cursor is in the first one's Counted while the dialog is still leaving, and stays there once it is gone; the same after Enter in Details' search; a person who went to the fresh entry field meanwhile keeps the cursor there.
+
+### FR-33.21 (a scanner on a form's lines), 2026-12-30
+
+**Found** (#1833, three codes read by a script of keys, 8 ms apart, on master `7bf4b53eb`). On every form but the till, no pause between the codes gave three lines. At 0.9 s and more the second code became the first line's quantity (3 821 874 740 001), and nothing was said; at 0.3 s and less the codes ran together in the search and none was taken. With no Enter behind the codes, none was ever taken. The till is right from 0.1 s on; it takes nothing without Enter.
+
+**What was built.** `ui-shared/composables/line-scan.ts#useLineScan`, a capture listener on the page while the form is open, before the line grid's and the fields' own; `scan-burst.ts` tells a scan from a person, `line-state.ts` puts a line back, `ScanMissed.vue` says what was not taken. Each form gives it four things: is it open, which line a field stands on, where an article goes, and the line's quantity.
+- **With Enter, or with none** (a pause of 120 ms). A code with letters and no Enter, read into the search, stays there with its list open, as a typed word does: the two cannot be told apart.
+- **Two codes with no Enter and no pause between them** are one text to the page: it is said as a code that names nothing.
+- **A digits-only code shorter than eight** is taken for a quantity in a number field, as a typed one.
+- With the cursor in no field, or on a button, a code gives its line too, and its Enter does not click the button.
+
+**Tests.** `unit/scan-burst.test.ts`; `e2e/scan-into-lines.spec.ts` on the nine forms, with a person's quantity, price and pasted code. Not tried with a real scanner.
