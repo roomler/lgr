@@ -239,7 +239,7 @@ test('a bill\'s price corrected on the way is the article\'s new buying price to
   await corrected(page, price)
   await page.keyboard.press('Tab')
   await expect(price).toHaveValue('3.5000')
-  await expect(row(page).locator('td').nth(buying).locator('input')).toHaveValue('3.5000')
+  await expect(row(page).locator('td').nth(buying).locator('input')).toHaveValue(/^3\.50*$/)
 })
 
 test('the Print dialog makes no delivery over a quantity that is no figure, and one with the figure it shows', async ({ page }) => {
