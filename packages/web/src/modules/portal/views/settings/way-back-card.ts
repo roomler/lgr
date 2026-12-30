@@ -9,7 +9,7 @@ import { formatDateTime } from 'ui-shared/format'
 type Translate = ReturnType<typeof useI18n>['t']
 
 /** An ask, as the route shows it. `by` and `reason` only where a person of this organization asked. */
-interface Asked { from: string; to: string; askedAt: string; by?: string; reason?: string }
+interface Asked { from: string; to: string; askedAt: string; by?: string; reason?: string; kind?: 'way-back' | 'settle' }
 
 export interface WayBack {
   from: string | null
@@ -19,14 +19,24 @@ export interface WayBack {
   refused: string | null
   goingBack: { left: string | null; to: string | null; at: string | null } | null
   /** `ask`: its name, by which an administrator of the organization that asked takes it back. */
-  asked: (Asked & { endsAt: string; takenUp: boolean; ask?: string }) | null
+  asked: (Asked & {
+    endsAt: string; takenUp: boolean; ask?: string
+    /** On lgrai.app: the server's last word on it, or none yet; and a taking back that waits for one. */
+    heard?: { state: string; code: string | null } | null
+    takingBack?: boolean
+  }) | null
   last: (Asked & { at: string | null; code: string }) | null
+  /** FR-20.153, on lgrai.app's page alone: why no settle can be asked; null when one can. */
+  settleRefused?: string | null
 }
+
+/** FR-20.153: the page is lgrai.app's, which asks the server down its link. */
+const onCloud = (w: WayBack) => w.settleRefused !== undefined
 
 const WHY = [
   'supervisor_silent', 'at_the_server', 'state_missing', 'under_way', 'watched', 'returning', 'nothing_before', 'not_confirmed', 'settled', 'not_whole',
   'cannot_read', 'updating', 'till_turn', 'other_version', 'in_flight', 'not_made', 'reason_required', 'elsewhere',
-  'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up',
+  'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up', 'settling', 'clone', 'went_back_since', 'taken',
 ]
 
 /** Why not, by its code. */
@@ -42,30 +52,38 @@ export function wayBackSays(w: WayBack, t: Translate) {
   const by = (a: Asked | null) => (a?.by ? t('serverStatus.wayBack.by', { name: a.by, reason: a.reason ?? '' }) : '')
   const now = goingBack
     ? t('serverStatus.wayBack.going', { from: goingBack.left ?? '', to: goingBack.to ?? '' })
-    : asked ? t('serverStatus.wayBack.asked', versions(asked)) : ''
+    : asked ? t(asked.kind === 'settle' ? 'serverStatus.wayBack.cloud.settleAsked' : 'serverStatus.wayBack.asked', versions(asked)) : ''
   const can = !now && !w.refused && !!w.from && !!w.to
   let came = ''
-  if (last && !goingBack) {
+  if (last && !goingBack && last.kind === 'settle') {
+    came = last.code === 'settled_now' ? t('serverStatus.wayBack.cloud.settleMade', versions(last)) : t('serverStatus.wayBack.cloud.settleNot', { ...versions(last), why: wayBackWhy(last.code, t) })
+  } else if (last && !goingBack) {
     came = last.code === 'marked'
       ? t('serverStatus.wayBack.lastMade', versions(last))
       : last.code === 'returned'
         ? t('serverStatus.wayBack.lastReturned', versions(last))
         : t('serverStatus.wayBack.lastNot', { when: formatDateTime(last.askedAt), why: wayBackWhy(last.code, t) })
   }
+  const heard = !goingBack && asked && onCloud(w) && !asked.takenUp
+    ? asked.takingBack ? t('serverStatus.wayBack.cloud.takingBack') : !asked.heard ? t('serverStatus.wayBack.cloud.notHeard') : asked.heard.state === 'waits' ? t('serverStatus.wayBack.cloud.waits', { why: wayBackWhy(asked.heard.code, t) }) : ''
+    : ''
   return {
     can,
+    /** The settle's button is there. */
+    settle: !now && w.settleRefused === null && !!w.from,
+    heard,
     now,
     /** Until when it stands, or that it is begun; and the name to take it back by, where that can be done. */
     until: goingBack || !asked ? '' : asked.takenUp ? t('serverStatus.wayBack.begun') : t('serverStatus.wayBack.askedUntil', { until: formatDateTime(asked.endsAt) }),
-    takeBack: !goingBack && asked && !asked.takenUp ? asked.ask ?? null : null,
+    takeBack: !goingBack && asked && !asked.takenUp && !asked.takingBack ? asked.ask ?? null : null,
     nowBy: by(goingBack ? last : asked),
-    intro: can ? t('serverStatus.wayBack.intro', { from: w.from!, to: w.to! }) : '',
+    intro: can ? t(onCloud(w) ? 'serverStatus.wayBack.cloud.intro' : 'serverStatus.wayBack.intro', { from: w.from!, to: w.to! }) : '',
     confirmed: can && w.confirmedAt ? t('serverStatus.wayBack.confirmed', { from: w.from!, when: formatDateTime(w.confirmedAt) }) : '',
     why: !now && !can ? wayBackWhy(w.refused, t) : '',
     came,
     cameBy: came ? by(last) : '',
     /** Something went wrong with the last one: not that a person took it back. */
-    cameBad: !!last && last.code !== 'marked' && last.code !== 'taken_back',
+    cameBad: !!last && !['marked', 'taken_back', 'settled_now', 'taken'].includes(last.code),
   }
 }
 
@@ -78,6 +96,12 @@ export function wayBackBefore(w: WayBack, t: Translate): string[] {
     t('serverStatus.wayBack.tills', v),
     t('serverStatus.wayBack.after', v),
     t('serverStatus.wayBack.whole'),
-    t('serverStatus.wayBack.standsFor'),
+    t(onCloud(w) ? 'serverStatus.wayBack.cloud.standsFor' : 'serverStatus.wayBack.standsFor'),
   ]
+}
+
+/** The same before a settle. */
+export function settleBefore(w: WayBack, t: Translate): string[] {
+  const v = { from: w.from ?? '' }
+  return [t('serverStatus.wayBack.cloud.settle1'), t('serverStatus.wayBack.cloud.settle2'), t('serverStatus.wayBack.cloud.settle3', v), t('serverStatus.wayBack.whole'), t('serverStatus.wayBack.cloud.standsFor')]
 }
