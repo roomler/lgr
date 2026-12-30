@@ -627,6 +627,7 @@ Requests after the click on "Add", 25 articles ticked, headless Chromium, before
 |---|---|---|
 | A sale, and again for another customer | 50 each time | 2 each time |
 | A bill with the product update on | 25 | 1 |
+| A receipt with the product update on, its stock among them | 26 | 2 |
 
 Built: `ui-shared/composables/asked-together.ts`, `GET /pricing/resolve/for-lines` and `/pricing/options/for-lines`, `seedPicked`.
 Tests: `unit/asked-together.test.ts`, `integration/access-price-levels.flow.test.ts`, `e2e/long-document-checks.spec.ts`.
