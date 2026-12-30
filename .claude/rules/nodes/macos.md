@@ -2,12 +2,14 @@
 paths:
   - "packages/server/src/launchd.rs"
   - "packages/server/src/keychain.rs"
+  - "packages/server/src/awake.rs"
   - "packages/server/src/pointer.rs"
   - "packages/server/src/service.rs"
   - "packages/server/packaging/macos/**"
   - "packages/server/{pdf-tools-macos,fonts}.lock.json"
   - "scripts/{fetch-fonts,lib/macho}.ts"
   - "scripts/macos-service-lane.sh"
+  - "scripts/check-apple-installer-cert.sh"
   - ".github/workflows/server-macos.yml"
 ---
 
@@ -40,6 +42,10 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - Lint it from any PC: `cargo clippy --target aarch64-apple-darwin --all-targets`, with a stand-in for `CC_aarch64_apple_darwin` (nothing is
   linked). The tests need a Mac: `gh workflow run server-macos.yml --ref <branch>`, ten times a Linux minute.
 
+- The Mac is kept awake by an assertion of the service's process (`awake.rs`). ⚠ Never by a setting (`pmset`): a setting outlives a removal,
+  and is a person's. What only a person can set (a power cut, FileVault) `status` says, asked of macOS at that moment.
+- ⚠ Whatever deletes the versions ends what runs from them first (`end_leftovers`): launchd ends a supervisor after 60 s, and its database runs on.
+
 ## The macOS package (FR-20.148)
 
 - ⚠ **Nothing of a home is signed after it is assembled**: `HOME.json` counts its bytes, and a signature adds some.
@@ -49,13 +55,18 @@ Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md). 
 - One entitlement, for the PDF browser: `allow-jit`. ⚠ `disable-library-validation` is only for an ad hoc build, whose signature has no team.
 - ⚠ The `.pkg` carries no LaunchDaemon and its scripts set no owner: `service install --no-start` does both, after `install-bundle`
   without `--start`. A first install runs `launchctl disable` before either, since launchd starts at the next boot whatever has a
-  definition. So the first start is `launchctl enable`, then `service install`: a disabled service cannot be loaded.
+  definition. `service install` enables what it starts (`launchd.rs#load`): a disabled service cannot be loaded. `--no-start` never does.
 - ⚠ Removed with its data kept, the account stays too: the keychain's secret is bound to its id. Only `uninstall.sh --purge` takes the three.
 - ⚠ **A pull request's Mac has no environment**, and its first step fails when it can read one of Apple's secrets. Name a new secret in
   that step too (`unit/macos-package.test.ts`).
 - A pull request starts the two Macs once for each content of the package (`macos-wanted` in `server-release.yml`); each push that
   changes `packages/server/**` also starts `server-macos.yml`. So push without a pull request until the Linux part is green.
-- A dispatch with `macos` off releases without the package: for a day Apple cannot sign and a release cannot wait.
+- ⚠ A Mac that fails is red in a green run, and `sign` goes on without its files: ask the jobs' outputs (`read`, `installed`), never `result`,
+  which may say success of a job that was let fail. A rehearsal's page says "No macOS package"; a tag on it publishes none. Past its
+  `timeout-minutes` a job may still end the run badly: the files are signed, and the tag then builds anew.
+- A dispatch with `macos` off starts no Mac: for a day Apple cannot sign and a release cannot wait.
+- Before a first signed run, and after a change of Apple's secrets: `gh workflow run signing-smoke.yml -f windows=false -f macos=false -f
+  linux=false` looks at the installer certificate on a Linux, and prints nothing of it.
 - ⚠ A page may leave Helvetica, Times or Courier out, and a Mac's own Helvetica made tesseract read a number as two. `tools/etc/fonts.conf`
   gives Liberation for them, from the home. Try a change of it on a Linux first (`FONTCONFIG_FILE=… pdftoppm`).
 - Every file of a home is readable by all (`check-pkg.sh`): installed it is root's, and the service is another user.

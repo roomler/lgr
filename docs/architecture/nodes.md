@@ -950,6 +950,7 @@ The server runs under launchd by the same rules: the update helper, its watch an
 | The helper starts again after an abnormal end | a drop-in, a minute later | `KeepAlive`'s `PathState` on `update/helper-restart`, within 10 s |
 | A supervisor that is killed | systemd ends its children with it | its next start ends them first, the API before the database |
 | The data's owner, at an install | the package sets the folder and `keys` | it sets the folder, `keys` and `run`; what lies below keeps its owner |
+| Kept from sleeping | - | a power assertion of the service's process (`awake.rs`): no setting changes |
 | The longest stop | an hour | ⚠ 60 s when launchd asks it (a shutdown, `bootout`), so the API waits for a receipt as in the image, not for a Z report |
 
 The node key stays in `keys/node.key`, sealed as on Windows: with a secret in the System keychain that `service install` makes as root

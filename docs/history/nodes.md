@@ -7,6 +7,19 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## A Mac that is a shop's server (2026-12-30, FR-20.148, B27, the mends of its review, #1066)
+
+- **Nothing kept the Mac awake.** By its own settings a desktop Mac nobody touches goes to sleep, and the tills lose their server. The service
+  holds a power assertion while it runs, which ends with it. `lgr-server status` says whether macOS lists it, and what only a person can
+  set: the start after a power cut and FileVault, which holds the server back until a password is typed. The guide says each in plain words.
+- **The guide promised a Mac automatic updates.** It has none until B28 (#1067): a newer package by hand, and nothing says that one is out.
+- **A Mac that failed would have cost a release its Windows and Linux files**: `sign` asked for it. It waits for the Mac now, takes its package
+  only when it was built, accepted and installed, and says on the run's page when it goes without. The jobs of the other two are the same bytes.
+- `service install` enables what it starts, so the first start is one command. A removal ends the database that a supervisor ended by
+  launchd left. The keychain's word says when such a server sells and when it does not.
+- `signing-smoke.yml` looks at the installer certificate on a Linux, before a Mac needs it. A notary's log that is late ends no run.
+- The lane also starts the server on the data a removal kept, and sees a machine with too little refused.
+
 ## The macOS server's package (2026-12-30, FR-20.148, B27, #1066)
 
 **The requirement (FR-20.148):** a server release carries a package for Apple silicon beside those for Windows and Linux: every program
