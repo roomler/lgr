@@ -185,7 +185,7 @@ describe('a backup folder that does not answer (#1883)', () => {
     try {
       expect(await copy()).toMatchObject({ status: 'reached', bytes: 100 << 20 })
       expect(longest).toBeLessThan(folderLimits.answerMs / 2)
-      // A share that is full says so in the close.
+      // A close that says that the write failed leaves no copy.
       folderLimits.answerMs = saved.answerMs
       of.close = async function (this: unknown) { await real.close.call(this); if (inMemory) { inMemory = 0; throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }) } }
       expect(await copy()).toMatchObject({ status: 'failed', reason: 'no space left' })

@@ -21,8 +21,12 @@ update for good. `update apply` never takes a look that was not answered for "no
   and keeps one thread of the API. Every call there is made in the folder's one turn, the minute's mark of the legal numbers too, so one thread is
   lost, not one a night; once it comes back its half copy goes and the folder is used again.
 - **Bytes that flow are steps** (review of #1886). A share takes a file into the server's memory at once and the close waits for all of it: 4.2 GB at
-  10 MB/s were given up at 408 s while they landed. A copy is now flushed every 16 MB. On a local NVMe disk a flush costs about 0.5 s a GB,
-  and reading back in larger pieces saves more: 1 GB took 3.7 to 4.2 s before and 2.2 to 3.2 s after.
+  10 MB/s were given up at 408 s while they landed. A copy is now closed, and opened again, every 16 MB. A local disk is not slower for it: 1 GB
+  on an NVMe disk took 3.7 to 4.2 s before, 1.9 to 2.6 s with a flush, and takes 1.5 to 2 s (Windows and Linux).
+- **A share that dies in a copy does not stop the API** (second review). The first mend flushed each piece with the file open. A process that the API
+  starts (Chrome for a PDF, `pdftotext`) closes its copies of the open files before it runs, on a dead share for good, and the API waits for that
+  start: it answered nobody until the share was back. Before both, a file larger than the memory a share may fill did the same. What is left is the
+  moment in which a piece goes into memory: in 30 shares that died while a process was started every few milliseconds, none stopped the API.
 - **Mounted anew under the same path, the folder is used at once** (Linux, by `/proc/self/mountinfo`), though the call at the mount before never
   comes back; but never on the API's last thread. The API has at least 8 threads for files (`UV_THREADPOOL_SIZE`, `config.rs#file_threads`):
   with two processors it had two, and two hanging calls ended all file work and signing in.

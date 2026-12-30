@@ -129,6 +129,10 @@ Known limits (the review of steps 3 and 4):
   taken, removes the mark itself (its `heartbeatServerHolds`): before the reopen's `online` write, the reopen closes what
   it opened (`gone`); after it, the device stays open but unmarked, and the next start does not open it again. Either
   way it waits for a person's Connect, as before B51.
+- ⚠ **Never spawn while a file on a backup folder is open with bytes unwritten** (#1883): a started process closes its copies of the API's open
+  files before it runs. On a share that is gone that close never ends, and the API waits for the start: nobody is answered again, and what is left
+  holds its port. Nobody who spawns can know it, so the copy keeps the rule: it never waits for the folder with a file open for writing
+  (`backup-destinations.service.ts#copyInPieces`, `unit/backup-copy.test.ts`). A close waits after its descriptor is gone.
 - A Disconnect or a deactivation behind a document printing waits for it (the turn, 30 s at the route): a print that
   hangs on a dead printer is no longer cut by a Disconnect; it ends at its own command's timeout, and the Disconnect
   answers 409 meanwhile.
