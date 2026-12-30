@@ -147,11 +147,14 @@ until_true 120 "1.0.1 serves after the install" serves 1.0.1
 [ "$(sudo stat -f %Su "$DATA/config" "$DATA/config/api.env" | sort -u)" = root ] || fail "the install took the administrator's file"
 [ "$(sudo stat -f '%Su %Lp' "$DATA/keys")" = "_lgrserver 700" ] || fail "keys/ is not the service's alone"
 
-say "removed, the data kept"
+say "removed, the data kept: what a supervisor leaves that did not stop within launchd's 60 s is ended too"
+sudo kill -STOP "$(pid)"
+from=$(date +%s)
 sudo $ROOT/installer/lgr-server service uninstall
+echo "the removal took $(($(date +%s) - from)) s"
 if sudo launchctl print $JOB >/dev/null 2>&1; then fail "the service is still loaded"; fi
 if sudo launchctl print $JOB.update >/dev/null 2>&1; then fail "the helper is still loaded"; fi
-until_true 10 "nothing of it runs" gone
+gone || fail "part of the server runs on: $(ps -axo pid=,ppid=,user=,comm= | grep "$ROOT/versions/")"
 ls /Library/LaunchDaemons | grep lgrai && fail "a definition stayed"
 sudo test -d "$DATA/db" -a -d "$DATA/keys" || fail "the data went with it"
 sudo du -sh "$DATA/db"

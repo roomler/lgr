@@ -158,6 +158,8 @@ export function macosToolsNotice(lock: PdfToolsLock): string {
     'and graphite2 are under the GNU Lesser General Public License. nss, nspr and the Public Suffix List in libpsl are',
     'under the Mozilla Public License, version 2.0 (https://mozilla.org/MPL/2.0/). Their source, with the recipe and the',
     'patches they were built by, is in source/ here: you may change it, rebuild it and replace the files in tools/.',
+    'A program signed by the publisher loads no library of yours: sign the programs in tools/bin again too, with',
+    '`codesign --force --sign - <program>`.',
     '',
     'Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.',
     'This software is based in part on the work of the Independent JPEG Group.',

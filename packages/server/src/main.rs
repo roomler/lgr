@@ -7,6 +7,7 @@
 mod advert;
 mod arp;
 mod arp_windows;
+mod awake;
 mod backoff;
 mod build_kind;
 mod child;
@@ -925,7 +926,12 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Command::Status { json } => {
             let answer = ask(ipc::Request::Status)?;
-            let status = answer.status.unwrap_or_default();
+            let mut status = answer.status.unwrap_or_default();
+            // B27: asked of this Mac now, not of the supervisor.
+            let power = cfg!(target_os = "macos").then(awake::here);
+            if let Some(power) = &power {
+                status["power"] = power.json();
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
@@ -988,6 +994,9 @@ fn real_main(cli: Cli) -> Result<i32> {
                 // #370: a library the server runs on was replaced, and the restart that runs the new one. #356: another
                 // machine claiming this server's LAN address.
                 for line in [night_restart::status_line(&status["nightRestart"]), arp::status_line(&status["addressCheck"])].into_iter().flatten() {
+                    println!("{line}");
+                }
+                for line in power.iter().flat_map(awake::Power::lines) {
                     println!("{line}");
                 }
                 for c in status["children"].as_array().into_iter().flatten() {

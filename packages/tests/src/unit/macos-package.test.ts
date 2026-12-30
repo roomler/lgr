@@ -70,6 +70,8 @@ describe('what a Mac\'s home is pinned to', () => {
     }
     // Their signatures are changed, so the notice never says what the Windows one does.
     expect(notice).not.toContain('unmodified')
+    // Nor that a rebuilt library is only put in its place: a program of the publisher's refuses it.
+    expect(notice).toContain('codesign --force --sign - <program>')
   })
 
   it('carries both faces the documents print in, with their licences', () => {
@@ -149,6 +151,8 @@ describe('the scripts of the .pkg', () => {
 
   it('remove the data, the account and the node key\'s secret only when they are asked to', () => {
     const script = does('uninstall.sh')
+    expect(script.match(/^ *purge=.*$/gm)).toEqual(['purge=0'])
+    expect(script).toContain('  --purge) purge=1 ;;')
     const purge = script.indexOf('if [ "$purge" = 1 ]; then')
     expect(purge).toBeGreaterThan(-1)
     for (const gone of ['rm -rf "$DATA"', 'security delete-generic-password -s "$LABEL.node-key"', 'dscl . -delete "/Users/$USER_NAME"']) {
@@ -157,12 +161,36 @@ describe('the scripts of the .pkg', () => {
     }
     expect(text('packages', 'server', 'src', 'keychain.rs')).toContain('"ai.lgrai.server.node-key"')
   })
+
+  it('delete no file of the server while part of it runs', () => {
+    const script = does('uninstall.sh')
+    const looks = script.indexOf('pgrep -u "$USER_NAME" -f "$ROOT/versions/"')
+    expect(looks).toBeGreaterThan(script.indexOf('bootout'))
+    expect(script.slice(looks, script.indexOf('/bin/rm -rf'))).toContain('exit 1')
+  })
+
+  it('leave the PDF browser of a signed build its just-in-time code and nothing else', () => {
+    expect([...packaging('jit.entitlements').matchAll(/<key>([^<]+)<\/key>\s*<(\w+)\/>/g)].map(m => [m[1], m[2]])).toEqual([['com.apple.security.cs.allow-jit', 'true']])
+    // The one line that turns the library check off stands in the block of a build with test keys.
+    const sign = does('sign-home.sh')
+    const off = sign.indexOf('disable-library-validation')
+    expect(sign.split('disable-library-validation').length).toBe(2)
+    expect(off).toBeGreaterThan(sign.indexOf('if [ "$identity" = - ]; then'))
+    expect(off).toBeLessThan(sign.indexOf('\nelse\n'))
+    expect(sign).toContain('[ "$identity" != - ] || args+=(--entitlements "$work/libs")')
+  })
+
+  it('need no log of Apple\'s once it accepted the package', () => {
+    const script = does('notarize-pkg.sh')
+    expect(script.indexOf('if [ -s "$work/log.json" ]; then')).toBeGreaterThan(script.indexOf('= Accepted ]'))
+    expect(script.indexOf('if [ -s "$work/log.json" ]; then')).toBeLessThan(script.indexOf("jq '{status, issues"))
+  })
 })
 
 describe('the release workflow\'s Macs', () => {
   interface Step { name?: string; id?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, string> }
   const workflow = text('.github', 'workflows', 'server-release.yml')
-  const jobs = (Bun.YAML.parse(workflow) as { jobs: Record<string, { needs?: string | string[]; if?: string; environment?: string; steps: Step[] }> }).jobs
+  const jobs = (Bun.YAML.parse(workflow) as { jobs: Record<string, { needs?: string | string[]; if?: string; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; 'continue-on-error'?: string; steps: Step[] }> }).jobs
   const at = (name: string) => {
     const i = jobs.macos!.steps.findIndex(s => s.name === name || s.id === name)
     expect(i, name).toBeGreaterThan(-1)
@@ -191,9 +219,75 @@ describe('the release workflow\'s Macs', () => {
     expect(assemble.indexOf("'sign-home.sh')")).toBeGreaterThan(-1)
   })
 
-  it('hold a signed release back until the package was installed, unless its dispatch left the Mac out', () => {
-    expect(jobs.sign!.needs).toEqual(expect.arrayContaining(['macos-wanted', 'macos', 'macos-test']))
-    expect(jobs.sign!.if).toContain("(needs.macos-wanted.outputs.run == 'false' ||")
-    expect(jobs.sign!.if).toContain("(needs.macos.result == 'success' && needs.macos-test.result == 'success'))")
+  it('are left out by a dispatch that says so, and never by a tag, which has no inputs', () => {
+    const look = jobs['macos-wanted']!.steps.find(s => s.id === 'look')!
+    expect(look.env!.OFF).toBe("${{ github.event_name == 'workflow_dispatch' && (!inputs.macos || inputs.test_keys) }}")
   })
+
+  it('cost a release its macOS package when they fail, said on its page, and no other file', () => {
+    // Waited for, and not asked for.
+    expect(jobs.sign!.needs).toEqual(expect.arrayContaining(['macos-wanted', 'macos', 'macos-test']))
+    expect(jobs.sign!.if).not.toContain('macos')
+    // A tag publishes a rehearsal only of a run that ended well (`adopt`); a pull request's Mac still fails it.
+    for (const job of ['macos-wanted', 'macos', 'macos-test']) expect(jobs[job]!['continue-on-error'], job).toBe("${{ github.event_name != 'pull_request' }}")
+    // The package goes along when every step of both passed: the outcome of each job's last one, never `result`.
+    expect(jobs.sign!.env!.MACOS).toBe("${{ needs.macos.outputs.read == 'success' && needs.macos-test.outputs.installed == 'success' && 1 || 0 }}")
+    expect(jobs.macos!.outputs!.read).toBe('${{ steps.read.outcome }}')
+    expect(jobs.macos!.steps.at(-1)!.id).toBe('read')
+    expect(jobs['macos-test']!.outputs!.installed).toBe('${{ steps.installed.outcome }}')
+    const tried = jobs['macos-test']!.steps
+    const installed = tried.findIndex(s => s.id === 'installed')
+    expect(tried[installed]!.run).toContain('test-install.sh')
+    expect(tried.findIndex(s => s.name === 'The system accepts it')).toBeLessThan(installed)
+    expect(JSON.stringify(tried.slice(installed + 1))).not.toContain('.result')
+    // What a Mac that failed late left stays behind, and somebody is told.
+    const sign = jobs.sign!.steps
+    expect(sign.find(s => s.with?.path === 'release')!.with!.pattern).toBe("${{ env.MACOS == '1' && '{windows,linux,image,macos}' || '{windows,linux,image}' }}")
+    expect(sign[0]).toMatchObject({ if: "env.MACOS == '0'", run: expect.stringContaining('::warning title=No macOS package::') })
+  })
+})
+
+// Git Bash or a Linux: what a plain Windows calls bash is another machine's.
+describe.skipIf(process.platform === 'win32' && !process.env.MSYSTEM)('the look at the installer certificate before a Mac needs it', () => {
+  const dir = join(scratch, 'certs')
+  const openssl = (...args: string[]) => {
+    const ran = Bun.spawnSync(['openssl', ...args], { cwd: dir, env: { ...process.env, MSYS_NO_PATHCONV: '1' } })
+    if (ran.exitCode !== 0) throw new Error(ran.stderr.toString())
+  }
+  /** A .p12 as base64, sealed with `password`. */
+  function p12(name: string, { kind = 'Developer ID Installer', team = '4TG7586MY5', days = '365', password = PASSWORD, seal = [] as string[] } = {}): string {
+    mkdirSync(dir, { recursive: true })
+    openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', days, '-keyout', `${name}.key`, '-out', `${name}.pem`, '-subj', `/UID=${team}/CN=${kind}: Somebody (${team})/OU=${team}/O=Somebody/C=BG`)
+    openssl('pkcs12', '-export', '-inkey', `${name}.key`, '-in', `${name}.pem`, '-out', `${name}.p12`, '-passout', `pass:${password}`, ...seal)
+    return readFileSync(join(dir, `${name}.p12`)).toString('base64')
+  }
+  const PASSWORD = 'a password nobody may read'
+  function look(INSTALLER_P12: string, APP_P12 = ''): { ok: boolean; said: string } {
+    const ran = Bun.spawnSync(['bash', join(ROOT, 'scripts', 'check-apple-installer-cert.sh').replaceAll('\\', '/')], { env: { ...process.env, INSTALLER_P12, APP_P12, CERT_PW: PASSWORD } })
+    const said = ran.stdout.toString() + ran.stderr.toString()
+    // Nothing of the certificate or its password, whatever happened.
+    for (const secret of [PASSWORD, 'Somebody', INSTALLER_P12.slice(0, 40), 'BEGIN']) expect(said).not.toContain(secret)
+    return { ok: ran.exitCode === 0, said }
+  }
+
+  it('takes the publisher\'s, and says when its file is of a kind a Mac may not read', () => {
+    const good = p12('good')
+    const app = p12('app', { kind: 'Developer ID Application' })
+    expect(look(good, app)).toMatchObject({ ok: true, said: expect.stringContaining('of the same kind') })
+    const other = p12('other', { seal: ['-keypbe', 'PBE-SHA1-3DES', '-certpbe', 'PBE-SHA1-3DES', '-macalg', 'sha1'] })
+    expect(look(other, app)).toMatchObject({ ok: true, said: expect.stringContaining('::warning::') })
+  }, 60_000)
+
+  it('refuses each that would end a rehearsal', () => {
+    for (const [file, why] of [
+      [p12('locked', { password: 'another' }), 'does not open'],
+      [p12('kind', { kind: 'Developer ID Application' }), 'is no "Developer ID Installer"'],
+      [p12('team', { team: 'AAAAAAAAAA' }), 'not of the publisher\'s team'],
+      [Buffer.from('no p12').toString('base64'), 'does not open'],
+    ] as const) {
+      const { ok, said } = look(file)
+      expect(said, why).toContain(why)
+      expect(ok, why).toBe(false)
+    }
+  }, 60_000)
 })

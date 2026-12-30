@@ -3,7 +3,6 @@
 #
 # ⚠ It never starts, stops or restarts the server. launchd starts whatever is in /Library/LaunchDaemons at the next
 # boot, so a first install leaves the server disabled. The first start is the operator's (docs/guides/server-install.md):
-#   sudo launchctl enable system/ai.lgrai.server
 #   sudo lgr-server service install
 # An upgrade enables and disables nothing: its version runs from the service's next start, which the update helper
 # waits for and watches.
