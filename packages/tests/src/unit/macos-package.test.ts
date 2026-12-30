@@ -214,10 +214,11 @@ describe('the install test on a Mac', () => {
     expect(starts).toBeGreaterThan(script.indexOf('" serves $next'))
     expect(starts).toBeLessThan(script.indexOf('say "removed, the data kept"'))
     const end = script.slice(script.lastIndexOf('rm -rf "$work"'), script.indexOf('echo "PASSED"'))
-    for (const [said, asked] of [
-      ['printed', "== *'PDFs print with this browser, with its sandbox'*"],
-      ['starts', "!= *'the PDF browser does not print'*"],
-    ]) expect(end, said).toMatch(new RegExp(`\\[\\[ "\\$${said}" ${asked!.replace(/[*.]/g, '\\$&')} \\]\\] \\|\\| \\{ .*exit 1; \\}`))
+    const verdicts = end.split('\n').filter(l => l.includes('|| {') && l.endsWith('exit 1; }'))
+    for (const asked of [
+      `[[ "$printed" == *'PDFs print with this browser, with its sandbox'* ]] || {`,
+      `[[ "$starts" != *'the PDF browser does not print'* ]] || {`,
+    ]) expect(verdicts.filter(l => l.startsWith(asked)).length, asked).toBe(1)
   })
 
   it('looks for the very words the server says', () => {
