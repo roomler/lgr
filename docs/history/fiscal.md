@@ -1988,3 +1988,10 @@ either way; which receipt was reversed first was not the one FR-23 names.
 - **Now** the order is the moment a receipt was made, and its id within one millisecond (`refund-budget.ts#newestFirst`), for the money and for the device.
 - Tests: `unit/refund-newest-first.test.ts`, and `cash-invoice-refunds.flow` with the counter set to begin again between the two payments. The test
   of a payment another run prints (`print-taken-by-another.flow`) waits until its run's own renewal of the lease has landed (`two-runs.ts#renewals`).
+
+## The till sells half a metre (2026-12-30, #1892)
+
+The page let 0.5 be typed and the server took nothing below 1, with an English 422. It sells from 0.001 now, to the three decimals a fiscal device
+takes; the receipt, the stock and a return of part of it follow. 0, less than 0 and a fourth decimal are refused by `sale_quantity_invalid`, in the
+four languages, naming the line. On the page 0 still takes the line off the cart; less than 0 was sold as 1, and now leaves the quantity as it was
+and says so. Tests: `integration/till-fraction-quantity.flow.test.ts`, `e2e/typed-price-late-answer.spec.ts`.

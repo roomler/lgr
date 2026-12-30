@@ -411,6 +411,17 @@ never applied (`tryRestore` runs on mount).
 - "Take the payment again" saves the screen first.
 - Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
 
+## A typed price stays, whichever late answer comes after it (#1892, FR-31.26, 2026-12-30)
+
+- On a new line of a cash sale a price typed before the server answered for the article or its quantity was replaced by the answer. The same on
+  the invoice, the proforma, the offer and the notes, by the document-wide price and by the customer's last price.
+- Worse with a slow server: the answer moved the cursor from the price to the quantity, so „9.5" became 9 and the „.5" went into the quantity.
+- A price typed that was the one shown already said nothing to the form, and was replaced too.
+- A movement's cost gave way to the average cost; a selling price or a price level typed beside a bill's or a receipt's line to the article's own.
+- At the till, a line removed while the price for all loaded put one article's price on another.
+- On a credit note, what was typed while its invoice loaded was lost with the lines the invoice replaced. It is kept under them.
+- Tests: `unit/typed-price-late-answer.test.ts`, `unit/line-stock.test.ts`, `e2e/typed-price-late-answer.spec.ts`, `e2e/movement-line-stock.spec.ts`.
+
 ## Saving a document of some hundred lines no longer freezes the page (#1802, FR-30.31, 2026-12-29)
 
 - Between the click on Save and the request, Vuetify's form asked its fields one by one, and its watcher read all of them

@@ -46,6 +46,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ **A price the person typed or picked is pinned, on every document** (`pricePinned`, `PriceCombobox#chosen`), so a resolved one does not come back over it on a quantity edit or a restored draft. `update:modelValue` cannot say so: a resolved price arrives by it too. A draft from before this has no pin, and its trail's `override` step stands in. A change of contact still re-resolves every line.
 
+- ⚠ **An answer that sets a price asks first whether it still may** (#1892, `document-form/price-asks.ts`): `since(line)` is taken when the FIRST
+  question of a pick or a customer change goes out and handed to every later one, then asked after each `await`. A price typed meanwhile, a
+  removed line and another article all say no. After an `await` a line is its object, never its index. `onLinePriceGiven` is how a field says "typed".
+
 - ⚠ In Bulgarian the name is „Цена с ТО" everywhere (owner, 2026-11-16). For a day the long form (the product
   form's row, the price trail) spelled it out as „Цена с търговска отстъпка (Цена с ТО)": that text is a RETIRED
   label (`RETIRED_TIER_LABELS`), never drawn and still read back to the slot when typed. The form's hint

@@ -21,10 +21,10 @@ const forms = [
 
 interface Article { id: string; name: string; sku: string }
 /** Sells at 10; at 7 from six pieces on; „E2E special" is 8. */
-async function article(n = '', type = 'goods'): Promise<Article> {
+async function article(n = ''): Promise<Article> {
   const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}${n}`
   const body = {
-    sku: `E2E-LATE-${stamp}`.toUpperCase(), name: `Late ${stamp}`, category: 'Test', type, unit: 'pcs', sellingPrice: 10, purchasePrice: 5, taxRate: 20,
+    sku: `E2E-LATE-${stamp}`.toUpperCase(), name: `Late ${stamp}`, category: 'Test', type: 'goods', unit: 'pcs', sellingPrice: 10, purchasePrice: 5, taxRate: 20,
     priceTiers: [
       { name: 'E2E from six', percent: 0, finalPrice: 7, manualOverride: true, minQuantity: 6 },
       { name: 'E2E special', percent: 0, finalPrice: n === 'B' ? 3 : 8, manualOverride: true },
@@ -165,13 +165,12 @@ test('cash sale: a price typed on a new line stays, the quantity changed before 
 
 test('credit note: what was typed while its invoice loads is kept under the invoice\'s lines', async ({ page }) => {
   const admin = await apiLogin()
-  const [sold, own] = [await article('', 'service'), await article('B')]
+  const [sold, own] = [`Sold ${Date.now()}`, await article('B')]
   const customer = await activeContact(admin, 'customer')
-  const { warehouses } = await apiGet(admin, '/warehouse/warehouse?size=1')
   const today = new Date().toISOString().slice(0, 10)
   const made = await apiPost(admin, '/invoices', {
     type: 'invoice', direction: 'outgoing', status: 'draft', contactId: customer._id ?? customer.id, issueDate: today, dueDate: today, currency: 'EUR',
-    lines: [{ productId: sold.id, description: sold.name, quantity: 2, unit: 'pcs', unitPrice: 4, discount: 0, taxRate: 20, taxAmount: 1.6, lineTotal: 9.6, warehouseId: warehouses[0]._id ?? warehouses[0].id }],
+    lines: [{ description: sold, quantity: 2, unit: 'pcs', unitPrice: 4, discount: 0, taxRate: 20, taxAmount: 1.6, lineTotal: 9.6 }],
     subtotal: 8, discountTotal: 0, taxTotal: 1.6, total: 9.6,
   })
   expect(made.status).toBeLessThan(300)
