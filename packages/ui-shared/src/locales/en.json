@@ -6599,7 +6599,8 @@
       "desktop": "in the last of these nights a till had an older desktop app ({why}). Update it there, or revoke a till that is gone",
       "backup": "in the last of these nights no backup could be made ({why}). Put that right, and the rest follows by itself",
       "off": "automatic updates are off. Turn them on, or restart the server at a quiet moment",
-      "other": "in the way in the last of these nights: {why}. Restart the server at a quiet moment"
+      "other": "in the way in the last of these nights: {why}. Restart the server at a quiet moment",
+      "otherUpdate": "in the way in the last of these nights: {why}. Restart the server at a quiet moment: the update then installs by itself at night, once nothing is in its way"
     },
     "updateFailing": "{version} fails to install: {error}",
     "updateNextTry": "next try {when}",

@@ -178,6 +178,8 @@ describe('a server\'s own status page (FR-20.130)', () => {
           // Never that tills alone kept it out, where the server says what did.
           expect(line).not.toContain(t('servers.updateAlarm', { n: 7 }))
         }
+        // A restart is the last step itself; an update that waits is installed by none, and comes by itself at night.
+        expect(lines[4]!.endsWith(t('servers.updateInTheWay.other', { why }))).toBe(lastStep)
         // A word of a newer server; and an older one that says none.
         expect(updateLine({ ...u, inTheWay: { by: 'moon', why } }, t)).toBe(lines[4])
         expect(updateLine({ ...u, inTheWay: null }, t).endsWith(t(lastStep ? 'servers.updateLastStepAlarm' : 'servers.updateAlarm', { n: 7 }))).toBe(true)

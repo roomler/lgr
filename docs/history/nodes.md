@@ -27,6 +27,19 @@ it keeps the data unless a person asks otherwise.
 - A release's dispatch can leave the Mac out (`macos` off): what the other two carry is then what it was.
 - **Not yet seen**: a real signature and Apple's answer, which only the first rehearsal on master gives.
 
+## systemd's bus away at a restart and in a watch, and the next run of a killed helper (2026-12-30, FR-20.146, B54, the last mends, #1285)
+
+- **With the bus away the refused restart was asked for again every 15 seconds, with no gate** (nine times in 130 seconds on a bench, while
+  the server served): one look had been mended, and the look before a start had not. Every look now goes by one rule: what cannot be
+  asked is answered by the server itself, and with no answer either nothing is known and nothing is started. Asked for once.
+- **A watch during those minutes would have failed the version that served** ("not running for 180 seconds"). It goes by what the
+  supervisor says of itself, for every version that is watched. With no word from anyone the watch's own deadline decides.
+- **A helper killed between its stop and its start** on Windows is started again a minute later by the service manager: its own restart is
+  turned on before each stop, and stays on until the start is made. Before, a switch had none, and the server stayed down until a boot.
+- A start is owed for a day: a server that is down later than that was stopped by a person.
+- A till left open all night stays the cause of that night though the API gave no answer at one look. And an update that waits is not
+  installed by a restart of the server: the words say that it comes by itself at night.
+
 ## What was in the way at night, and a start that a killed helper owes (2026-12-30, FR-20.146, B54, the mends of its review, #1285)
 
 - **By day the alarm of an update that waits said "outside the maintenance window"**, after seven nights of open tills as after seven
@@ -38,7 +51,7 @@ it keeps the data unless a person asks otherwise.
 - **A helper killed between its stop and its start** (Windows) left a stopped service. Its next run watched that for three minutes and
   failed a version that had run well. It writes `update/start-owed` before each stop or restart, and the next run starts the service.
 - `update settle` on a lost state is refused while the version serves under another's supervisor.
-- With systemd's bus away, a server that answers is no longer taken for stopped, nor its restart asked again.
+- With systemd's bus away, a server that answers was still taken for stopped before a start: mended in the section above.
 - A version that failed its watch says so, and windows from before a way back are not counted on when it is handed over to again.
 - B26's requirement (launchd) is FR-20.147: 141 is B59's.
 

@@ -84,7 +84,8 @@ pub(super) fn restart(root: &Root, version: &str, decided: &UpdateState, lock: L
     if let Err(e) = super::restart(root, world) {
         not_made(format!("the restart was refused: {e:#}"));
         // Windows stops first. ⚠ Not `ensure_serving` while it runs: the version that serves is the state's, so it owes nothing.
-        if !world.running() {
+        // ⚠ Nor where nobody can say: the next turn looks for longer before it asks again.
+        if world.look() == Look::Down {
             ensure_serving(root, world, &After { stopped: true, ran: Some(version.into()), ..After::default() }, &install::now_secs)?;
         }
         return Ok(true);
