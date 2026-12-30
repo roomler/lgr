@@ -320,6 +320,8 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - Thousands apart are read in every number field, the price's list and the tax rate (#1882): by both signs („1.234,50", „1,234.50"), or by a space or an apostrophe between groups of three. „1.234" and „1,234" alone are 1.234.
 - A text that is no figure („3,,50") stays in a `DecimalField`, the price's list and the tax rate, and is marked. Save, Confirm and the sale do not run, and name the line and the field; nor does a Print that makes a delivery. An empty field does what it did.
 - What a field shows is what the cart or the document holds and what is stored, whatever was typed and taken back on the way (#1882).
+- A code scanned over a figure still being typed („1 234,5", „2,5") adds its article and leaves the figure, in every document and at the till (#1882).
+- A marked price or rate is right again once it is typed as it was before, emptied (the line's own shows), or picked from its list (#1882).
 
 **FR-31.17 — No browser dialogs (MUST).** The three actions of §1.8 ask through the app's dialog, whose buttons name the action in the session's language. UI source calls no `confirm`, `alert` or `prompt` of the browser.
 
@@ -360,6 +362,7 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - No answer asked for before it comes over a price, a cost or a price level a person typed or picked, on any document that asks for one. What replaces a typed price as a rule still does: a change of the customer, a price chosen for the whole document, another article on the line.
 - An answer for a line that is gone, or that names another article by now, is dropped. It is never put on the line that took its place.
 - An answer does not take the cursor out of the line's price or quantity.
+- An answer neither replaces a typed text that is no price nor takes its mark away. The line gets its price under the text, and shows it once the text is emptied.
 
 **FR-31.23 — Contracts that do not move (MUST).**
 - Route names stay: the per-user column choice is keyed by them and the e2e suite navigates by them.

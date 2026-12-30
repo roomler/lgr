@@ -134,6 +134,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   null for nothing, NaN for „3,,50"). `DecimalField`, `PriceCombobox` and `TaxRateCombobox` keep it, marked. `EntityFormShell`
   and `useAfterScans` do not run an action over one; a dialog (the Print dialog's new delivery too) or a page with its own button asks
   `if (!figuresRead()) return` first (`ui-shared/composables/typed-figures.ts#useFigures`).
+- ⚠ **What puts a text back into a figure's field by script asks `readFigure` for it** (#1882): a number field handed „1 234,5" is empty, and 0 was
+  stored (`line-scan.ts#takeBack`). ⚠ A changed `modelValue` does not clear a marked price (#1892: it may be a late answer): `given` or another article does.
 
 - **A list keeps its place** (FR-31.18): every list on `usePaginatedTable` passes `urlSync: true`, and each filter a
   control on the page sets is a `useListQueryState` key, declared before the table. ⚠ `unit/list-place.test.ts` fails

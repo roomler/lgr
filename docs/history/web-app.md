@@ -411,6 +411,17 @@ never applied (`tryRestore` runs on mount).
 - "Take the payment again" saves the screen first.
 - Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
 
+## A code over a typed figure, a marked price put right, a late answer under it (#1882, #1892, 2026-12-30)
+
+- The two changes below went out as one, after a review of the first. A code scanned while „1 234,5" stood in a field stored 0 with
+  „Saved successfully": the code's keys were taken back, and the field, a number field again by then, was handed the text.
+- A marked price or rate typed as it was before stayed marked, and the document could not be saved: the list tells of a change only.
+- Together: the price's list read a figure by a name the other change had taken away, so leaving it failed; and a late answer
+  cleared the mark, so the wrong text went with no word. The answer goes under the text now.
+- At the till a code scanned behind „2,5" made it 2.538 and added no article; behind „3" the code had one digit too many.
+- Tests: `e2e/scan-beside-typing.spec.ts` (every form), `typed-figures.spec.ts`, `typed-price-late-answer.spec.ts`; the reviewer's two
+  mutations that nothing caught are caught there.
+
 ## A typed price stays, whichever late answer comes after it (#1892, FR-31.26, 2026-12-30)
 
 - On a new line of a cash sale a price typed before the server answered for the article or its quantity was replaced by the answer. The same on
