@@ -10,7 +10,7 @@ import {
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
-import { AccountingAnalytic, DocFile, Invoice, JournalEntry, Org, StockMovement, User } from 'db/models'
+import { AccountingAnalytic, DocFile, Invoice, JournalEntry, Order, Org, StockMovement, User } from 'db/models'
 import { loadGroupCosts } from 'services/biz/accounting-books/group-cost.service'
 import { GOODS_ROOT } from 'services/biz/accounting-books/posting-rule-seed'
 import { tokenize } from 'services/biz/auth.service'
@@ -117,6 +117,10 @@ for (const zone of ZONES) {
           movementNumber: `MOV-${i}`, type: 'receipt', status: 'confirmed', createdBy: user._id, date: r.at, toWarehouseId: warehouse._id, totalAmount: r.total,
           lines: [{ productId: bolt._id, quantity: 1, unitCost: r.total, totalCost: r.total }],
         } as any)
+        await Order.create({
+          orgId: org._id, orderNumber: `ORD-${i}`, status: 'sent', statusHistory: [{ status: 'sent', changedAt: r.at }], issueDate: r.at, currency: 'EUR', exchangeRate: 1, createdBy: user._id,
+          supplierGroups: [{ supplierId: contact._id, lines: [{ productId: bolt._id, description: 'Болт', quantity: 1, unit: 'бр', allocations: [{ warehouseId: warehouse._id, quantity: 1 }] }] }],
+        } as any)
         await createTestJournalEntry(org._id, org._id, user._id, { entryNumber: `JE-${i}`, date: r.at, status: 'posted', totalDebit: r.total, totalCredit: r.total } as any)
       }
     }, 60_000)
@@ -160,6 +164,12 @@ for (const zone of ZONES) {
         expect(Object.fromEntries(ran.rows.map((r: any) => [r.movementNumber, String(r.date).slice(0, 10)])))
           .toEqual(Object.fromEntries(rows.flatMap((r, i) => (wanted.includes(r) ? [[`MOV-${i}`, r.day]] : []))))
         expect(sum(ran.rows.map((r: any) => r.totalCost))).toBe(total)
+      }, 60_000)
+
+      it(`${from} to ${to}: the supplier orders' report`, async () => {
+        const ran = await report('order-sheet')
+        expect(Object.fromEntries(ran.rows.map((r: any) => [r.orderNumber, String(r.date).slice(0, 10)])))
+          .toEqual(Object.fromEntries(rows.flatMap((r, i) => (wanted.includes(r) ? [[`ORD-${i}`, r.day]] : []))))
       }, 60_000)
 
       it(`${from} to ${to}: the journal`, async () => {
@@ -257,7 +267,6 @@ describe('a period reads its index, and nothing outside the period', () => {
       for (const [on, model, filter, by] of lists) {
         const before = await read(model, { ...filter, [by]: utc }, by)
         const after = await read(model, filter, by)
-        console.log('EXPLAIN', zone, on, JSON.stringify({ before, after }))
         expect({ on, index: after.index }).toEqual({ on, index: before.index })
         expect(after.index).toMatch(new RegExp(`_${by}_-?1$`))
         // West of UTC the stored day after the period is left out by the index's own bounds or read as one key.
