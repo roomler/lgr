@@ -61,7 +61,7 @@
               </v-btn>
             </template>
           </template>
-          <v-btn color="error" variant="outlined" :disabled="answerLost" @click="closeSessionDialog = true">{{ $t('pos.closeSession') }}</v-btn>
+          <v-btn color="error" variant="outlined" :disabled="answerLost || !!saleWaits" @click="closeSessionDialog = true">{{ $t('pos.closeSession') }}</v-btn>
         </div>
       </div>
 
@@ -151,7 +151,7 @@
                 @update:model-value="applyDocPrice"
               />
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
-              <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
+              <v-alert v-if="answerLost" ref="lostNotice" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
                 {{ $t(receiptWaits || 'pos.saleOutcomeUnknown') }}
                 <div v-if="broughtBack" class="mt-1" data-testid="kept-here">{{ $t('pos.kept.here', { time: `${formatDate(broughtBack)} ${timeInZone(broughtBack)}` }) }}</div>
                 <div v-if="serverSilent" class="mt-1">{{ $t('common.shopServerSilent') }}</div>
@@ -299,14 +299,14 @@ const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/comp
 type CartItem = TillCartLine
 /** FR-22.54: the sale just completed, as the cart area shows it until the next article goes in. */
 interface LastSale { number: string; total: number; change: number; paidBy: string; receipt: string; warnings: string[]; tone: 'success' | 'warning' }
-interface CatalogProduct { productId: string; productName: string; unitPrice: number; taxRate: number; stockAvailable: number | null; type?: string; category?: string }
+interface CatalogProduct { productId: string; productName: string; sku?: string; barcode?: string; unitPrice: number; taxRate: number; stockAvailable: number | null; type?: string; category?: string }
 interface Session { _id: string; sessionNumber: string; warehouseId: string; openedAt: string; status: string; currency: string; totalSales: number }
 interface Warehouse { id: string; name: string }
 
 const { t } = useI18n()
 const { figuresRead } = useFigures()
 const appStore = useAppStore()
-const { showSuccess, showError, showSnackbar } = useSnackbar()
+const { showSuccess, showError, showSnackbar, withdraw } = useSnackbar()
 const fiscalBridge = useFiscalBridge()
 
 const currency = computed(() => appStore.currentOrg?.baseCurrency || 'EUR')
@@ -327,7 +327,10 @@ const serverSilent = ref(false)
  */
 const basketFrozen = computed(() => selling.value || answerLost.value)
 /** FR-21.29: the catalog, the cart and the totals (`ui-shared`), which the back office sells through too. */
-const terminal = ref<{ reset: () => Promise<void>; refresh: () => Promise<void>; focusSearch: () => void } | null>(null)
+const terminal = ref<{ reset: () => Promise<void>; refresh: () => Promise<void>; focusSearch: (still?: boolean) => void } | null>(null)
+/** It keeps a cashier from ringing the basket up again: under a long cart it was below the edge of the screen (#1897). */
+const lostNotice = ref<{ $el: HTMLElement } | null>(null)
+watch(answerLost, (lost) => { if (lost) lostNotice.value?.$el.scrollIntoView({ block: 'center' }) }, { flush: 'post' })
 const cart = ref<CartItem[]>([])
 const paymentMethod = ref('cash')
 const lastSale = ref<LastSale | null>(null)
@@ -389,15 +392,21 @@ const showDiscount = computed(() => discountOn.value || totals.value.discountTot
 const { docPriceName, docPriceLoading, docPriceItems, loadDocPriceNames, applyNamedPrice, applyDocPrice, onLinePriceSelected } = useDocPrice({ cart, frozen: basketFrozen, orgUrl })
 
 /** #1897: the articles that came while a sale was recorded: in no cart, so the page names them. `sale`: how many were done by then. */
-const articlesMissed = reactive(new Map<string, { name: string; sale: number }>())
+interface Missed { name: string; sale: number; at: number }
+const articlesMissed = reactive(new Map<string, Missed>())
 let salesDone = 0
-function articleMissed(id: string, name: string) { articlesMissed.set(id, { name, sale: salesDone }) }
+function articleMissed(id: string, name: string) { articlesMissed.set(id, { name, sale: salesDone, at: Date.now() }) }
+/** How long they hold a new version back; the page that comes after that names them (`bringLastSaleBack`). */
+const MISSED_HOLDS_MS = 10 * 60_000
+const missedHolds = () => [...articlesMissed.values()].some(m => Math.abs(Date.now() - m.at) < MISSED_HOLDS_MS)
 
 function addToCart(p: CatalogProduct) {
   if (takingBuild.value) return scanMissed() // an answer that came as the page goes
   if (basketFrozen.value) return articleMissed(p.productId, p.productName)
   // The next customer's first article: the last sale's result has been seen.
   lastSale.value = null
+  // Scanned again, as the notice asks. One that had no answer is in it by its code.
+  for (const id of [p.productId, p.sku, p.barcode]) if (id) articlesMissed.delete(id)
   const existing = cart.value.find(c => c.productId === p.productId)
   if (existing) { existing.quantity++ } else {
     cart.value.push({ productId: p.productId, name: p.productName, quantity: 1, unitPrice: p.unitPrice, taxRate: p.taxRate })
@@ -587,6 +596,14 @@ const { held: keptHere, stays: saleStays, mine: keptMine, others: keptOthers, fi
   },
 })
 
+/** What was said of a sale that did not go. Untrue once it is sent again, and an error stays until it is closed (#1897). */
+const notMade = new Set<string>()
+function sayNotMade(text: string, color = 'error') { notMade.add(text); showSnackbar(text, color, 15000) }
+function takeBackNotMade() {
+  for (const text of [t('pos.scanNotRun'), t('linePrice.notRun'), ...notMade]) withdraw(text)
+  notMade.clear()
+}
+
 /** The basket of a sale whose end is known by another way than its own press. */
 function letBasketGo() {
   saleAttempt.settle()
@@ -608,6 +625,7 @@ const canCancel = ref(false)
 async function cancelKept(sale: KeptSale) {
   const afterAll = (made: PosSaleAnswer) => t('pos.kept.madeAfterAll', { number: made.transaction.transactionNumber || t('cashRegister.receipt.noNumber') })
   const here = keptHere.value?.key === sale.key
+  takeBackNotMade()
   try {
     const made = await cancelLost(sale)
     if (here) {
@@ -621,7 +639,7 @@ async function cancelKept(sale: KeptSale) {
   } catch (e: any) {
     if (e?.response?.status === 404) canCancel.value = false // a server from before the question took over
     const said = e?.response?.data?.code === 'session_not_yours' ? t('pos.kept.notYours') : e?.response?.data?.code === 'idempotency_in_progress' ? t('pos.kept.stillAtWork') : t('pos.kept.cancelNoAnswer')
-    showSnackbar(said, 'warning', 15000)
+    sayNotMade(said, 'warning')
     return
   }
   await fetchSessions()
@@ -630,12 +648,13 @@ async function cancelKept(sale: KeptSale) {
 
 /** One of this cashier's that belongs to another session, or that no session could be read for. It says how it ended. */
 async function finishKept(sale: KeptSale) {
+  takeBackNotMade()
   const { data, error, unknown } = await finishSale(sale)
   const done = [t('pos.saleCompleted'), data?.transaction.transactionNumber].filter(Boolean).join(' ')
   if (data) showSnackbar(done, data.receiptError || data.stockError ? 'warning' : 'success', 15000)
   else if (unknown) {
     const said = error?.response?.data
-    showSnackbar(said?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t(said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : 'pos.kept.noAnswer'), 'warning', 15000)
+    sayNotMade(said?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t(said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : 'pos.kept.noAnswer'), 'warning')
   }
   else showError(t('pos.kept.notMade', { reason: receiptRefusalMessage(t, error, t('common.operationFailed')) }))
   await fetchSessions()
@@ -741,13 +760,14 @@ function pressSale() {
   if (answerLost.value) return void completeSale()
   // The page may have changed during the wait: another basket, or a question open whose words say that nothing is sold.
   afterScans(() => { if (!answerLost.value && !saleStopped.value && !leaveAsked.value && !closeSessionDialog.value) void completeSale() })
-  // The next scan goes to the search, where its article is known, and not into this button.
-  if (selling.value || saleWaits.value) terminal.value?.focusSearch()
+  // The next scan goes to the search, where its article is known, and not into this button, which stays in sight.
+  if (selling.value || saleWaits.value) terminal.value?.focusSearch(true)
 }
 
 async function completeSale() {
   if (!figuresRead()) return
   if (cart.value.length === 0 || !activeSession.value || (unsure.value && !answerLost.value)) return
+  takeBackNotMade()
   loading.value = true
   selling.value = true
   try {
@@ -803,17 +823,18 @@ async function completeSale() {
     // The notice over the button says it (`sale-unknown`) and goes with the answer. An error toast would stay after it.
     if (e?.outcomeUnknown) return
     const refused = e?.response?.data
+    notMade.add(refused?.message ?? '') // the request itself says a 5xx
     // FR-20.49 — Прил. 29 т. 8: in the till's own language, saying what to check.
-    if (refused?.code === 'fiscal_device_unreached') showError(t('pos.fiscalDeviceUnreached', { device: refused.deviceName || '' }))
+    if (refused?.code === 'fiscal_device_unreached') sayNotMade(t('pos.fiscalDeviceUnreached', { device: refused.deviceName || '' }))
     // Refused before anything was written: the basket is still there, for another method.
-    else if (refused?.code === 'cod_not_supported') showError(t('pos.codNotSupported'))
+    else if (refused?.code === 'cod_not_supported') sayNotMade(t('pos.codNotSupported'))
     else if (refused?.code === 'fiscal_device_not_connected') {
       // The printer went away since the button was enabled: nothing was sold or numbered.
       warehouseHasDevice.value = !!refused.deviceConfigured
-      showError(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
+      sayNotMade(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
       void printerReads.refused()
     }
-    else showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
+    else sayNotMade(receiptRefusalMessage(t, e, t('common.operationFailed')))
   }
   finally {
     loading.value = false
@@ -827,16 +848,19 @@ const saleInHand = () => cart.value.length > 0 || loading.value
 // FR-20.129: between two sales this page takes the build served. The last sale stays on screen across the load (FR-22.54).
 const LAST_SALE_KEY = 'lgr_last_sale'
 const { takingBuild, saleDone, scansMissed, takesScans, scanMissed } = useTakeBuild({
-  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value || articlesMissed.size > 0,
+  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value || missedHolds(),
   leaving: () => {
-    if (lastSale.value) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value }))
+    if (lastSale.value || articlesMissed.size) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value, missed: [...articlesMissed] }))
   },
 })
 function bringLastSaleBack() {
   try {
     const kept = JSON.parse(sessionStorage.getItem(LAST_SALE_KEY) || 'null')
     sessionStorage.removeItem(LAST_SALE_KEY)
-    if (kept?.sale && kept.sessionId === activeSession.value?._id && Date.now() - kept.at < 60_000 && !cart.value.length) lastSale.value = kept.sale
+    if (!kept || kept.sessionId !== activeSession.value?._id || Date.now() - kept.at >= 60_000 || cart.value.length) return
+    lastSale.value = kept.sale
+    // Of a sale before this page's first, whose end takes them away.
+    for (const [id, m] of (kept.missed ?? []) as [string, Missed][]) articlesMissed.set(id, { ...m, sale: -1 })
   } catch { /* no storage, or not ours: the card stays empty, as at any load */ }
 }
 

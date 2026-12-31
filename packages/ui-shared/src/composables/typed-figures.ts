@@ -53,9 +53,12 @@ export function placeOf(root: HTMLElement): { line: string; field: string } {
   return { line, field: named || words(head) }
 }
 
+/** Which figure was none, as it was said last: untrue once every figure is read (#1897). */
+let refused = ''
+
 export function useFigures() {
   const { t } = useI18n()
-  const { showSnackbar } = useSnackbar()
+  const { showSnackbar, withdraw } = useSnackbar()
 
   /** Is every figure typed on the page (in the dialog over it, if one is) a figure? If not: which, marked, the cursor in it. */
   function figuresRead(): boolean {
@@ -64,10 +67,13 @@ export function useFigures() {
     for (const f of here) f.enter?.()
     const wrong = here.filter((f) => f.text())
       .sort((a, b) => (a.root.compareDocumentPosition(b.root) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+    if (refused) withdraw(refused)
+    refused = ''
     if (!wrong.length) return true
     for (const f of wrong) f.mark()
     const { line, field } = placeOf(wrong[0].root)
-    showSnackbar(t('typedFigure.notRun', { where: line ? t('typedFigure.onLine', { line, field }) : field, text: wrong[0].text() }), 'warning', 8000)
+    refused = t('typedFigure.notRun', { where: line ? t('typedFigure.onLine', { line, field }) : field, text: wrong[0].text() })
+    showSnackbar(refused, 'warning', 8000)
     wrong[0].root.querySelector('input')?.focus()
     return false
   }

@@ -496,6 +496,8 @@ test.describe('A filled cart', () => {
  * way: by then the tab's session is in the other org, and „stay" would keep a page nothing answers.
  */
 test.describe('A filled cart and an org switch', () => {
+  // One at a time: the one user of two orgs has one session, and each test opens and closes it.
+  test.describe.configure({ mode: 'serial' })
   let multi: Awaited<ReturnType<typeof apiLogin>>
   let till = ''
   const SWITCH = '**/api/auth/switch'

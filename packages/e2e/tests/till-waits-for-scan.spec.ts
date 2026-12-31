@@ -22,31 +22,39 @@ const missed = (page: Page) => page.getByTestId('articles-missed')
 const said = (page: Page, text: string) => page.locator('.v-snackbar').filter({ hasText: text })
 const NO_ARTICLE = 'a code gave no article'
 const NO_PRICE = 'the server gave no price for a line'
+const SERVER_ERROR = 'the server failed'
 
 type Sent = { key: string; lines: [name: string, quantity: number, unitPrice: number][] }
 /** The till's questions and its sales. A held one waits for `letGo`; a sale goes on to the server unless `lose` says otherwise. */
 async function wire(page: Page) {
   const held = { lookup: false, options: false, sale: false }
+  /** What the server answers with an error. */
+  const fails = { lookup: false, options: false }
+  const failed = { status: 500, json: { message: SERVER_ERROR } }
   const waiting: { what: string; go: () => void }[] = []
   const sent: Sent[] = []
   let lose = 0
+  let refuse: object | null = null
   const hold = async (what: keyof typeof held) => { if (held[what]) await new Promise<void>((go) => waiting.push({ what, go })) }
-  await page.route(/\/catalog\/lookup\?/, async (route) => { await hold('lookup'); await route.continue().catch(() => {}) })
-  await page.route(/\/pricing\/options\?/, async (route) => { await hold('options'); await route.continue().catch(() => {}) })
+  await page.route(/\/catalog\/lookup\?/, async (route) => { await hold('lookup'); if (fails.lookup) return route.fulfill(failed); await route.continue().catch(() => {}) })
+  await page.route(/\/pricing\/options\?/, async (route) => { await hold('options'); if (fails.options) return route.fulfill(failed); await route.continue().catch(() => {}) })
   await page.route(/\/session\/[^/]+\/transaction$/, async (route) => {
     if (route.request().method() !== 'POST') return route.continue()
     const body = route.request().postDataJSON()
     sent.push({ key: route.request().headers()['idempotency-key'], lines: body.lines.map((l: any) => [l.name.slice(-1), l.quantity, l.unitPrice]) })
     await hold('sale')
+    if (refuse) { const json = refuse; refuse = null; return route.fulfill({ status: 409, json }) }
     if (lose-- > 0) { await route.fetch(); return route.abort('connectionreset') }
     await route.continue().catch(() => {})
   })
   return {
     sent,
+    fails,
     waits: (what: keyof typeof held) => waiting.filter((w) => w.what === what).length,
     hold: (...what: (keyof typeof held)[]) => { for (const w of what) held[w] = true },
     letGo: (what: keyof typeof held) => { held[what] = false; for (const w of waiting.filter((x) => x.what === what)) { waiting.splice(waiting.indexOf(w), 1); w.go() } },
     loseTheNextAnswer: () => { lose = 1 },
+    refuseTheNext: (json: object) => { refuse = json },
   }
 }
 async function scan(page: Page, code: string) {
@@ -342,4 +350,188 @@ test('a sale that waits is not made once the page was left, nor while the questi
   net.letGo('lookup')
   await page.waitForTimeout(700)
   expect(net.sent).toEqual([])
+})
+
+test('what was said of a sale that did not go is gone once it is sent again: recorded, or its answer lost', async ({ page }) => {
+  const net = await wire(page)
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  net.hold('lookup')
+  net.fails.lookup = true
+  await scan(page, articles[1].sku)
+  await pay(page).click()
+  await waits(page, net)
+  net.letGo('lookup')
+  await expect(said(page, NO_ARTICLE)).toBeVisible()
+  net.fails.lookup = false
+  await pay(page).click()
+  await sold(page)
+  // The server's own error waited behind the message, and stands until it is closed.
+  await expect(said(page, NO_ARTICLE)).toBeHidden({ timeout: 1000 })
+  await expect(said(page, SERVER_ERROR)).toBeVisible()
+  await page.locator('.v-snackbar').filter({ hasText: SERVER_ERROR }).getByRole('button').click()
+  await expect(said(page, 'Sale completed')).toBeVisible()
+
+  // A price, and the answer lost: "nothing was done" would be no more true.
+  await scan(page, articles[1].sku)
+  await choosePriceForAll(page)
+  await expect(line(page, 0)).toContainText('7.7')
+  net.fails.options = true
+  await scan(page, articles[2].sku)
+  await expect(line(page, 1)).toBeVisible()
+  await pay(page).click()
+  await expect(said(page, NO_PRICE)).toBeVisible()
+  net.loseTheNextAnswer()
+  await pay(page).click()
+  await expect(page.getByTestId('sale-unknown')).toBeVisible({ timeout: 15000 })
+  await expect(said(page, NO_PRICE)).toBeHidden({ timeout: 1000 })
+  await pay(page).click()
+  await sold(page)
+  await page.reload()
+
+  // The server refused it: an error stays until it is closed, and the sale is made at the next press.
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  net.refuseTheNext({ code: 'fiscal_device_not_connected', deviceConfigured: true, message: 'x' })
+  await pay(page).click()
+  await expect(said(page, 'Connect the fiscal printer to sell')).toBeVisible()
+  await pay(page).click()
+  await sold(page)
+  await expect(said(page, 'Connect the fiscal printer to sell')).toBeHidden({ timeout: 1000 })
+})
+
+test('a figure that was none is not said any more once it was read, though an error stood before it', async ({ page }) => {
+  const net = await wire(page)
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  net.fails.lookup = true
+  await scan(page, articles[1].sku)
+  await expect(said(page, SERVER_ERROR)).toBeVisible()
+  net.fails.lookup = false
+  const quantity = line(page, 0).getByTestId('cart-qty').locator('input')
+  await quantity.focus()
+  await page.keyboard.type('2,,5', { delay: 90 })
+  await pay(page).click()
+  expect(net.sent).toEqual([])
+  await quantity.fill('2')
+  await pay(page).click()
+  await sold(page)
+  await page.locator('.v-snackbar').filter({ hasText: SERVER_ERROR }).getByRole('button').click()
+  await expect(said(page, 'Sale completed')).toBeVisible()
+  await expect(said(page, 'is not a number')).toHaveCount(0)
+})
+
+test('"scan them again" goes with each article that is in the cart again, also one named by its code', async ({ page }) => {
+  const net = await wire(page)
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  net.hold('sale')
+  await pay(page).click()
+  await expect.poll(() => net.waits('sale')).toBe(1)
+  await scan(page, articles[1].sku)
+  await expect(missed(page)).toContainText(articles[1].name)
+  // No answer for the third: named by what was read.
+  net.fails.lookup = true
+  await scan(page, articles[2].sku)
+  await expect(missed(page)).toContainText(articles[2].sku)
+  net.fails.lookup = false
+  net.letGo('sale')
+  await sold(page)
+  await scan(page, articles[1].sku)
+  await expect(line(page, 0)).toContainText(articles[1].name)
+  await expect(missed(page)).not.toContainText(articles[1].name)
+  await expect(missed(page)).toContainText(articles[2].sku)
+  await scan(page, articles[2].sku)
+  await expect(line(page, 1)).toContainText(articles[2].name)
+  await expect(missed(page)).toHaveCount(0)
+})
+
+test('eight lines on a laptop: the turning button stays in sight, and so does the notice of a lost answer', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 })
+  const net = await wire(page)
+  for (let i = 0; i < 8; i++) await page.getByTestId('register-card').nth(i).click()
+  await expect(lines(page)).toHaveCount(8)
+  net.hold('sale')
+  net.loseTheNextAnswer()
+  await pay(page).click()
+  await expect.poll(() => net.waits('sale')).toBe(1)
+  await expect(pay(page)).toBeInViewport({ ratio: 1 })
+  await expect(search(page)).toBeFocused()
+  net.letGo('sale')
+  await expect(page.getByTestId('sale-unknown')).toBeVisible({ timeout: 15000 })
+  await expect(page.getByTestId('sale-unknown')).toBeInViewport({ ratio: 1 })
+  await expect(pay(page)).toBeInViewport({ ratio: 1 })
+  await pay(page).click()
+  await sold(page)
+})
+
+test('the shift is not closed under a sale that waits', async ({ page }) => {
+  const net = await wire(page)
+  const close = page.getByRole('button', { name: 'Close Session' })
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  await expect(close).toBeEnabled()
+  net.hold('lookup')
+  await scan(page, articles[1].sku)
+  await pay(page).click()
+  await waits(page, net)
+  await expect(close).toBeDisabled()
+  net.letGo('lookup')
+  await sold(page)
+  expect(net.sent.map((s) => s.lines)).toEqual([[['A', 1, 10], ['B', 1, 11]]])
+  await expect(close).toBeEnabled()
+})
+
+test('a code that gives no article, read while the press waits for a price, stops the sale and is said', async ({ page }) => {
+  const net = await wire(page)
+  await scan(page, articles[1].sku)
+  await choosePriceForAll(page)
+  await expect(line(page, 0)).toContainText('7.7')
+  net.hold('options')
+  await scan(page, articles[2].sku)
+  await expect(line(page, 1)).toBeVisible()
+  await pay(page).click()
+  await waits(page, net)
+  const read = page.waitForResponse(/\/catalog\/lookup\?.*no/)
+  await page.keyboard.type('no such article')
+  await page.keyboard.press('Enter')
+  await read
+  await page.waitForTimeout(300)
+  net.letGo('options')
+  await expect(said(page, NO_ARTICLE)).toBeVisible()
+  await expect(search(page)).toHaveValue('no such article')
+  await page.waitForTimeout(300)
+  expect(net.sent).toEqual([])
+  await pay(page).click()
+  await sold(page)
+  expect(net.sent.map((s) => s.lines)).toEqual([[['B', 1, 7.7], ['C', 1, 6]]])
+})
+
+test('Enter in an empty search is no code: the sale goes at the press', async ({ page }) => {
+  const net = await wire(page)
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  await search(page).focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await pay(page).click()
+  await expect.poll(() => net.sent.map((s) => s.lines), { timeout: 1000 }).toEqual([[['A', 1, 10]]])
+  await sold(page)
+})
+
+test('a price that failed at the till does not refuse the first Save of the next page', async ({ page }) => {
+  const net = await wire(page)
+  await scan(page, articles[1].sku)
+  await choosePriceForAll(page)
+  await expect(line(page, 0)).toContainText('7.7')
+  net.fails.options = true
+  await scan(page, articles[2].sku)
+  await expect(said(page, SERVER_ERROR)).toBeVisible()
+  await page.evaluate(() => { (document.querySelector('#app') as any).__vue_app__.config.globalProperties.$router.push('/invoicing/contacts/new') })
+  await page.getByTestId('leave-cart-go').click()
+  await expect(page.getByRole('heading', { name: /new contact/i })).toBeVisible({ timeout: 10000 })
+  await page.getByLabel(/company name/i).first().fill(`Till waits ${articles[0].sku}`)
+  const stored = page.waitForRequest((r) => r.method() === 'POST' && /\/contact$/.test(r.url()), { timeout: 5000 })
+  await page.getByRole('button', { name: /^save$/i }).first().click()
+  await stored
 })

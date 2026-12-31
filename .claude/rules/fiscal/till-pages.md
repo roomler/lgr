@@ -79,7 +79,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`useAfterScans`); a retry of a lost answer never does. A button's `loading` stops the mouse only: a scanner's Enter presses it, so the
   function asks too. What is true at the press may not be after the wait: ask it again there.
 - ⚠ **Nothing scanned is dropped in silence**: what comes while the basket is frozen goes to `articleMissed`, which names it. A sale's end does
-  not empty the search over a code being read or looked up (`RegisterTerminal#reset`).
+  not empty the search over a code being read or looked up (`RegisterTerminal#reset`). An article leaves the notice once it is in the cart.
+- ⚠ **What says that a sale did not go is said by `sayNotMade`** (`showFirst` for what a press waited for), and `takeBackNotMade` takes it off the
+  screen as the sale is sent again: "The sale was not recorded" stood over a recorded one for seconds, and an error until somebody closed it.
 - ⚠ **`fetchPriceOptions` never throws**: no answer is `failed` with an empty list, which kept as the article's prices says "no such price" all day.
 - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
   sends them to CR Sales first. It never says "not sold yet". ⚠ The key outlives the view (the next
@@ -189,6 +191,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ **Something new the sale page holds goes into `inHand`** (`useTakeBuild` in `PosTerminalView`): what is not there is lost to a
   reload nobody pressed. An open overlay and `hasUnsavedWork()` count already, a snackbar does not (the offer of the build is one).
+- ⚠ **What only waits to be read holds a build back for a time, never for good** (#1897): the notice of the articles missed for ten minutes, or until
+  the next sale is done; then the page is loaded and the one that comes names them (`leaving`, `bringLastSaleBack`). A till left with it overnight
+  kept the old version until the next day's first sale.
 - ⚠ **Nothing is awaited between the last look and the reload**, and from it the page is covered (`takingBuild`): a line rung up
   into a page that goes is lost.
 - ⚠ **One load from one build to another in 12 hours, counted in the tab** (`mayLoad`, `lgr_builds_taken`), and only for a build that

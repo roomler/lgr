@@ -493,7 +493,7 @@ function setQuantity(idx: number, value: unknown) {
 
 // ── The catalog ─────────────────────────────────────────────────────────────
 const search = ref('')
-const searchField = ref<{ focus: () => void; select?: () => void } | null>(null)
+const searchField = ref<{ focus: (how?: FocusOptions) => void; select?: () => void } | null>(null)
 const categoryFilter = ref<string | null>(null)
 const typeFilter = ref<string | null>(null)
 const tagFilter = ref<string[]>([])
@@ -582,36 +582,39 @@ async function fetchCategories() {
 // in the search; the first takes only its own text out, so the second finds just its code.
 let enterQueue: Promise<void> = Promise.resolve()
 function onSearchEnter() {
-  startLooking()
-  enterQueue = enterQueue.then(addTypedCode, addTypedCode)
+  const look = startLooking()
+  const add = () => addTypedCode(look)
+  enterQueue = enterQueue.then(add, add)
 }
 
 // #1895: a save of the cart waits for the article of a code still looked up (`useAfterScans`), and says so if none came.
 const looking = ref(0)
-let missed = false
-/** The codes looked up so far, and up to which of them a wait was given up: those are not waited for again (#1897). */
+/** How many codes gave no article. */
+let misses = 0
+/** The codes looked up so far, and up to which of them a wait was given up: those are not waited for again (#1897), nor told again. */
 let looks = 0
 let givenUp = 0
 function startLooking() {
   looking.value++
-  looks++
+  return ++looks
 }
+function gaveNone(look: number) { if (look > givenUp) misses++ }
 async function lookUp(code: string): Promise<RegisterCatalogProduct | null> {
   const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code }, timeout: LOOKUP_MS })
   return data?.product ?? null
 }
 const settled = () => {
   if (!looking.value || givenUp === looks) return null
-  missed = false
+  const before = misses
   return new Promise<boolean>((done) => {
     const end = (came: boolean) => { stop(); clearTimeout(timer); done(came) }
-    const stop = watch(looking, (n) => { if (!n) end(!missed) }, { flush: 'sync' })
+    const stop = watch(looking, (n) => { if (!n) end(misses === before) }, { flush: 'sync' })
     // Codes are looked up in turn, so with a silent server each would add its own ten seconds.
     const timer = setTimeout(() => { givenUp = looks; end(false) }, LOOKUP_MS)
   })
 }
 let unlisten = () => {}
-onMounted(() => { unlisten = listensToScans({ settled }) })
+onMounted(() => { unlisten = listensToScans({ settled, missed: () => misses }) })
 onBeforeUnmount(() => unlisten())
 
 /**
@@ -622,18 +625,18 @@ async function addCreated(created: { sku?: string; barcode?: string } | null) {
   const code = created?.sku || created?.barcode
   if (!code || props.readonly || props.active === false) return
   let product: RegisterCatalogProduct | null = null
-  startLooking()
+  const look = startLooking()
   try {
     product = await lookUp(code)
   } catch { /* made, and the grid offers it: the clerk picks it there */ }
   const picked = product && pick([product]) // in the cart by now: only the cursor is awaited
-  if (!product) missed = true
+  if (!product) gaveNone(look)
   looking.value--
   await picked
   await fetchCatalog(0)
 }
 
-async function addTypedCode() {
+async function addTypedCode(look: number) {
   const typed = search.value || ''
   const code = typed.trim()
   // Read-only by now, its answer lost: a code entered before is still looked up, so that the till can name its article.
@@ -652,7 +655,7 @@ async function addTypedCode() {
     takeOut()
     searchField.value?.focus()
   } else {
-    missed = true
+    gaveNone(look)
     emit('missed', code, takeOut)
   }
   looking.value--
@@ -677,7 +680,7 @@ function reset() {
   return fetchCatalog(0)
 }
 
-defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: () => searchField.value?.focus() })
+defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: (still = false) => searchField.value?.focus({ preventScroll: still }) })
 </script>
 
 <style scoped>

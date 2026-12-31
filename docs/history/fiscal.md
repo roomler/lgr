@@ -2003,3 +2003,8 @@ ordinary price. An article whose answer came while a sale was recorded was dropp
 into the button and nowhere. Two codes read as a sale ended lost the second: the sale's end emptied the search. The press waits now, ten seconds at
 most, and leaves the cursor in the search; what comes while a sale is recorded is named beside its result. An error of the server for the prices of
 an article was kept as "it has no such price" until the page was loaded again. Tests: `e2e/till-waits-for-scan.spec.ts` (all red before).
+
+The review of it found what the wait itself brought: "The sale was not recorded" stood over the recorded sale while an error of the server waited behind
+it; the notice of a lost answer lay below the edge of a laptop's screen from eight lines on; the notice of the articles missed stayed after they were
+scanned again, and kept a till on its old version overnight. `pos-printer-gate` and `till-cart-leave` failed beside others because their tests shared
+one user's session: each has its own cashier now, and the two of the one user of two orgs run one at a time.

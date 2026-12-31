@@ -1,4 +1,4 @@
-import { ref, toRaw, type Ref } from 'vue'
+import { onBeforeUnmount, ref, toRaw, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { priceAsked } from 'ui-shared/composables/price-lookups'
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
@@ -43,6 +43,8 @@ export function useDocPrice(page: { cart: Ref<CartItem[]>; frozen: Ref<boolean>;
   }
 
   const docPriceName = ref<string | null>(null)
+  // The page is left: nobody waits for its prices any more, and one that failed is no word for the next page's Save.
+  onBeforeUnmount(() => { docPriceName.value = null })
   const docPriceLoading = ref(false)
   const docPriceItems = ref<{ title: string; value: string }[]>([])
 

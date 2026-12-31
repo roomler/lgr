@@ -372,11 +372,15 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 
 **FR-31.28 — The till sells what was scanned, at the price that was chosen (MUST, #1897).**
 - "Complete sale" waits for a code still looked up and for a price that "price for all" asked for, and its button turns. With nothing asked it runs in the very click. One press is one sale, whatever is pressed during the wait.
-- A code with no article, or no answer within ten seconds, however many codes wait: said, nothing recorded, and the next press goes on.
+- A code with no article, or no answer within ten seconds, however many codes wait: said, nothing recorded, and the next press goes on. So is a code with no article that is read while the press waits for a price.
+- What was said of a sale that did not go leaves the screen once it is sent again: nothing says "not recorded" over a recorded sale.
+- While a sale waits its button stays in sight and the shift is not closed; the notice of a lost answer is brought into sight.
 - The press that asks again for a sale whose answer is awaited waits for nothing and sends what was sent.
-- An article that comes while a sale is recorded is put nowhere by itself: the till names it, once, beside the sale's result too, until that is closed or the next sale is done. So is a code that gave no article then. One scanned after the result is the next customer's.
+- An article that comes while a sale is recorded is put nowhere by itself: the till names it, once, beside the sale's result too, until that is closed or the next sale is done. So is a code that gave no article then. One scanned after the result is the next customer's. An article leaves the notice once it is in the cart.
+- That notice holds a new version back for ten minutes at most, or until the next sale is done; the page that comes then shows it again.
+- A price that failed at the till is no reason for the next page not to save.
 - A sale that waits is not made once the page was left, or while the question about leaving stands: its words say that nothing is sold.
-- Built: `PosTerminalView.vue#pressSale`, `RegisterTerminal.vue`, `useAfterScans`. Tests: e2e `till-waits-for-scan.spec.ts`, `unit/latest-only`.
+- Built: `PosTerminalView.vue#pressSale`, `RegisterTerminal.vue`, `useAfterScans`. Tests: e2e `till-waits-for-scan.spec.ts`, `till-takes-build.spec.ts`, `unit/latest-only`.
 
 **FR-31.23 — Contracts that do not move (MUST).**
 - Route names stay: the per-user column choice is keyed by them and the e2e suite navigates by them.

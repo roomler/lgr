@@ -156,6 +156,38 @@ test.describe('The sale page and the build served', () => {
     await expect(page.getByTestId('scans-missed')).toHaveCount(0)
   })
 
+  test('an article missed while a sale was recorded holds the new version back for ten minutes, and is still named on the page that comes', async ({ page }) => {
+    test.setTimeout(90_000)
+    await terminal(page)
+    await deployed(page)
+    let letGo = () => {}
+    const held = new Promise<void>((resolve) => { letGo = resolve })
+    await page.route(/\/session\/[^/]+\/transaction$/, async (route) => { await held; await route.fallback() })
+    const article = page.getByTestId('register-card').nth(1)
+    const name = (await page.getByTestId('register-card-name').nth(1).innerText()).trim()
+    await page.getByTestId('register-card').first().click()
+    await page.getByTestId('complete-sale').click()
+    await article.click()
+    await expect(page.getByTestId('articles-missed')).toContainText(name)
+    letGo()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15_000 })
+    await mark(page)
+    await page.clock.fastForward(1 * MINUTES)
+    await expect(page.getByTestId('new-build')).toBeVisible()
+    for (let i = 0; i < 2; i++) await page.clock.fastForward(4 * MINUTES)
+    await page.waitForTimeout(3_000)
+    expect(await document(page)).toBe('one document')
+    await page.clock.fastForward(6 * MINUTES)
+    await expect.poll(() => document(page).catch(() => 'on its way'), { timeout: 20_000 }).toBe('replaced')
+    await expect(page.getByTestId('articles-missed')).toContainText(name, { timeout: 15_000 })
+    // The next sale is done: the word about the one before goes, as on the page that went.
+    await page.getByTestId('register-card').first().click()
+    await expect(page.getByTestId('articles-missed')).toBeVisible()
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByTestId('articles-missed')).toHaveCount(0)
+  })
+
   test('two releases, and the way back to the first, which this tab took by itself before', async ({ page }) => {
     test.setTimeout(120_000)
     const served = { build: 'W' }
