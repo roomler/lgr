@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { forgetDevices, reconnect, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
-import { draftOf, gate, pay, send, until } from '../helpers/receipt-world'
+import { draftOf, gate, pay, send, TODAY, until } from '../helpers/receipt-world'
 import { orgYearNow, createTestAccount, createTestContact, createTestFiscalDevice } from '../helpers/factories'
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import {
@@ -869,7 +869,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
 
     const contact = await createTestContact(w.oid, { companyName: 'Клиент ООД', type: 'customer' } as any)
     const draft = await w.call('POST', '/invoices', {
-      type: 'invoice', direction: 'outgoing', contactId: String(contact._id), issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+      type: 'invoice', direction: 'outgoing', contactId: String(contact._id), issueDate: TODAY(), currency: 'EUR',
       lines: [{ productId: String(w.product._id), warehouseId: String(w.warehouse._id), description: 'Болт', quantity: 1, unit: 'бр.', unitPrice: 10, taxRate: 20, taxAmount: 2, lineTotal: 12 }],
       subtotal: 10, taxTotal: 2, total: 12, paymentMethod: 'cash',
     })
@@ -877,7 +877,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
     const id = String(draft.json.invoice.id)
     const [paid, receiptWrites] = await written(async () => {
       const sent = await w.call('POST', `/invoices/${id}/send`, {})
-      return sent.status === 409 ? sent : w.call('POST', `/invoices/${id}/payments`, { date: new Date().toISOString().slice(0, 10), amount: 12, method: 'cash' })
+      return sent.status === 409 ? sent : w.call('POST', `/invoices/${id}/payments`, { date: TODAY(), amount: 12, method: 'cash' })
     })
     expect(receiptWrites).toBe(0)
     expect(paid.status).toBe(409)

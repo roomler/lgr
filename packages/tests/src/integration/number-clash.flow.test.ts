@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse, createTestPerson } from '../helpers/factories'
+import { createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse, createTestPerson, orgTodayNow } from '../helpers/factories'
 import { tokenize } from 'services/biz/auth.service'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
@@ -103,8 +103,8 @@ describe('correcting a number issued twice (AC 51)', () => {
     expect(String(laterOf(earlier, later)._id)).toBe(String(later._id))
     // One day: the moment the number was issued decides, never the date's midnight. A site's raw row
     // without timestamps takes its id's moment.
-    const morning = { _id: new mongoose.Types.ObjectId(Math.floor((Date.now() - 3_600_000) / 1000).toString(16).padStart(8, '0') + '0000000000000000'), issueDate: new Date(new Date().toISOString().slice(0, 10)) }
-    const sentLater = { _id: oid(), issueDate: new Date(new Date().toISOString().slice(0, 10)), sentAt: new Date() }
+    const morning = { _id: new mongoose.Types.ObjectId(Math.floor((Date.now() - 3_600_000) / 1000).toString(16).padStart(8, '0') + '0000000000000000'), issueDate: new Date(orgTodayNow()) }
+    const sentLater = { _id: oid(), issueDate: new Date(orgTodayNow()), sentAt: new Date() }
     expect(String(laterOf(morning, sentLater)._id)).toBe(String(sentLater._id))
     expect(String(laterOf(sentLater, morning)._id)).toBe(String(sentLater._id))
 

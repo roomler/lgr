@@ -134,3 +134,5 @@ The restart that follows (FR-20.146: when, `restart_that_follows.rs`; made, `hel
 - ⚠ **The night's restart asks the helper, never in place** (`night_restart.rs#Decision::AskTheHelper`), at its own gate, once a night.
 - **The supervisor's own way back** (row 72) is marked at first sight and made at the gate. No way back leaves that state yet
   (`by_handover.rs#back` refuses), so it is held by tests alone.
+- ⚠ A test tells a new start of the API by the count of its starts, never by another process id: Windows gives an ended
+  process's id to the next (#1904).

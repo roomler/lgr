@@ -9,6 +9,8 @@ import {
   createTestProduct,
   createTestWarehouse,
   createTestStockLevel,
+  orgDayAfter,
+  orgTodayNow,
 } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { internalOrderController } from 'api/src/invoicing/controllers/internal-order.controller'
@@ -55,8 +57,8 @@ afterEach(async () => {
 }, 30_000)
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-const TODAY = new Date().toISOString().split('T')[0]
-const IN_TWO_WEEKS = new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]
+const TODAY = orgTodayNow()
+const IN_TWO_WEEKS = orgDayAfter(14)
 const idOf = (doc: any) => String(doc?.id || doc?._id)
 const str = (v: unknown) => String(v ?? '')
 

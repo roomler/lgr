@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, reconnect, type TillWorld } from '../helpers/till-world'
 import {
-  TODAY, clerkSession, draftOf, gate, pay, printIt, raw, receiptsOf, send, sessionOf, shown, until,
+  TODAY, clerkSession, dayOf, draftOf, gate, pay, printIt, raw, receiptsOf, send, sessionOf, shown, until,
 } from '../helpers/receipt-world'
 import { AuditLog, FiscalDevice, Invoice, POSSession } from 'db/models'
 import { paymentReceiptDocument, recordPayment, runReceiptSteps } from 'services/biz/cash-register/payment-receipt.service'
@@ -990,7 +990,6 @@ describe('a driver with no cancel (ruling 1)', () => {
 
 describe('a receipt is dated as it prints', () => {
     const yesterday = () => new Date(Date.now() - 36 * 3_600_000)
-    const days = (at: unknown) => new Date(at as string).toISOString().slice(0, 10)
     const agoWritten = () => {
       const at = yesterday()
       return { $set: { issueDate: at, dueDate: at, paidAt: at, 'payments.0.date': at } }
@@ -1013,9 +1012,9 @@ describe('a receipt is dated as it prints', () => {
 
       expect((await paying).status).toBe(200)
       const [receipt] = await receiptsOf(d.id)
-      expect(days(receipt.issueDate)).toBe(TODAY())
-      expect(days(receipt.payments[0].date)).toBe(TODAY())
-      expect(days((await raw(d.id)).payments[0].date)).toBe(TODAY())
+      expect(dayOf(receipt.issueDate)).toBe(TODAY())
+      expect(dayOf(receipt.payments[0].date)).toBe(TODAY())
+      expect(dayOf((await raw(d.id)).payments[0].date)).toBe(TODAY())
     })
 
     it('a keyed retry the next morning prints under that morning', async () => {
@@ -1030,8 +1029,8 @@ describe('a receipt is dated as it prints', () => {
 
       const after = await reread(r)
       expect(after.register.fiscal.state).toBe('printed')
-      expect(days(after.issueDate)).toBe(TODAY())
-      expect(days((await raw(d.id)).payments[0].date)).toBe(TODAY())
+      expect(dayOf(after.issueDate)).toBe(TODAY())
+      expect(dayOf((await raw(d.id)).payments[0].date)).toBe(TODAY())
     })
 
     it('one that cannot print keeps the date it had: nothing printed to date it', async () => {
@@ -1289,7 +1288,7 @@ describe('a receipt whose request died (ruling 6)', () => {
     const w = await tillWorld(app)
     const d = await onBank(w)
     const key = 'dead-keyed-retry-1'
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: new Date().toISOString().slice(0, 10), amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     const r = await dead(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber }, { key, hash })
     await w.sell(1)
 
@@ -1305,7 +1304,7 @@ describe('a receipt whose request died (ruling 6)', () => {
     const w = await tillWorld(app)
     const d = await onBank(w)
     const key = 'dead-keyed-retry-3'
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: new Date().toISOString().slice(0, 10), amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     const r = await dead(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber }, { key, hash })
     w.sim!.beforeCommand = (cmd) => { if (cmd === 0x71) throw new Error('no answer') }
 
@@ -1320,7 +1319,7 @@ describe('a receipt whose request died (ruling 6)', () => {
     const w = await tillWorld(app)
     const d = await onBank(w)
     const key = 'dead-keyed-retry-4'
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: new Date().toISOString().slice(0, 10), amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     const r = await dead(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber }, { key, hash })
     await getPrinter(w.deviceId).openFiscalReceipt('0001', 'Иван Петров', 'ED123456-0001-0000098')
 
@@ -1336,7 +1335,7 @@ describe('a receipt whose request died (ruling 6)', () => {
     const w = await tillWorld(app)
     const d = await onBank(w)
     const key = 'dead-keyed-retry-5'
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: new Date().toISOString().slice(0, 10), amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     await dead(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber - 1 }, { key, hash })
 
     expect((await pay(w, d.id, 24, 'cash', key)).json.code).toBe('receipt_in_doubt')
@@ -1363,7 +1362,7 @@ describe('a receipt whose request died (ruling 6)', () => {
     const w = await tillWorld(app)
     const d = await onBank(w)
     const key = 'dead-keyed-retry-2'
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: new Date().toISOString().slice(0, 10), amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     await dead(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber }, { key, hash })
 
     expect((await pay(w, d.id, 24, 'cash', key)).status).toBe(200)
@@ -1375,7 +1374,7 @@ describe('a receipt whose request died (ruling 6)', () => {
     const w = await tillWorld(app)
     const d = await onBank(w)
     const key = 'dead-keyed-retry-3'
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: new Date().toISOString().slice(0, 10), amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     const r = await dead(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber }, { key, hash, deviceNumber: 'ED654321' })
 
     const retry = await pay(w, d.id, 24, 'cash', key)

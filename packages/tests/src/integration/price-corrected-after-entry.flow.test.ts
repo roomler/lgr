@@ -9,7 +9,7 @@ import { getRepos } from 'services/context'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { createTestContact } from '../helpers/factories'
-import { TODAY, line } from '../helpers/receipt-world'
+import { TODAY, dayOf, line } from '../helpers/receipt-world'
 import { forgetDevices, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
 
 /**
@@ -192,12 +192,12 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
       ok(await r.correct([10, 3]))
       const [first, second] = await entries(w)
       expect([first.date, first.totalDebit, second.status, second.totalDebit, second.heldBack]).toEqual([long, 300, 'posted', 270, undefined])
-      expect(second.date.toISOString().slice(0, 10)).toBe(TODAY())
+      expect(dayOf(second.date)).toBe(TODAY())
       expect(second.postingKey).toBe(`corrected:${first._id}:1`)
       await closeMonth(w)
       const was = [await level(w), await account(w), (await entries(w)).length]
       const a = await r.correct([10, 5])
-      expect([a.status, a.json?.code, a.json?.day]).toEqual([409, 'edit_entry_closed', long.toISOString().slice(0, 10)])
+      expect([a.status, a.json?.code, a.json?.day]).toEqual([409, 'edit_entry_closed', dayOf(long)])
       expect([await level(w), await account(w), (await entries(w)).length]).toEqual(was)
       if (kind === 'bill') expect((await Invoice.findOne({ orgId: w.org._id }).lean<any>()).lines[0].unitPrice).toBe(3)
       // What moves no cost is taken.

@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import ExcelJS from 'exceljs'
 import { setupTestDB, teardownTestDB } from '../setup'
-import { createTestContact, createTestInvoice, createTestOrg, createTestStockMovement, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { createTestContact, createTestInvoice, createTestOrg, createTestStockMovement, createTestUser, createTestWarehouse, orgTodayNow } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
@@ -490,7 +490,7 @@ describe('C.4 / C.6 the trail is not overwritten, and every answer is redacted',
 
   // A conversion answers with the draft invoice it made, from another controller than the invoices': the same rule.
   describe('the draft a conversion answers with', () => {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = orgTodayNow()
     let warehouseId: string
     const ok = async (method: string, path: string, body?: unknown) => {
       const res = await call(method, path, tokens.admin, body)
