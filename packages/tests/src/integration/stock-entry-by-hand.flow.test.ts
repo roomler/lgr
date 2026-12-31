@@ -3,7 +3,7 @@ import type { Elysia } from 'elysia'
 import { AuditLog, FiscalPeriod, JournalEntry, PostingJob, StockMovement } from 'db/models'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
 import { deleteDraftEntry } from 'services/biz/accounting.service'
-import { heldEntries } from 'services/biz/postings/posting.service'
+import { heldEntries, runPosting } from 'services/biz/postings/posting.service'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { createTestWarehouse } from '../helpers/factories'
 import { forgetDevices, tillApp } from '../helpers/till-world'
@@ -59,6 +59,29 @@ it('a return between two of our warehouses books nothing, as a transfer does (#1
   expect(await seen(w)).toEqual([20, 20, 'p20'])
 })
 
+it('⚠ a return that booked nothing, edited: what it is worth now is booked, and a revert takes it back (#1881)', async () => {
+  // 10 at 2.00 in the first warehouse; the return as it was booked, then its edit.
+  const EDITS: Array<{ it: string; typed: number; between?: boolean; edit: (w: StockBooks, second: string) => Record<string, unknown>; ends: number }> = [
+    { it: 'in at 0, then its cost', typed: 0, edit: w => ({ lines: [{ productId: String(w.articles[0]._id), quantity: 5, unitCost: 2, totalCost: 10 }] }), ends: 30 },
+    { it: 'in at 0, its quantity', typed: 0, edit: w => ({ lines: [{ productId: String(w.articles[0]._id), quantity: 4, unitCost: 0, totalCost: 0 }] }), ends: 20 },
+    { it: 'between ours, then to the supplier', typed: 3, between: true, edit: () => ({ toWarehouseId: null }), ends: 10 },
+    { it: 'between ours, then from a customer', typed: 3, between: true, edit: () => ({ fromWarehouseId: null }), ends: 35 },
+  ]
+  for (const row of EDITS) {
+    const w = await stockBooks(app)
+    await byHand(w, 'receipt', one(10, 2))
+    const second = String((await createTestWarehouse(w.org._id, { name: 'Втори склад', code: 'W2' } as any))._id)
+    const id = await byHand(w, 'return', one(5, row.typed), row.between, row.between ? { toWarehouseId: second } : {})
+    expect([row.it, ...await both(w)]).toEqual([row.it, 20, 20])
+    ok(await w.call('PUT', `/warehouse/movement/${id}`, row.edit(w, second)))
+    // Booked by the edit itself, not by a run after it.
+    expect([row.it, await account(w), await shelf(w)]).toEqual([row.it, row.ends, row.ends])
+    ok(await revert(w, id))
+    expect([row.it, ...await both(w)]).toEqual([row.it, 20, 20])
+    await clean()
+  }
+})
+
 describe('the draft entry of received goods deleted by hand (#1885)', () => {
   it('⚠ corrected, the goods get it anew once, and the banner says so, in closed books too; deleted again it stays out', async () => {
     for (const kind of KINDS) for (const autoPost of [false, true]) for (const closed of [false, true]) {
@@ -82,6 +105,30 @@ describe('the draft entry of received goods deleted by hand (#1885)', () => {
       expect([await listed(w), await shelf(w), (await heldEntries(w.orgId)).held]).toEqual(['', 50, 0])
       ok(await r.undo())
       expect(await seen(w)).toEqual([0, 0, ''])
+      await clean()
+    }
+  }, 120_000)
+
+  it('⚠ deleted twice it stays out at 0 and back at a price, and where there are no posting jobs (a test copy)', async () => {
+    for (const kind of KINDS) for (const autoPost of [false, true]) for (const jobs of [true, false]) {
+      const w = await stockBooks(app, { autoPost })
+      const r = await receive(w, kind, one(100, 3))
+      await settle(w)
+      await issue(w, false, one(40, 9))
+      await receive(w, 'bill', one(60, 2))
+      await settle(w)
+      if (autoPost) await JournalEntry.updateMany({ orgId: w.org._id, sourceId: r.movementId }, { $set: { status: 'draft' } })
+      if (!jobs) await PostingJob.deleteMany({ orgId: w.org._id })
+      await deleteEntry(w)
+      ok(await r.correct(one(100, 1.5)))
+      expect(await deleteDraftEntry(w.orgId, String((await entries(w)).find(e => e.heldBack)._id))).toBe(true)
+      const n = (await entries(w)).length
+      for (const price of [0, 4]) ok(await r.correct(one(100, price)))
+      await settle(w)
+      expect([kind, autoPost, jobs, (await entries(w)).length]).toEqual([kind, autoPost, jobs, n])
+      ok(await r.undo())
+      const [books, goods] = await both(w)
+      expect([kind, autoPost, jobs, books]).toEqual([kind, autoPost, jobs, goods])
       await clean()
     }
   }, 120_000)
@@ -155,6 +202,21 @@ describe('goods whose entry is still owed (#1885)', () => {
       const again = (await entries(w)).map(e => e.entryNumber)
       expect(again.slice(0, 3)).toEqual(names.slice(0, 3))
       expect(audited.map(a => a.entityName).sort()).toEqual([...names, again[3]].sort())
+      await clean()
+    }
+  })
+
+  it('⚠ taken back while its own posting waits for its next try: both are made, and come to what the shelf says', async () => {
+    for (const kind of KINDS) {
+      const w = await stockBooks(app)
+      const r = await receive(w, kind, one(100, 3))
+      await issue(w, false, one(40, 9))
+      await receive(w, 'bill', one(60, 2))
+      ok(await r.undo())
+      // The void's posting first: the goods' own failed once, and waits for its next try.
+      for (const j of await PostingJob.find({ orgId: w.org._id, movementId: { $ne: r.movementId } }).sort({ _id: 1 }).lean<any[]>()) await runPosting(w.orgId, j.postingKey, { force: true })
+      expect([kind, await account(w), await shelf(w)]).toEqual([kind, 50, 50])
+      expect([kind, ...await both(w)]).toEqual([kind, 50, 50])
       await clean()
     }
   })

@@ -863,6 +863,10 @@ was changed.
   (`made_again`), which says that a second delete keeps it out, and the goods with it.
 - **Goods owed an entry, corrected, then reverted** made four entries, two of them in the audit log; now all four are. They stay
   four: each says what happened on its day.
+- **Also right by the shelf now**: a customer's credit note is booked at what the shelf took (it read the average after the goods, the
+  purchase price, or nothing); a supplier's credit note for goods that lie at 0 books nothing; free goods part sold, then taken back.
+- **A return that booked nothing can be edited**, and what it is worth then is booked with the edit.
+- **Not solved** (older): goods corrected in price while they were back at the supplier, then taken back; the sale of goods at cost 0.
 - **Not changed**: a return by hand goes onto the shelf at the cost a person typed, and so moves the average; a credit note's goods
   come back at what they left at.
 - Tests: `integration/stock-entry-by-hand.flow.test.ts`, with random orders of all of it (`STOCK_RUNS`, `STOCK_SEED`).

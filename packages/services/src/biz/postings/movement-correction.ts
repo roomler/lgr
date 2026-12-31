@@ -70,14 +70,15 @@ export async function receiptBooksOf(orgId: string, movement: IStockMovement, se
   if (entry?.status === 'voided') return null
   const job = entry ? null : await PostingJob.findOne({ orgId, postingKey }, { state: 1, journalEntryId: 1 }, inIt ?? {}).lean().exec()
   const owed = !!job && job.state !== 'done'
-  // Named, and not there: a draft deleted by hand (only a draft can be).
-  const deleted = !entry && !owed && !!(movement.journalEntryId || job?.journalEntryId)
+  // Named by its movement, and not there: a draft deleted by hand (only a draft can be). Named by its job alone: deleted twice
+  // (`deleteDraftEntry`), and out for good, at 0 and back at a price too.
+  const deleted = !entry && !owed && !!movement.journalEntryId
   const set = stockAccountsOf(settings)
   const own = new Date(entry?.date ?? movement.date ?? new Date())
   if (!entry && !owed && !deleted) {
     // Its posting ran and made none: it came in at nothing, or before there were accounts, and then it is in no book.
     if (!job) return null
-    if (Math.abs(linesWorth(movement) + await correctedBeyond(orgId, String(movement.id), session)) >= 0.005) {
+    if (job.journalEntryId || Math.abs(linesWorth(movement) + await correctedBeyond(orgId, String(movement.id), session)) >= 0.005) {
       return set && { entry: null, owed, deleted, out: true, accounts: set, date: own, status: 'draft' }
     }
   }
