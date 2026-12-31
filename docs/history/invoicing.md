@@ -83,7 +83,7 @@ Invoice `type: 'offer'`, at `/invoicing/offer` (list, `/new`, `/:id/edit`): the 
   Issued it is `sent` with `amountDue = total`, which is exactly what a receivable reader counts. Every
   reader of money or stock leaves the quotes out: stock booking (`movesNoStock`), the journal handler,
   the fenced import, `/payments` (422 `quote_takes_no_payment`), `getInvoiceSummary` (when no type is
-  named), both agings, the contact form's balance, `/stats/contact`, `checkOverdueInvoices`, and the
+  named), both agings, the contact form's balance, `/stats/contact`, and the
   contact ledger's TOTALS (its rows list them). Until this, every issued proforma never converted counted
   as owed on the dashboard and in the aging. A new reader of outgoing `sent` documents must do the same.
 - **Access** rides on the `proforma` feature (`config/access/partition.ts`): the quotes are one kind, so
@@ -1210,10 +1210,11 @@ Owner: in regal-sf the sales list filtered 15.12–15.12 did not show INV-200013
 It was converted from a proforma, and `convertQuote` stamped `issueDate` with the moment (13:47 UTC), past the bound
 the list read `to` as: `new Date('2026-12-15')`, the day's first instant. "To date should always have 23:59:59.999."
 
-- ⚠ **A `to` date bounds the whole day: `local-day.ts#endOfDate`** (a calendar date runs to its 23:59:59.999 UTC,
-  a timestamp bounds where it says). Every list read through it: the documents list, its totals strip and exports,
-  the product ledger's sales, the journal, the stock movements. A till document's list keeps `localDayWindow`, the org's
-  day. Never `$lte: new Date(endDate)` in a new filter.
+- ⚠ **A period over a document's date is `local-day.ts#documentDayWindow(from, to, zone)`**, the org's days, both whole
+  (#1919): the documents list, its tiles and exports, the till's journal, the accounting journal, the stock movements and,
+  through `periodRange`, their reports, so a list's total and the report's agree. In a pipeline the day of a row is
+  `documentDayExpr`. Never `$lte: new Date(endDate)`, nor UTC days, in a new filter: a sale rung at 00:10 fell in the
+  month before. `endOfDate` is for a date that is always a stored day (a delivery's).
 - ⚠ **A document the server makes keeps its `issueDate` as a day** (`org-day.ts#orgToday`: the org's calendar day as
   00:00 UTC, as the forms send it), never `new Date()`: a quote's conversion, an invoice from a reservation, a number
   clash's drafts, a supplier order from products or from an internal order. Migration `0032-issue-date-is-a-day`
@@ -1760,3 +1761,32 @@ A shop entered 3,200 pieces at a price below zero, a slip of a sign, and sold 1,
   UTC day, and a save moved them to it. They load through `useOrgDay().dayOf`.
 - Nothing stored changes. Tests: `integration/shop-day.flow.test.ts`, `unit/org-day-forms.test.ts`,
   `unit/local-day.test.ts`, `unit/kept-movement.test.ts`.
+
+## A draft invoice's date, and the attach to a sale, by the shop's day (2026-12-31, #1919)
+
+- **An edit of a draft made from a till sale** could move it before the sale: only the making checked the date. The edit
+  asks the same (`checkInvoiceForCashSaleEdit`) and refuses in the same words, before anything is saved. A draft that
+  already stood before its sale is refused too when the page sends its date again, until the date is put right.
+- **The attach to a sale** (`cashSaleCandidates`, `attachInvoiceToCashSale`) took the day in Bulgarian time for every
+  org: it takes the org's zone. A sale that keeps a stored day is of that day in every zone (`documentDayWindow`).
+- **A stored document's due date** had no test of its own: a form that loaded it from the issue date passed them all.
+- Nothing stored changes. Tests: `integration/shop-day.flow.test.ts`, `unit/open-document-dates.test.ts`. The prints:
+  [reporting](reporting.md).
+
+## A period takes the shop's days on a list, its export, its tiles and its report (2026-12-31, #1919)
+
+- **Found** by the search of #1910: the documents list (but for a till document's own list), its tiles and its exports, the
+  accounting journal and the stock movements bounded a period by UTC days, their reports by the org's (#1452). What was
+  rung or booked from 00:00 to 02:00 in Sofia (03:00 in summer) on the 1st was in the report's month and in the list's
+  month before, so their totals differed.
+- **One window**, `documentDayWindow`: the documents whose `documentDay` lies in the period, a stored day by itself and a
+  moment by the org's clock. At and east of UTC it is a plain range; west of UTC (#1457) it opens at the first stored
+  day and leaves out what of the range is of another day (`$not`, `$ne`; the repositories' translator passes `$not` on). It
+  stays one range on the date, so the same index serves it and no document outside the period is read.
+- **The same rule** in: the journal's "another month"; the books' side of a bank reconciliation, to the end of the org's
+  day; a goods group's average, by the day of the org that booked each entry; the plan of a file's delete; the digest's
+  last restore test; the articles' export, whose last purchase is a movement's moment where no bill names the supplier.
+- `checkOverdueInvoices` had no caller and marked a document overdue on its due day itself: removed.
+- Nothing stored changes. Tests: `integration/shop-day-filters.flow.test.ts` (23:50, 00:10, 01:59 and a stored day at both
+  ends of a month and of a year, in Sofia, Berlin and New York, and the plans of the reads), `unit/local-day.test.ts`.
+  `SERVER_TZ=Europe/Sofia` runs the `shop-day*` files as a shop's own server does, in the PC's zone.

@@ -13,6 +13,7 @@
 /** Bulgarian local time: the zone Наредба Н-18 and the fiscal devices keep. */
 export const BULGARIAN_TIME_ZONE = 'Europe/Sofia'
 
+const DAY_MS = 86_400_000
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
 
 export function isDateOnly(value: unknown): value is string {
@@ -95,7 +96,41 @@ export function calendarDate(at: Date | string | number, timeZone: string = BULG
 export function documentDay(value: Date | string | number | null | undefined, timeZone: string): string {
   if (value === null || value === undefined || value === '') return ''
   const at = new Date(value)
-  return at.getTime() % 86_400_000 === 0 ? at.toISOString().slice(0, 10) : localDayOf(at, timeZone)
+  return at.getTime() % DAY_MS === 0 ? at.toISOString().slice(0, 10) : localDayOf(at, timeZone)
+}
+
+/** A filter of a stored date by days: `documentDayWindow`. `$ne` and `$not` only west of UTC. */
+export interface DocumentDayWindow { $gte?: Date; $lte?: Date; $ne?: Date; $not?: { $gt: Date; $lt: Date } }
+
+/**
+ * A filter `from` a day `to` a day over a date a document keeps either way (`documentDay`), both days whole, either end optional:
+ * exactly the documents whose `documentDay` in `timeZone` lies within them (#1919). Null when neither end is given.
+ *
+ * At and east of UTC that is the days as the zone's clock has them (`localDayWindow`): 00:00 UTC of a day lies inside it. West of
+ * UTC it lies in the evening before (#1457), so the window opens at the first day's stored date, leaves out the moments between it
+ * and that day's own midnight, and leaves out the stored date of the day after the last. One range on the field either way, so an
+ * index that ends in it bounds the read. A value that is a full timestamp bounds where it says.
+ */
+export function documentDayWindow(from: unknown, to: unknown, timeZone: string): DocumentDayWindow | null {
+  const w: DocumentDayWindow = {}
+  if (isDateOnly(from)) {
+    const stored = new Date(`${from}T00:00:00.000Z`)
+    const start = localDayStart(from, timeZone)
+    w.$gte = start < stored ? start : stored
+    if (start > stored) w.$not = { $gt: stored, $lt: start }
+  } else if (from) w.$gte = new Date(from as string)
+  if (isDateOnly(to)) {
+    w.$lte = localDayEnd(to, timeZone)
+    const next = new Date(Date.parse(`${to}T00:00:00.000Z`) + DAY_MS)
+    if (next <= w.$lte) w.$ne = next
+  } else if (to) w.$lte = new Date(to as string)
+  return Object.keys(w).length ? w : null
+}
+
+/** `documentDay` inside a Mongo pipeline or `$expr`: the day (or the month, by `format`) the date at `path` names in `timeZone`. */
+export function documentDayExpr(path: string, timeZone: string, format = '%Y-%m-%d') {
+  const isStoredDay = { $eq: [{ $mod: [{ $toLong: path }, DAY_MS] }, 0] }
+  return { $dateToString: { date: path, format, timezone: { $cond: [isStoredDay, 'UTC', timeZone] } } }
 }
 
 /** The last millisecond of `date` (`YYYY-MM-DD`) in `timeZone`. */

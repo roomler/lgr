@@ -176,6 +176,16 @@ describe('backup status reader (FR-13.6)', () => {
     expect(b.healthy).toBe(false)
   })
 
+  it('the last restore test is dated by the org\'s day, passed or failed (#1919)', async () => {
+    const org = await orgWithBackups(true)
+    for (const [result, at, day] of [['pass', '2026-07-14T21:30:00.000Z', '15.07.2026'], ['fail', '2026-12-30T22:30:00.000Z', '31.12.2026']] as const) {
+      writeReport({ detail: { lastRestore: { result, at } } })
+      const html = renderDigestHtml(await buildDailyDigest(String(org._id as Types.ObjectId), DAY))
+      const line = /Последен тест за възстановяване:(.*?)<\/div>/.exec(html)?.[1] ?? ''
+      expect({ result, dates: line.match(/\d{2}\.\d{2}\.\d{4}/g) }).toEqual({ result, dates: [day] })
+    }
+  })
+
   it('a report with no restore test yet leaves lastRestore unset', async () => {
     writeReport({ detail: { lastRestore: null } })
     const b = await readBackupStatus()

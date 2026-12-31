@@ -14,7 +14,7 @@
  * The journal is mounted at `/invoicing/cash-sales`, for the till and the back office alike (D-10).
  */
 import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
-import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
+import { documentDayWindow, BULGARIAN_TIME_ZONE, type DocumentDayWindow } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { numberOfDeviceLeft, slipDevicesOf, type SlipDevice } from './by-hand-device.js'
 import { whyNotByHand, mayTakeBackByHand } from './by-hand.js'
@@ -187,8 +187,8 @@ export function originOf(doc: any): JournalOrigin {
   return 'backoffice'
 }
 
-function windowOf(q: JournalQuery): { $gte?: Date; $lte?: Date } | null {
-  return localDayWindow(q.dateFrom, q.dateTo, q.timeZone || BULGARIAN_TIME_ZONE)
+function windowOf(q: JournalQuery): DocumentDayWindow | null {
+  return documentDayWindow(q.dateFrom, q.dateTo, q.timeZone || BULGARIAN_TIME_ZONE)
 }
 
 /**

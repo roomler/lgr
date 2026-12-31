@@ -16,7 +16,7 @@ import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-li
 import { heldOn, notBeingVoided } from './invoice-payment.js'
 import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
-import { calendarDate, documentDay, localDayEnd, localDayOf, localDayStart } from './local-day.js'
+import { calendarDate, documentDay, documentDayWindow } from './local-day.js'
 import { orgTimeZone } from './org-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import { roundMoney } from 'config/pos-totals'
@@ -25,14 +25,6 @@ import { documentRoundsLines } from 'config/line-rounding'
 import { documentRate } from 'config/document-rate'
 
 const { Types } = mongoose
-
-/**
- * The Bulgarian day a document belongs to, for matching an invoice to the cash sale of its day.
- * Not `isoDay` (the UTC date): a till sale keeps the moment it was rung, and one rung between 00:00
- * and 02:00/03:00 in Sofia has the day before as its UTC date — so its invoice, dated that Sofia day,
- * never found it. A date-only document (00:00 UTC) is the same day either way.
- */
-const saleDay = (d: Date | string | undefined | null): string => (d ? localDayOf(d) : '')
 
 /**
  * „Фактура към касова продажба" — an invoice issued for a cash sale (#171, #203).
@@ -706,10 +698,8 @@ export async function createInvoiceForCashSale(
     if (!input.contactId) throw new CashSaleInvoiceError(422, 'contact_required', 'Choose the customer the invoice is for')
     const contact: any = await loadNewParty(orgId, input.contactId, (r) => r ? new CashSaleInvoiceError(422, r.code, r.message, r) : new CashSaleInvoiceError(404, 'contact_not_found', 'Customer not found'))
     if (contact.type === 'supplier') throw new CashSaleInvoiceError(422, 'contact_not_customer', 'The contact is a supplier only — choose a customer')
-    const zone = await orgTimeZone(orgId), soldOn = documentDay(cs.issueDate, zone) // #1910: the org's days, never the UTC ones
-    if (input.issueDate && documentDay(input.issueDate, zone) < soldOn) {
-      throw new CashSaleInvoiceError(422, 'issue_date_before_sale', `The invoice cannot be dated before the sale (${soldOn})`)
-    }
+    const zone = await orgTimeZone(orgId)
+    assertNotBeforeSale(input.issueDate, cs.issueDate, zone)
 
     const others = await liveInvoicesOf(orgId, cashSaleId)
     const wanted = requestedQuantities(cs, stateOf(cs, others), others.length > 0, input)
@@ -803,6 +793,12 @@ export async function createInvoiceForCashSale(
 
 // ── Editing ──────────────────────────────────────────────────────────────────────────────────
 
+/** An invoice is not dated before its sale by the org's days, at its making (#1910) or by an edit of its draft (#1919). */
+function assertNotBeforeSale(issueDate: Date | string | undefined, soldAt: Date | string, zone: string): void {
+  const soldOn = documentDay(soldAt, zone)
+  if (issueDate && documentDay(issueDate, zone) < soldOn) throw new CashSaleInvoiceError(422, 'issue_date_before_sale', `The invoice cannot be dated before the sale (${soldOn})`)
+}
+
 /** Fields of an invoice for a cash sale that no edit may change: they are the cash sale's. */
 const FIXED_FIELDS = [
   'cashSaleRef', 'stockSource', 'taxEventDate', 'currency', 'exchangeRate', 'payments', 'amountPaid', 'amountDue',
@@ -814,10 +810,10 @@ const FIXED_FIELDS = [
  * Check a `PUT` to an invoice issued for a cash sale and return what it may set.
  *
  * An issued one keeps its lines and dates: correcting it is a credit or debit note, or a void and
- * a new invoice. A draft may drop lines, or invoice less of one, when the sale names no customer;
- * the amounts are recomputed from the cash sale whatever the request sent. The customer and the
- * free text can always change. Mutates `body` (drops what is fixed); returns the server-built
- * lines and totals to set, or throws.
+ * a new invoice. A draft's date is never before the sale's day; it may drop lines, or invoice less
+ * of one, when the sale names no customer; the amounts are recomputed from the cash sale whatever
+ * the request sent. The customer and the free text can always change. Mutates `body` (drops what is
+ * fixed); returns the server-built lines and totals to set, or throws.
  */
 export async function checkInvoiceForCashSaleEdit(orgId: string, existing: any, body: Record<string, any>): Promise<Record<string, any>> {
   for (const f of FIXED_FIELDS) delete body[f]
@@ -835,9 +831,9 @@ export async function checkInvoiceForCashSaleEdit(orgId: string, existing: any, 
     }
     return {}
   }
-  if (body.lines === undefined) return {}
-
   const cs: any = await Invoice.findOne({ _id: existing.cashSaleRef?.cashSaleId, orgId } as any).lean().exec()
+  assertNotBeforeSale(body.issueDate, cs?.issueDate ?? existing.cashSaleRef?.issueDate, await orgTimeZone(orgId))
+  if (body.lines === undefined) return {}
   if (!cs) throw new CashSaleInvoiceError(409, 'cash_sale_missing', 'The cash sale this invoice is for no longer exists')
   const others = (await liveInvoicesOf(orgId, idOf(cs._id))).filter(d => idOf(d._id) !== idOf(existing._id))
   const state = stateOf(cs, others)
@@ -1116,13 +1112,14 @@ export interface CashSaleCandidates {
 export async function cashSaleCandidates(orgId: string, invoiceId: string): Promise<CashSaleCandidates> {
   const inv: any = await Invoice.findOne({ _id: invoiceId, orgId } as any).lean().exec()
   if (!inv) throw new CashSaleInvoiceError(404, 'not_found', 'Invoice not found')
-  const day = saleDay(inv.issueDate)
+  const zone = await orgTimeZone(orgId)
+  const day = documentDay(inv.issueDate, zone)
   const why = attachRefusal(inv) ?? ((await postedToLedger(orgId, inv)) ? IN_LEDGER(inv) : null)
   if (why) return { eligible: false, code: why.code, reason: why.message, day, considered: 0, candidates: [] }
 
-  // The Bulgarian day, start to end: a till sale rung after midnight in Sofia is that day's.
+  // The sales of the org's day, by the moment one was rung or by the stored day it keeps (#1919).
   const sales: any[] = await Invoice.find(
-    { orgId, type: 'cash_sale', status: 'paid', issueDate: { $gte: localDayStart(day), $lte: localDayEnd(day) } } as any,
+    { orgId, type: 'cash_sale', status: 'paid', issueDate: documentDayWindow(day, day, zone) } as any,
   ).sort({ issueDate: 1, _id: 1 }).limit(500).lean().exec()
   const live: any[] = sales.length
     ? await Invoice.find(
@@ -1199,9 +1196,11 @@ export async function attachInvoiceToCashSale(orgId: string, actor: Actor, invoi
   }
   // Its marker already names this till day, which the check above held it to. PlusMinus issues an
   // invoice days after the ticket it is for, and that is not the day being guessed here.
-  if (!tillMarker && saleDay(inv.issueDate) !== saleDay(cs.issueDate)) {
+  const zone = await orgTimeZone(orgId)
+  const [invoiceDay, saleDay] = [documentDay(inv.issueDate, zone), documentDay(cs.issueDate, zone)]
+  if (!tillMarker && invoiceDay !== saleDay) {
     throw new CashSaleInvoiceError(422, 'different_day',
-      `${inv.invoiceNumber} is dated ${saleDay(inv.issueDate)} and ${cs.invoiceNumber} ${saleDay(cs.issueDate)} — an invoice attaches to the cash sale of its own day`)
+      `${inv.invoiceNumber} is dated ${invoiceDay} and ${cs.invoiceNumber} ${saleDay} — an invoice attaches to the cash sale of its own day`)
   }
   if (cs.contactId && idOf(cs.contactId) !== idOf(inv.contactId)) {
     throw new CashSaleInvoiceError(422, 'contact_mismatch', `${cs.invoiceNumber} is a sale to another customer`)

@@ -348,7 +348,7 @@ describe('the grid\'s filters read their own index, never the whole org', () => 
       [{}, 'orgId_1_date_-1'],
     ]
     for (const [query, index] of cases) {
-      const plan = winningOf(await JournalEntry.find(journalListFilter(w.orgId, query)).sort({ date: -1 }).limit(10).explain('queryPlanner'))
+      const plan = winningOf(await JournalEntry.find(journalListFilter(w.orgId, query, 'Europe/Sofia')).sort({ date: -1 }).limit(10).explain('queryPlanner'))
       expect({ query, collscan: plan.stages.includes('COLLSCAN'), index: plan.indexes }).toEqual({ query, collscan: false, index: [index] })
     }
   })
@@ -363,7 +363,7 @@ describe('the grid\'s filters read their own index, never the whole org', () => 
     for (const [query, index] of cases) {
       // `countDocuments` is this aggregation.
       // An aggregation is not cast against the schema: the org as an ObjectId, as `countDocuments` casts it.
-      const filter = { ...journalListFilter(w.orgId, query), orgId: w.org._id }
+      const filter = { ...journalListFilter(w.orgId, query, 'Europe/Sofia'), orgId: w.org._id }
       const plan = winningOf(await JournalEntry.aggregate([{ $match: filter }, { $group: { _id: 1, n: { $sum: 1 } } }]).explain('queryPlanner'))
       expect({ query, collscan: plan.stages.includes('COLLSCAN'), index: plan.indexes }).toEqual({ query, collscan: false, index: [index] })
     }

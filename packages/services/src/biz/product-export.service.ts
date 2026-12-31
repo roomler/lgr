@@ -14,7 +14,7 @@ import { exportI18n } from 'reporting/i18n'
 import { generateReportPdf, type ReportPdfColumn, type ReportPdfOptions } from 'reporting/pdf/report.pdf'
 import { getRepos } from '../context.js'
 import { can, grantOf, type AccessCaller } from './access/evaluate.js'
-import { orgDayName } from './org-day.js'
+import { orgDayName, orgTimeZone } from './org-day.js'
 import { getOrgLogoDataUri } from './org-logo.service.js'
 import { cellOf, loadSideData, productFieldsFor, warehouseNamesOf, type CellContext } from './product-export-cells.js'
 import { exportRowIds, type ExportRowsRefusal, type ProductExportInput } from './product-export-rows.js'
@@ -163,6 +163,7 @@ export async function prepareProductExport(
     yes: labels.yes?.trim() || 'Yes',
     no: labels.no?.trim() || 'No',
     warehouseNames: keys.has('stockByWarehouse') ? await warehouseNamesOf(orgId) : new Map(),
+    zone: await orgTimeZone(orgId),
   }
   const select = productFieldsFor(columns)
   const batchSize = Math.max(1, opts.batchSize ?? BATCH_SIZE)
@@ -207,7 +208,7 @@ export async function productExportPdfOptions(
   req: ProductExportInput,
   user: AccessCaller | null | undefined,
   opts: ProductExportOptions = {},
-): Promise<{ refusal: ProductExportRefusal } | { options: ReportPdfOptions }> {
+): Promise<{ refusal: ProductExportRefusal } | { options: ReportPdfOptions & { generated: string } }> {
   const prepared = await prepareProductExport(orgId, { ...req, format: 'pdf' }, user, opts)
   if ('refusal' in prepared) return prepared
   const labels = req.labels ?? {}
@@ -223,6 +224,7 @@ export async function productExportPdfOptions(
       orgName: org.name,
       columns,
       rows,
+      generated: await orgDayName(orgId),
       locale: prepared.locale,
       logo: (await getOrgLogoDataUri(orgId)) ?? org.logo,
       labels: {

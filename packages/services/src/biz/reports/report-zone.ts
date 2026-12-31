@@ -15,7 +15,7 @@
  * so a till's sales from 00:00 to 02:00 Sofia time (03:00 in summer) fell on the day before, and once the period was
  * the org's day, a "today" report would have missed the sales of its first two hours.
  */
-import { isDateOnly, knownTimeZone, localDayEnd, localDayOf, localDayStart } from '../local-day.js'
+import { documentDayWindow, type DocumentDayWindow, isDateOnly, knownTimeZone, localDayEnd, localDayOf, localDayStart } from '../local-day.js'
 import { orgTimeZone } from '../org-day.js'
 import type { ReportHandlerContext } from '../report-registry.types.js'
 
@@ -32,11 +32,13 @@ export function periodBounds(period: { from?: unknown; to?: unknown } | undefine
   }
 }
 
-/** A Mongo range of `periodBounds`, or null when neither end bounds anything. */
-export function periodRange(period: { from?: unknown; to?: unknown } | undefined, zone: string): { $gte?: Date; $lte?: Date } | null {
-  const { from, to } = periodBounds(period, zone)
-  if (!from && !to) return null
-  return { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) }
+/**
+ * A period as the filter of a date a document keeps either way, or null when neither end bounds anything: the same window as the
+ * lists and their exports (`documentDayWindow`), so a list's total and the report's agree, west of UTC too (#1919). The handlers
+ * that read `periodBounds` still take a stored day there for the day before (#1457).
+ */
+export function periodRange(period: { from?: unknown; to?: unknown } | undefined, zone: string): DocumentDayWindow | null {
+  return documentDayWindow(isDateOnly(period?.from) ? period.from : undefined, isDateOnly(period?.to) ? period.to : undefined, zone)
 }
 
 /** The calendar day (`YYYY-MM-DD`) a stored date falls on in `zone`; '' for none. */

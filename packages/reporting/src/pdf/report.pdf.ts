@@ -14,7 +14,7 @@
 
 import { fullPrecision } from 'config/pos-totals'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
-import { markdownToPdf, escHtml as esc, flattenHtml } from './base.pdf.js'
+import { markdownToPdf, escHtml as esc, flattenHtml, fmtDate } from './base.pdf.js'
 import {
   HOUSE_CSS,
   HOUSE_MARGIN,
@@ -52,6 +52,8 @@ export interface ReportPdfOptions {
   totals?: Record<string, number>
   totalsLabel?: string
   period?: { from?: string; to?: string }
+  /** The organisation's today, `YYYY-MM-DD` (`org-day.ts#orgDayName`); the UTC day when nobody says. */
+  generated?: string
   locale?: string
   /** The org's letterhead logo; falls back to the bundled asset. */
   logo?: unknown
@@ -110,13 +112,6 @@ function qty(n: unknown): string {
   return formatQtyText(n)
 }
 
-function day(v: unknown): string {
-  if (!v) return ''
-  const d = v instanceof Date ? v : new Date(String(v))
-  if (Number.isNaN(d.getTime())) return ''
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`
-}
-
 function format(value: unknown, type: ReportCellType | undefined, locale?: string): string {
   switch (type) {
     case 'money': return money(value, locale)
@@ -124,7 +119,7 @@ function format(value: unknown, type: ReportCellType | undefined, locale?: strin
     case 'quantity': return qty(value)
     case 'int': return value === null || value === undefined || value === '' ? '' : String(Math.round(Number(value) || 0))
     case 'percent': return value === null || value === undefined || value === '' ? '' : `${qty(value)}%`
-    case 'date': return day(value)
+    case 'date': return fmtDate(value as Date | string)
     default: return String(value ?? '')
   }
 }
@@ -259,7 +254,7 @@ export function buildReportHtml(opts: ReportPdfOptions): { html: string; css: st
 
   const metaRows = buildMetaRows([
     periodText(opts.period) ? { label: L.period || 'Period', value: periodText(opts.period) } : null,
-    { label: L.generated || 'Generated', value: day(new Date()) },
+    { label: L.generated || 'Generated', value: fmtDate(opts.generated || new Date()) },
     { label: L.rows || 'Rows', value: opts.rows.length },
     ...(opts.extraMeta || []),
   ])
@@ -318,7 +313,7 @@ export function buildReportHtml(opts: ReportPdfOptions): { html: string; css: st
   }
 }
 
-export async function generateReportPdf(opts: ReportPdfOptions): Promise<Buffer<ArrayBuffer> | undefined> {
+export async function generateReportPdf(opts: ReportPdfOptions & { generated: string }): Promise<Buffer<ArrayBuffer> | undefined> {
   const { html, css, landscape } = buildReportHtml(opts)
   const footText = opts.footerText || `${opts.orgName} · ${opts.title}`
 

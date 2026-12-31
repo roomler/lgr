@@ -8,8 +8,7 @@ import { DOCUMENT_CONFIGS, statusLine } from '../../../web/src/modules/invoicing
 /**
  * A document form's status stepper (`parts/status.ts`, `configs.ts#statusLine`) marks the step whose `match` holds the
  * document's status, and names a status on no step as itself (#1270). `overdue` is an issued document past its due date: the server reads it as
- * issued everywhere, and `checkOverdueInvoices` (`services/biz/invoicing.service.ts`, no caller today) would set it on
- * a sent or partially paid document of any type but a quote. Until 2026-12-10 no step matched it, so an overdue
+ * issued everywhere, on a document of any type but a quote; only seeded and imported documents carry it. Until 2026-12-10 no step matched it, so an overdue
  * invoice, note or bill read as a draft on its own form.
  */
 const quotes: readonly string[] = QUOTE_TYPES

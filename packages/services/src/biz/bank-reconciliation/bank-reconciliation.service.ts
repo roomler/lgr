@@ -1,6 +1,7 @@
 import { mongoose } from 'db/connection'
 import { BankAccount, BankReconciliation, JournalEntry, POSTED_BOOKS } from 'db/models'
-import { orgToday } from '../org-day.js'
+import { documentDayWindow, type DocumentDayWindow } from '../local-day.js'
+import { orgTimeZone, orgToday } from '../org-day.js'
 import type { StatementLine } from './statement-csv.js'
 
 /**
@@ -28,7 +29,6 @@ export class ReconciliationError extends Error {
 const cents = (n: number) => Math.round(n * 100)
 const round2 = (n: number) => Math.round(n * 100) / 100
 const ymd = (d: Date | string) => new Date(d).toISOString().slice(0, 10)
-const endOfDay = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59, 999))
 const signed = (item: { amount: number; type?: string }) => (item.type === 'withdrawal' ? -Math.abs(item.amount) : Math.abs(item.amount))
 const oid = (id: unknown) => (mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(String(id)) : null)
 
@@ -60,9 +60,9 @@ async function draftOf(orgId: string, bankAccountId: string, create: { statement
 interface LedgerLine { id: string; journalEntryId: string; line: number; date: Date; description: string; reference?: string; amount: number }
 
 /** Every posted journal line on the ledger account up to the date: what the book balance is the sum of. */
-async function ledgerLines(orgId: string, glAccountId: unknown, until: Date): Promise<LedgerLine[]> {
+async function ledgerLines(orgId: string, glAccountId: unknown, until: DocumentDayWindow | null): Promise<LedgerLine[]> {
   const entries: any[] = await JournalEntry.find(
-    { orgId, ...POSTED_BOOKS, date: { $lte: until }, 'lines.accountId': glAccountId },
+    { orgId, ...POSTED_BOOKS, date: until, 'lines.accountId': glAccountId },
     { entryNumber: 1, date: 1, description: 1, reference: 1, lines: 1 },
   ).sort({ date: 1, entryNumber: 1 }).lean().exec()
   const out: LedgerLine[] = []
@@ -101,7 +101,8 @@ export interface ReconciliationView {
 export async function reconciliationView(orgId: string, bankAccountId: string, date?: unknown): Promise<ReconciliationView> {
   const bank = await bankAccountOf(orgId, bankAccountId)
   const draft: any = await draftOf(orgId, bankAccountId)
-  const until = endOfDay(await dayOf(orgId, date))
+  // To the end of the org's day (#1919): an entry booked from a till's sale of 00:10 is the next day's.
+  const until = documentDayWindow(undefined, ymd(await dayOf(orgId, date)), await orgTimeZone(orgId))
   const lines = await ledgerLines(orgId, bank.accountId, until)
   const settled = await settledLedger(orgId, bankAccountId)
   const inDraft = matchedLedgerOf(draft)

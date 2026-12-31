@@ -3,6 +3,8 @@ import { Account, AccountingAnalytic, BOOKS_IMPORT, GroupCostOverride, IMPORTED_
 import { GroupCostBook, type CostBucket, type CostOverride, type GroupCostState } from './group-cost.js'
 import { GOODS_ROOT } from './posting-rule-seed.js'
 import { GOODS_ACCOUNT, ledgerCurrencyOn } from './registry.js'
+import { documentDayExpr, documentDayWindow } from '../local-day.js'
+import { orgTimeZone } from '../org-day.js'
 
 /**
  * FR-25 R3, slice 3: the cost of every goods group, its moving average replayed from the books, for the sales of one
@@ -111,11 +113,13 @@ export async function loadGroupCosts(orgId: string, from: Date, to: Date, opts: 
     const valueOnlyOn = (side: 'debit' | 'credit') => ({
       $sum: { $cond: [{ $and: [{ $eq: ['$lines.side', side] }, { $eq: [{ $ifNull: ['$lines.quantity', 0] }, 0] }] }, `$lines.${asBooked ? side : side === 'debit' ? 'baseDebit' : 'baseCredit'}`, 0] },
     })
+    // An entry's day is that of the org that booked it: a stored day, or the moment of its document (#1919).
+    const zone = await orgTimeZone(ledgerOrg)
     const rows = await JournalEntry.aggregate([
       // Only the opening org's openings restate the year; no other org of a split holds one.
       {
         $match: {
-          orgId: org, ...POSTED_BOOKS, date: dates, ...(ledgerOrg === openingOrg ? {} : { $nor: [IMPORTED_OPENING] }), 'lines.accountId': account._id,
+          orgId: org, ...POSTED_BOOKS, date: documentDayWindow(start && isoDay(start), isoDay(to), zone), ...(ledgerOrg === openingOrg ? {} : { $nor: [IMPORTED_OPENING] }), 'lines.accountId': account._id,
           ...(only ? { 'lines.analyticId': { $in: groups.map(g => g._id) } } : {}),
         },
       },
@@ -126,7 +130,7 @@ export async function loadGroupCosts(orgId: string, from: Date, to: Date, opts: 
         $group: {
           _id: {
             analyticId: '$lines.analyticId',
-            day: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
+            day: documentDayExpr('$date', zone),
             opening: { $and: [{ $eq: ['$type', IMPORTED_OPENING.type] }, { $eq: ['$sourceModule', BOOKS_IMPORT] }] },
           },
           debit: { $sum: asBooked ? '$lines.debit' : '$lines.baseDebit' },

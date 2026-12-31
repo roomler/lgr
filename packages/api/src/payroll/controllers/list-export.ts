@@ -23,7 +23,8 @@ export async function listExport(
   const cap = rowCapFor(format)
   const [table, org] = await Promise.all([payrollListTable(kind, orgId, query, cap), getRepos().orgs.findById(orgId)])
   const orgName = org?.name ?? ''
-  const filename = `${kind}-${localDayOf(new Date(), zoneOrBulgarian(org?.settings?.timezone))}.${format}`
+  const generated = localDayOf(new Date(), zoneOrBulgarian(org?.settings?.timezone))
+  const filename = `${kind}-${generated}.${format}`
 
   let buffer: Buffer | undefined
   if (format === 'xlsx') {
@@ -45,6 +46,7 @@ export async function listExport(
       totals: table.totals,
       totalsLabel: table.totalsLabel,
       period: table.period,
+      generated,
       locale: typeof query.locale === 'string' ? query.locale.slice(0, 10) : undefined,
       logo: (await getOrgLogoDataUri(orgId)) ?? org?.logo,
       labels: table.meta,

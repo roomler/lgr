@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact, createTestInvoice, createTestProduct, createTestPaymentOrder, createTestCashOrder, createTestBankAccount } from '../helpers/factories'
 import { Invoice, Contact, PaymentOrder, CashOrder } from 'db/models'
-import { recordPayment, sendInvoice, checkOverdueInvoices, calculateInvoiceTotals } from 'services/biz/invoicing.service'
+import { recordPayment, sendInvoice, calculateInvoiceTotals } from 'services/biz/invoicing.service'
 import { paginateQuery } from 'services/utils/pagination'
 
 beforeAll(async () => {
@@ -84,28 +84,6 @@ describe('Invoicing Flow', () => {
       err = e
     }
     expect(String(err?.message)).toContain('Payment amount exceeds amount due')
-  })
-
-  it('should mark overdue invoices', async () => {
-    const org = await createTestOrg()
-    const contact = await createTestContact(org._id)
-    const pastDue = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-
-    await createTestInvoice(org._id, contact._id, {
-      status: 'sent',
-      dueDate: pastDue,
-    })
-    await createTestInvoice(org._id, contact._id, {
-      status: 'sent',
-      dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    })
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(1)
-
-    const overdue = await Invoice.findOne({ orgId: org._id, status: 'overdue' })
-    expect(overdue).toBeDefined()
-    expect(overdue!.dueDate.getTime()).toBeLessThan(Date.now())
   })
 
   it('should calculate invoice totals with discount and tax', async () => {

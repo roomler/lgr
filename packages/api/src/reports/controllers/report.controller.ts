@@ -426,6 +426,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       totals: result.totals,
       totalsLabel: b.totalsLabel,
       period,
+      generated: localDayOf(new Date(), resolved.timeZone),
       locale: b.locale,
       logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
       // The renderer carries no i18n table of its own — the UI resolves these, exactly as it

@@ -177,6 +177,7 @@ describe('the Excel prints them when they hold text (#1253)', () => {
 
 function orderCtx(order: Record<string, unknown>): OrderSheetCtx {
   return {
+    generated: '2026-12-15',
     order: { orderNumber: 'ORDO-2026-00001', issueDate: new Date('2026-07-26'), expectedDate: new Date('2026-08-10'), ...order },
     group: {
       _id: 'g1', supplierId: 'sup1',

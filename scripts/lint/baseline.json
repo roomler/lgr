@@ -159,7 +159,7 @@
     "lgr/no-as-any": 31
   },
   "packages/api/src/invoicing/controllers/invoice-export.controller.ts": {
-    "lgr/no-as-any": 40
+    "lgr/no-as-any": 37
   },
   "packages/api/src/invoicing/controllers/invoice.controller.ts": {
     "lgr/no-as-any": 34
@@ -252,7 +252,7 @@
     "lgr/no-as-any": 2
   },
   "packages/api/src/warehouse/controllers/movement.controller.ts": {
-    "lgr/no-as-any": 45
+    "lgr/no-as-any": 44
   },
   "packages/api/src/warehouse/controllers/operation-type.controller.ts": {
     "lgr/no-as-any": 8
@@ -541,7 +541,7 @@
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/invoicing.service.ts": {
-    "lgr/no-as-any": 33
+    "lgr/no-as-any": 31
   },
   "packages/services/src/biz/issue-document.service.ts": {
     "lgr/no-as-any": 3
