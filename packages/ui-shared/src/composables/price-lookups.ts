@@ -29,7 +29,7 @@ export async function flushPriceLookups(): Promise<void> {
  * `wanted` says whether the answer would still go on its line: a price typed since is not waited for. One that got no
  * answer stays here until it is told (`pricesSettled`), or is asked for again and unwanted.
  */
-interface PriceAsk { wanted: () => boolean; done: Promise<void>; failed: boolean }
+interface PriceAsk { wanted: () => boolean; done: Promise<void>; failed: boolean; at: number }
 const asked = new Set<PriceAsk>()
 const PRICE_WAIT_MS = 10_000
 
@@ -38,7 +38,7 @@ export const priceRefused = (e: unknown) => (e as { response?: { status?: number
 
 /** Ask for a price and put it on its line, both in `run`; it throws when no answer came. Never rejects: undefined then. */
 export function priceAsked<T>(run: () => Promise<T>, wanted: () => boolean): Promise<T | undefined> {
-  const ask: PriceAsk = { wanted, done: Promise.resolve(), failed: false }
+  const ask: PriceAsk = { wanted, done: Promise.resolve(), failed: false, at: Date.now() }
   asked.add(ask)
   const answer = run().then((value) => { asked.delete(ask); return value }, (e) => {
     if (priceRefused(e)) asked.delete(ask)
@@ -49,7 +49,10 @@ export function priceAsked<T>(run: () => Promise<T>, wanted: () => boolean): Pro
   return answer
 }
 
-/** Null when no price is waited for, so that an action runs in the very click; else whether each came, within 10 s. */
+/**
+ * Null when no price is waited for, so that an action runs in the very click; else whether each came, within 10 s. ⚠ Of its own
+ * asking too: one that had its ten seconds while the press waited for a scanned code gets no ten more (#1897).
+ */
 export function pricesSettled(): Promise<boolean> | null {
   void flushPriceLookups()
   const open = () => {
@@ -61,7 +64,7 @@ export function pricesSettled(): Promise<boolean> | null {
     const until = Date.now() + PRICE_WAIT_MS
     for (;;) {
       const now = open()
-      const waits = now.filter((a) => !a.failed)
+      const waits = now.filter((a) => !a.failed && Date.now() < a.at + PRICE_WAIT_MS)
       if (!waits.length || Date.now() >= until) {
         // Told once: the next press goes on with what the page shows.
         for (const a of now) asked.delete(a)

@@ -96,15 +96,15 @@ export interface OwnCashier {
   drop: () => Promise<void>
 }
 
-export async function ownCashier(name = 'cashier'): Promise<OwnCashier> {
-  const admin = await apiLogin()
+export async function ownCashier(name = 'cashier', orgSlug = 'acme-corp'): Promise<OwnCashier> {
+  const admin = await apiLogin(orgSlug)
   const username = `e2e-${name}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   const password = 'e2e-test-pw-12345'
   const { user } = await call(admin, 'POST', '/user', {
     email: `${username}@lgr.test`, username, password, firstName: 'E2E', lastName: name, roleKey: 'sales',
   })
   return {
-    session: await apiLogin('acme-corp', username, password),
+    session: await apiLogin(orgSlug, username, password),
     username,
     password,
     drop: async () => { await call(admin, 'DELETE', `/user/${user.id || user._id}`) },

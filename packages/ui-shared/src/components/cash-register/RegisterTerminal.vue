@@ -316,6 +316,8 @@ const emit = defineEmits<{
   (e: 'price', idx: number, option: any): void
   /** A line's discount, in percent, 0 to 100. */
   (e: 'discount', idx: number, discount: number): void
+  /** A code that gave no article; `takeOut` takes it out of the search, where it stays otherwise. */
+  (e: 'missed', code: string, takeOut: () => void): void
 }>()
 
 const { t, locale } = useI18n()
@@ -491,7 +493,7 @@ function setQuantity(idx: number, value: unknown) {
 
 // ── The catalog ─────────────────────────────────────────────────────────────
 const search = ref('')
-const searchField = ref<{ focus: () => void; select?: () => void } | null>(null)
+const searchField = ref<{ focus: (how?: FocusOptions) => void; select?: () => void } | null>(null)
 const categoryFilter = ref<string | null>(null)
 const typeFilter = ref<string | null>(null)
 const tagFilter = ref<string[]>([])
@@ -506,6 +508,8 @@ const page = ref(1)
 const totalPages = ref(1)
 const catalogLoading = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+/** When a key last went into the search: a scan may be half way when a sale ends (`reset`). */
+let typedAt = 0
 /** A code waits for the grid of the one before it, and a save for the code (#1895): neither for ever. */
 const LOOKUP_MS = 10_000
 
@@ -522,6 +526,7 @@ function gridParams(): Record<string, any> {
 }
 
 function onSearchChange() {
+  typedAt = Date.now()
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => fetchCatalog(0), 300)
 }
@@ -577,26 +582,39 @@ async function fetchCategories() {
 // in the search; the first takes only its own text out, so the second finds just its code.
 let enterQueue: Promise<void> = Promise.resolve()
 function onSearchEnter() {
-  looking.value++
-  enterQueue = enterQueue.then(addTypedCode, addTypedCode)
+  const look = startLooking()
+  const add = () => addTypedCode(look)
+  enterQueue = enterQueue.then(add, add)
 }
 
 // #1895: a save of the cart waits for the article of a code still looked up (`useAfterScans`), and says so if none came.
 const looking = ref(0)
-let missed = false
+/** How many codes gave no article. */
+let misses = 0
+/** The codes looked up so far, and up to which of them a wait was given up: those are not waited for again (#1897), nor told again. */
+let looks = 0
+let givenUp = 0
+function startLooking() {
+  looking.value++
+  return ++looks
+}
+function gaveNone(look: number) { if (look > givenUp) misses++ }
 async function lookUp(code: string): Promise<RegisterCatalogProduct | null> {
   const { data } = await httpClient.get(`${props.orgUrl}/trade/pos/catalog/lookup`, { params: { ...gridParams(), code }, timeout: LOOKUP_MS })
   return data?.product ?? null
 }
 const settled = () => {
-  if (!looking.value) return null
-  missed = false
+  if (!looking.value || givenUp === looks) return null
+  const before = misses
   return new Promise<boolean>((done) => {
-    const stop = watch(looking, (n) => { if (!n) { stop(); done(!missed) } }, { flush: 'sync' })
+    const end = (came: boolean) => { stop(); clearTimeout(timer); done(came) }
+    const stop = watch(looking, (n) => { if (!n) end(misses === before) }, { flush: 'sync' })
+    // Codes are looked up in turn, so with a silent server each would add its own ten seconds.
+    const timer = setTimeout(() => { givenUp = looks; end(false) }, LOOKUP_MS)
   })
 }
 let unlisten = () => {}
-onMounted(() => { unlisten = listensToScans({ settled }) })
+onMounted(() => { unlisten = listensToScans({ settled, missed: () => misses }) })
 onBeforeUnmount(() => unlisten())
 
 /**
@@ -607,28 +625,39 @@ async function addCreated(created: { sku?: string; barcode?: string } | null) {
   const code = created?.sku || created?.barcode
   if (!code || props.readonly || props.active === false) return
   let product: RegisterCatalogProduct | null = null
+  const look = startLooking()
   try {
     product = await lookUp(code)
   } catch { /* made, and the grid offers it: the clerk picks it there */ }
-  if (product) await pick([product])
+  const picked = product && pick([product]) // in the cart by now: only the cursor is awaited
+  if (!product) gaveNone(look)
+  looking.value--
+  await picked
   await fetchCatalog(0)
 }
 
-async function addTypedCode() {
+async function addTypedCode(look: number) {
   const typed = search.value || ''
   const code = typed.trim()
-  if (!code || props.readonly || props.active === false) { looking.value--; return }
+  // Read-only by now, its answer lost: a code entered before is still looked up, so that the till can name its article.
+  if (!code || props.active === false) { looking.value--; return }
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   let product: RegisterCatalogProduct | null = null
   try {
     product = await lookUp(code)
   } catch { /* the grid is the answer */ }
-  if (product) {
-    emit('add', product)
+  const takeOut = () => {
     const now = search.value || ''
     search.value = now.startsWith(typed) ? now.slice(typed.length) : now
+  }
+  if (product) {
+    emit('add', product)
+    takeOut()
     searchField.value?.focus()
-  } else missed = true
+  } else {
+    gaveNone(look)
+    emit('missed', code, takeOut)
+  }
   looking.value--
   if ((search.value || '') !== gridSearch) await fetchCatalog(0)
 }
@@ -641,14 +670,17 @@ onMounted(() => {
   void fetchCatalog(0)
 })
 
-/** What a door does after a sale: an empty search, the cursor in it, the stock figures fresh. */
+/**
+ * What a door does after a sale: an empty search, the cursor in it, the stock figures fresh. ⚠ Not over a code that is looked
+ * up or being read right now: it is the next customer's, and takes its own text out (#1897).
+ */
 function reset() {
-  search.value = ''
+  if (!looking.value && Date.now() - typedAt > SCAN_KEY_GAP_MS.number) search.value = ''
   searchField.value?.focus()
   return fetchCatalog(0)
 }
 
-defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: () => searchField.value?.focus() })
+defineExpose({ refresh: () => fetchCatalog(page.value - 1), reset, focusSearch: (still = false) => searchField.value?.focus({ preventScroll: still }) })
 </script>
 
 <style scoped>

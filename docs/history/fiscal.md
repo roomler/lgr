@@ -1995,3 +1995,16 @@ The page let 0.5 be typed and the server took nothing below 1, with an English 4
 takes; the receipt, the stock and a return of part of it follow. 0, less than 0 and a fourth decimal are refused by `sale_quantity_invalid`, in the
 four languages, naming the line. On the page 0 still takes the line off the cart; less than 0 was sold as 1, and now leaves the quantity as it was
 and says so. Tests: `integration/till-fraction-quantity.flow.test.ts`, `e2e/typed-price-late-answer.spec.ts`.
+
+## The till sells what was scanned (2026-12-31, #1897, FR-31.28)
+
+"Complete sale" pressed before the server had answered for a code sold the cart without that article, and before a price of "price for all" at the
+ordinary price. An article whose answer came while a sale was recorded was dropped, and nothing was said; scanned right after the press, its code went
+into the button and nowhere. Two codes read as a sale ended lost the second: the sale's end emptied the search. The press waits now, ten seconds at
+most, and leaves the cursor in the search; what comes while a sale is recorded is named beside its result. An error of the server for the prices of
+an article was kept as "it has no such price" until the page was loaded again. Tests: `e2e/till-waits-for-scan.spec.ts` (all red before).
+
+The review of it found what the wait itself brought: "The sale was not recorded" stood over the recorded sale while an error of the server waited behind
+it; the notice of a lost answer lay below the edge of a laptop's screen from eight lines on; the notice of the articles missed stayed after they were
+scanned again, and kept a till on its old version overnight. `pos-printer-gate` and `till-cart-leave` failed beside others because their tests shared
+one user's session: each has its own cashier now, and the two of the one user of two orgs run one at a time.

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { closeTillSession, ringTillSale } from './helpers/cash-register'
+import { closeTillSession, ownCashier, ringTillSale, type OwnCashier } from './helpers/cash-register'
 
 /**
  * No sale without a connected printer (2026-10-31). Beta Inc keeps the rule on — the demo org,
@@ -10,7 +10,8 @@ import { closeTillSession, ringTillSale } from './helpers/cash-register'
  * And a session's transaction count opens that session's own cash-register documents.
  *
  * Fixtures: in beta-inc a store holding one article, made per worker through the API, and a
- * session on it; in acme-corp one till sale (`ringTillSale`). Both sessions are closed at the end.
+ * session on it; in acme-corp one till sale (`ringTillSale`). Both sessions are closed at the end. Each is a cashier's of
+ * its own: the tests run side by side, and one user's session was opened and closed under another test.
  */
 const apiBase = process.env.BASE_URL || 'http://localhost:4001'
 
@@ -34,6 +35,7 @@ async function call(api: Api, method: string, path: string, body?: unknown) {
 }
 
 let beta: Api
+let cashier: OwnCashier
 let betaSessionId = ''
 let productName = ''
 
@@ -52,16 +54,18 @@ test.beforeAll(async () => {
     lines: [{ productId: product.id || product._id, quantity: 5, unitCost: 1, totalCost: 5 }], totalAmount: 5,
   })
   await call(beta, 'POST', `/warehouse/movement/${stockMovement.id || stockMovement._id}/confirm`, {})
-  const { session } = await call(beta, 'POST', '/trade/pos/session', { warehouseId, openingBalance: 0, currency: 'USD' })
+  cashier = await ownCashier('gate', 'beta-inc')
+  const { session } = await call(cashier.session, 'POST', '/trade/pos/session', { warehouseId, openingBalance: 0, currency: 'USD' })
   betaSessionId = session.id || session._id
 })
 
 test.afterAll(async () => {
-  if (betaSessionId) await call(beta, 'POST', `/trade/pos/session/${betaSessionId}/close`, { closingBalance: 0 })
+  if (betaSessionId) await closeTillSession(betaSessionId, cashier.session)
+  await cashier?.drop()
 })
 
 test('with no printer connected the till takes a cart but will not complete the sale, and says why', async ({ page }) => {
-  await loginForApp(page, 'beta-inc', 'admin', 'test123')
+  await loginForApp(page, 'beta-inc', cashier.username, cashier.password)
   await page.goto('/invoicing/cash-sales/new')
   await page.getByRole('textbox', { name: /Search products/i }).fill(productName)
   const card = page.getByTestId('register-card').filter({ hasText: productName })
@@ -81,7 +85,7 @@ test('the pay button is back within seconds of a printer that went away', async 
     reads.push(Date.now())
     await route.fulfill({ json: { fiscalDevices: [{ _id: 'd1', id: 'd1', deviceNumber: 'DT000001', name: 'Till', isActive: true, connected }], total: 1, page: 0, size: 0, totalPages: 1 } })
   })
-  await loginForApp(page, 'beta-inc', 'admin', 'test123')
+  await loginForApp(page, 'beta-inc', cashier.username, cashier.password)
   await page.goto('/invoicing/cash-sales/new')
   await page.getByRole('textbox', { name: /Search products/i }).fill(productName)
   await page.getByTestId('register-card').filter({ hasText: productName }).click()
@@ -98,7 +102,8 @@ test('the pay button is back within seconds of a printer that went away', async 
 })
 
 test('a session\'s transaction count opens its own cash-register documents', async ({ page }) => {
-  const sale = await ringTillSale()
+  const seller = await ownCashier('count')
+  const sale = await ringTillSale(seller.session)
   try {
     await loginForApp(page)
     await page.goto('/invoicing/cash-register/sessions')
@@ -110,6 +115,7 @@ test('a session\'s transaction count opens its own cash-register documents', asy
     await expect(page.getByTestId('journal-session-chip')).toBeVisible()
     await expect(page.locator('.v-data-table tbody tr').filter({ hasText: sale.number })).toBeVisible({ timeout: 10000 })
   } finally {
-    await closeTillSession(sale.sessionId)
+    await closeTillSession(sale.sessionId, seller.session)
+    await seller.drop()
   }
 })

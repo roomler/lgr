@@ -1,6 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { scansSettled } from './pending-scans'
+import { codesMissed, scansSettled } from './pending-scans'
 import { pricesSettled } from './price-lookups'
 import { useFigures } from './typed-figures'
 import { useSnackbar } from './useSnackbar'
@@ -12,8 +12,10 @@ import { useSnackbar } from './useSnackbar'
  *
  * Nor does it run over a text that is no figure (#1882), nor before a price that was asked for (#1895), unless it is
  * `anyway`: a delete saves nothing. The figures first: what stands in a field may be the price, or ask for one.
+ *
+ * `noScan`: what is said when a code got no line; the till has no message over its lines to send the cashier to.
  */
-export function useAfterScans() {
+export function useAfterScans(noScan = 'lineScan.notRun') {
   const { t } = useI18n()
   const { showFirst } = useSnackbar()
   const { figuresRead } = useFigures()
@@ -22,15 +24,16 @@ export function useAfterScans() {
   let gone = false
   onBeforeUnmount(() => { gone = true })
 
-  function afterScans(action: () => void, id = 'save', anyway = false) {
+  function afterScans(action: () => void, id = 'save', anyway = false, missed = codesMissed()) {
     if (held.value) return
     const after = (waits: Promise<boolean>, go: () => void, notRun: string) => {
       held.value = id
       void waits.then((came) => {
         held.value = null
         if (gone) return
-        if (came) go()
-        else showFirst(t(notRun), 'warning', 8000)
+        // One read while a price was waited for, and answered before it came, is missed too.
+        if (came && codesMissed() === missed) go()
+        else showFirst(t(came ? noScan : notRun), 'warning', 8000)
       })
     }
     const priced = () => {
@@ -38,11 +41,11 @@ export function useAfterScans() {
       if (!figuresRead()) return
       const prices = pricesSettled()
       // From the start again: a code may have been read, or a figure typed, during the wait.
-      if (prices) after(prices, () => afterScans(action, id), 'linePrice.notRun')
+      if (prices) after(prices, () => afterScans(action, id, false, missed), 'linePrice.notRun')
       else action()
     }
     const scans = scansSettled()
-    if (scans) after(scans, priced, 'lineScan.notRun')
+    if (scans) after(scans, priced, noScan)
     else priced()
   }
 

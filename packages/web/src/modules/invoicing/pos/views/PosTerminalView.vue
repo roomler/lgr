@@ -61,7 +61,7 @@
               </v-btn>
             </template>
           </template>
-          <v-btn color="error" variant="outlined" :disabled="answerLost" @click="closeSessionDialog = true">{{ $t('pos.closeSession') }}</v-btn>
+          <v-btn color="error" variant="outlined" :disabled="answerLost || !!saleWaits" @click="closeSessionDialog = true">{{ $t('pos.closeSession') }}</v-btn>
         </div>
       </div>
 
@@ -90,6 +90,7 @@
         :discount-field="discountOn"
         :filters="{ type: true, tags: true }"
         @add="addToCart"
+        @missed="(code: string, takeOut: () => void) => { if (basketFrozen) { articleMissed(code, code); takeOut() } }"
         @quantity="(idx: number, q: number) => { if (!basketFrozen) cart[idx].quantity = q }"
         @remove="(idx: number) => { if (!basketFrozen) cart.splice(idx, 1) }"
         @price="onLinePriceSelected"
@@ -105,6 +106,10 @@
                    does go into the cart, and must not take the word about the lost one away. -->
               <v-alert v-if="scansMissed" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="scans-missed" @click:close="scansMissed = false; terminal?.focusSearch()">
                 {{ $t('pos.scansMissed') }}
+              </v-alert>
+              <!-- #1897: scanned while a sale was recorded. It stays with the sale's result, until it is closed or the next sale is done. -->
+              <v-alert v-if="articlesMissed.size" type="warning" variant="tonal" density="compact" closable class="mb-3" data-testid="articles-missed" @click:close="articlesMissed.clear(); terminal?.focusSearch()">
+                {{ $t('pos.articlesMissed', { articles: [...articlesMissed.values()].map(m => m.name).join(', ') }) }}
               </v-alert>
               <!-- FR-22.54: the sale just made stays on screen until the next article goes into
                    the cart: its number, what was paid, and what printed — or that nothing did. -->
@@ -146,7 +151,7 @@
                 @update:model-value="applyDocPrice"
               />
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
-              <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
+              <v-alert v-if="answerLost" ref="lostNotice" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
                 {{ $t(receiptWaits || 'pos.saleOutcomeUnknown') }}
                 <div v-if="broughtBack" class="mt-1" data-testid="kept-here">{{ $t('pos.kept.here', { time: `${formatDate(broughtBack)} ${timeInZone(broughtBack)}` }) }}</div>
                 <div v-if="serverSilent" class="mt-1">{{ $t('common.shopServerSilent') }}</div>
@@ -154,7 +159,7 @@
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
               </v-alert>
-              <v-btn color="success" size="large" block :disabled="cart.length === 0 || !!finishing || ((saleBlocked || !!unsure) && !answerLost)" :loading="loading" data-testid="complete-sale" @click="completeSale">
+              <v-btn color="success" size="large" block :disabled="cart.length === 0 || saleStopped" :loading="loading || (!!saleWaits && !answerLost)" data-testid="complete-sale" @click="pressSale">
                 {{ $t('pos.completeSale') }}
               </v-btn>
               <v-btn v-if="answerLost && keptHere && canCancel" variant="outlined" block class="mt-3" :disabled="loading" :loading="!!finishing" data-testid="cancel-lost-sale" @click="cancelKept(keptHere)">
@@ -252,7 +257,7 @@
 
 <script setup lang="ts">
 import { formatDate, formatMoney, timeInZone } from 'ui-shared/format'
-import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -275,13 +280,14 @@ import { getOrg } from 'ui-shared/session/session'
 import { jwtUserId } from 'ui-shared/composables/useStorageIdentity'
 import { useAccess } from 'ui-shared/access/useAccess'
 import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTerminal.vue'
-import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
+import { useAfterScans } from 'ui-shared/composables/useAfterScans'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
 import KeptSales from '../components/KeptSales.vue'
 import { useKeptSale } from '../use-kept-sale'
 import { cartOf, type KeptSale } from '../kept-sales'
 import { useTakeBuild } from '../use-take-build'
+import { useDocPrice } from '../use-doc-price'
 import { createDeviceReads, READ_DEADLINE_MS, type DeviceSeen } from '../device-reads'
 import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
@@ -293,14 +299,14 @@ const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/comp
 type CartItem = TillCartLine
 /** FR-22.54: the sale just completed, as the cart area shows it until the next article goes in. */
 interface LastSale { number: string; total: number; change: number; paidBy: string; receipt: string; warnings: string[]; tone: 'success' | 'warning' }
-interface CatalogProduct { productId: string; productName: string; unitPrice: number; taxRate: number; stockAvailable: number | null; type?: string; category?: string }
+interface CatalogProduct { productId: string; productName: string; sku?: string; barcode?: string; unitPrice: number; taxRate: number; stockAvailable: number | null; type?: string; category?: string }
 interface Session { _id: string; sessionNumber: string; warehouseId: string; openedAt: string; status: string; currency: string; totalSales: number }
 interface Warehouse { id: string; name: string }
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const { figuresRead } = useFigures()
 const appStore = useAppStore()
-const { showSuccess, showError, showSnackbar } = useSnackbar()
+const { showSuccess, showError, showSnackbar, withdraw } = useSnackbar()
 const fiscalBridge = useFiscalBridge()
 
 const currency = computed(() => appStore.currentOrg?.baseCurrency || 'EUR')
@@ -321,7 +327,10 @@ const serverSilent = ref(false)
  */
 const basketFrozen = computed(() => selling.value || answerLost.value)
 /** FR-21.29: the catalog, the cart and the totals (`ui-shared`), which the back office sells through too. */
-const terminal = ref<{ reset: () => Promise<void>; refresh: () => Promise<void>; focusSearch: () => void } | null>(null)
+const terminal = ref<{ reset: () => Promise<void>; refresh: () => Promise<void>; focusSearch: (still?: boolean) => void } | null>(null)
+/** It keeps a cashier from ringing the basket up again: under a long cart it was below the edge of the screen (#1897). */
+const lostNotice = ref<{ $el: HTMLElement } | null>(null)
+watch(answerLost, (lost) => { if (lost) lostNotice.value?.$el.scrollIntoView({ block: 'center' }) }, { flush: 'post' })
 const cart = ref<CartItem[]>([])
 const paymentMethod = ref('cash')
 const lastSale = ref<LastSale | null>(null)
@@ -380,92 +389,30 @@ const {
 const discountOn = computed(() => selectedCols.value.includes('discount'))
 const showDiscount = computed(() => discountOn.value || totals.value.discountTotal > 0)
 
+const { docPriceName, docPriceLoading, docPriceItems, loadDocPriceNames, applyNamedPrice, applyDocPrice, onLinePriceSelected } = useDocPrice({ cart, frozen: basketFrozen, orgUrl })
+
+/** #1897: the articles that came while a sale was recorded: in no cart, so the page names them. `sale`: how many were done by then. */
+interface Missed { name: string; sale: number; at: number }
+const articlesMissed = reactive(new Map<string, Missed>())
+let salesDone = 0
+function articleMissed(id: string, name: string) { articlesMissed.set(id, { name, sale: salesDone, at: Date.now() }) }
+/** How long they hold a new version back; the page that comes after that names them (`bringLastSaleBack`). */
+const MISSED_HOLDS_MS = 10 * 60_000
+const missedHolds = () => [...articlesMissed.values()].some(m => Math.abs(Date.now() - m.at) < MISSED_HOLDS_MS)
+
 function addToCart(p: CatalogProduct) {
   if (takingBuild.value) return scanMissed() // an answer that came as the page goes
-  if (basketFrozen.value) return
+  if (basketFrozen.value) return articleMissed(p.productId, p.productName)
   // The next customer's first article: the last sale's result has been seen.
   lastSale.value = null
+  // Scanned again, as the notice asks. One that had no answer is in it by its code.
+  for (const id of [p.productId, p.sku, p.barcode]) if (id) articlesMissed.delete(id)
   const existing = cart.value.find(c => c.productId === p.productId)
   if (existing) { existing.quantity++ } else {
     cart.value.push({ productId: p.productId, name: p.productName, quantity: 1, unitPrice: p.unitPrice, taxRate: p.taxRate })
     // A document-wide price applies to lines added after it was chosen, too.
     if (docPriceName.value) void applyNamedPrice(cart.value[cart.value.length - 1], docPriceName.value)
   }
-}
-
-// ── #145: choosing a price, per line or for the whole document ────────────────────────────
-//
-// The options are the product's own named prices (`/pricing/options?all=true`: the selling price
-// and every „Цена N" tier). POS prices are NET, like those prices, so a chosen price drops
-// straight into `unitPrice`; the fiscal receipt adds VAT as it does for any line.
-
-/** The selling price is the one option with no name of its own; tiers match by name. */
-const BASE_PRICE = '__base__'
-const priceCache = new Map<string, PriceOption[]>()
-async function optionsFor(productId: string): Promise<PriceOption[]> {
-  if (!priceCache.has(productId)) {
-    const res = await fetchPriceOptions(orgUrl(), productId, undefined, 1, true)
-    priceCache.set(productId, res.options || [])
-  }
-  return priceCache.get(productId)!
-}
-function optionValue(o: PriceOption) { return o.type === 'base' ? BASE_PRICE : o.name }
-
-function onLinePriceSelected(idx: number, opt: PriceOption) {
-  const line = cart.value[idx]
-  if (!line || basketFrozen.value) return
-  pricePicks.set(toRaw(line), (pricePicks.get(toRaw(line)) ?? 0) + 1)
-  putPrice(line, opt)
-}
-/** How often the cashier picked a line's own price: a price for the whole document asked for before leaves it (#1892). */
-const pricePicks = new WeakMap<object, number>()
-function putPrice(line: CartItem, opt: PriceOption) {
-  line.unitPrice = opt.price
-  line.priceName = opt.type === 'base' ? undefined : opt.name
-}
-
-const docPriceName = ref<string | null>(null)
-const docPriceLoading = ref(false)
-const docPriceItems = ref<{ title: string; value: string }[]>([])
-
-/** Every price name any line in the cart has — the choices for the whole document. */
-async function loadDocPriceNames() {
-  docPriceLoading.value = true
-  try {
-    const seen = new Map<string, string>()
-    for (const line of cart.value) {
-      for (const o of await optionsFor(line.productId)) {
-        const v = optionValue(o)
-        if (!seen.has(v)) seen.set(v, priceOptionLabel(o, t, locale.value))
-      }
-    }
-    docPriceItems.value = [...seen].map(([value, title]) => ({ value, title }))
-  } finally {
-    docPriceLoading.value = false
-  }
-}
-
-/**
- * Put a line on the price called `name`. Returns false when the product has no such price. ⚠ The line itself, never its
- * place: a line removed while the prices loaded put this one's price on the article under it (#1892). A line that is
- * gone, sold or given its own price meanwhile is left, and so is every line once another price was chosen.
- */
-async function applyNamedPrice(line: CartItem, name: string, picks = pricePicks.get(toRaw(line))): Promise<boolean> {
-  const opt = (await optionsFor(line.productId)).find(o => optionValue(o) === name)
-  if (docPriceName.value !== name || basketFrozen.value || !cart.value.includes(line) || pricePicks.get(toRaw(line)) !== picks) return true
-  if (!opt) return false
-  putPrice(line, opt)
-  return true
-}
-
-async function applyDocPrice(name: string | null) {
-  if (!name) return // cleared: lines keep the prices they have
-  let missing = 0
-  for (const { line, picks } of cart.value.map(line => ({ line, picks: pricePicks.get(toRaw(line)) }))) {
-    if (!(await applyNamedPrice(line, name, picks))) missing++
-  }
-  // ⚠ Say so rather than leave a mixed basket looking uniform.
-  if (missing) showSnackbar(t('pos.priceForAllMissing', { count: missing }), 'warning')
 }
 
 const deviceChooserOpen = ref(false)
@@ -649,6 +596,15 @@ const { held: keptHere, stays: saleStays, mine: keptMine, others: keptOthers, fi
   },
 })
 
+/** What was said of a sale that did not go. Untrue once it is sent again, and an error stays until it is closed (#1897). */
+const notMade = new Set<string>()
+function sayNotMade(text: string, color = 'error') { notMade.add(text); showSnackbar(text, color, 15000) }
+function takeBackNotMade() {
+  // The last is a code's or a price's request that got no answer: "Try again" is no word for a sale that is recorded.
+  for (const text of [t('pos.scanNotRun'), t('linePrice.notRun'), ...notMade, t('common.unexpectedError')]) withdraw(text)
+  notMade.clear()
+}
+
 /** The basket of a sale whose end is known by another way than its own press. */
 function letBasketGo() {
   saleAttempt.settle()
@@ -670,6 +626,7 @@ const canCancel = ref(false)
 async function cancelKept(sale: KeptSale) {
   const afterAll = (made: PosSaleAnswer) => t('pos.kept.madeAfterAll', { number: made.transaction.transactionNumber || t('cashRegister.receipt.noNumber') })
   const here = keptHere.value?.key === sale.key
+  takeBackNotMade()
   try {
     const made = await cancelLost(sale)
     if (here) {
@@ -683,7 +640,7 @@ async function cancelKept(sale: KeptSale) {
   } catch (e: any) {
     if (e?.response?.status === 404) canCancel.value = false // a server from before the question took over
     const said = e?.response?.data?.code === 'session_not_yours' ? t('pos.kept.notYours') : e?.response?.data?.code === 'idempotency_in_progress' ? t('pos.kept.stillAtWork') : t('pos.kept.cancelNoAnswer')
-    showSnackbar(said, 'warning', 15000)
+    sayNotMade(said, 'warning')
     return
   }
   await fetchSessions()
@@ -692,12 +649,13 @@ async function cancelKept(sale: KeptSale) {
 
 /** One of this cashier's that belongs to another session, or that no session could be read for. It says how it ended. */
 async function finishKept(sale: KeptSale) {
+  takeBackNotMade()
   const { data, error, unknown } = await finishSale(sale)
   const done = [t('pos.saleCompleted'), data?.transaction.transactionNumber].filter(Boolean).join(' ')
   if (data) showSnackbar(done, data.receiptError || data.stockError ? 'warning' : 'success', 15000)
   else if (unknown) {
     const said = error?.response?.data
-    showSnackbar(said?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t(said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : 'pos.kept.noAnswer'), 'warning', 15000)
+    sayNotMade(said?.reason === 'receipt_not_sent' ? receiptRefusalMessage(t, error, t('pos.kept.noAnswer')) : t(said?.code === 'idempotency_in_progress' ? 'pos.kept.stillAtWork' : 'pos.kept.noAnswer'), 'warning')
   }
   else showError(t('pos.kept.notMade', { reason: receiptRefusalMessage(t, error, t('common.operationFailed')) }))
   await fetchSessions()
@@ -790,9 +748,27 @@ function showSold(data: PosSaleAnswer, body: PosSaleBody, also: string[] = []): 
   return warnings
 }
 
+/** What holds the pay button besides an empty cart. */
+const saleStopped = computed(() => !!finishing.value || ((saleBlocked.value || !!unsure.value) && !answerLost.value))
+const { held: saleWaits, afterScans } = useAfterScans('pos.scanNotRun')
+
+/**
+ * #1897: the pay button. A new sale waits for a code still looked up and a price asked for. ⚠ Never the press that asks again for
+ * a sale whose answer is awaited: it sends what was sent. The button's own `loading` stops the mouse only, not a scanner's Enter.
+ */
+function pressSale() {
+  if (loading.value) return
+  if (answerLost.value) return void completeSale()
+  // The page may have changed during the wait: another basket, or a question open whose words say that nothing is sold.
+  afterScans(() => { if (!answerLost.value && !saleStopped.value && !leaveAsked.value && !closeSessionDialog.value) void completeSale() })
+  // The next scan goes to the search, where its article is known, and not into this button, which stays in sight.
+  if (selling.value || saleWaits.value) terminal.value?.focusSearch(true)
+}
+
 async function completeSale() {
   if (!figuresRead()) return
   if (cart.value.length === 0 || !activeSession.value || (unsure.value && !answerLost.value)) return
+  takeBackNotMade()
   loading.value = true
   selling.value = true
   try {
@@ -827,6 +803,8 @@ async function completeSale() {
     }
     cart.value = []
     scansMissed.value = false
+    for (const [id, m] of articlesMissed) if (m.sale < salesDone) articlesMissed.delete(id)
+    salesDone++
     // The next customer starts on each product's own price, not the last basket's choice.
     docPriceName.value = null
     // FR-22.54 (B-18): and on cash, with the cursor in an empty search — the method used to stay
@@ -846,17 +824,18 @@ async function completeSale() {
     // The notice over the button says it (`sale-unknown`) and goes with the answer. An error toast would stay after it.
     if (e?.outcomeUnknown) return
     const refused = e?.response?.data
+    notMade.add(refused?.message ?? '') // the request itself says a 5xx
     // FR-20.49 — Прил. 29 т. 8: in the till's own language, saying what to check.
-    if (refused?.code === 'fiscal_device_unreached') showError(t('pos.fiscalDeviceUnreached', { device: refused.deviceName || '' }))
+    if (refused?.code === 'fiscal_device_unreached') sayNotMade(t('pos.fiscalDeviceUnreached', { device: refused.deviceName || '' }))
     // Refused before anything was written: the basket is still there, for another method.
-    else if (refused?.code === 'cod_not_supported') showError(t('pos.codNotSupported'))
+    else if (refused?.code === 'cod_not_supported') sayNotMade(t('pos.codNotSupported'))
     else if (refused?.code === 'fiscal_device_not_connected') {
       // The printer went away since the button was enabled: nothing was sold or numbered.
       warehouseHasDevice.value = !!refused.deviceConfigured
-      showError(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
+      sayNotMade(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
       void printerReads.refused()
     }
-    else showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
+    else sayNotMade(receiptRefusalMessage(t, e, t('common.operationFailed')))
   }
   finally {
     loading.value = false
@@ -870,16 +849,19 @@ const saleInHand = () => cart.value.length > 0 || loading.value
 // FR-20.129: between two sales this page takes the build served. The last sale stays on screen across the load (FR-22.54).
 const LAST_SALE_KEY = 'lgr_last_sale'
 const { takingBuild, saleDone, scansMissed, takesScans, scanMissed } = useTakeBuild({
-  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value,
+  inHand: () => saleInHand() || !!finishing.value || answerLost.value || openSessionDialog.value || closeSessionDialog.value || deviceChooserOpen.value || missedHolds(),
   leaving: () => {
-    if (lastSale.value) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value }))
+    if (lastSale.value || articlesMissed.size) sessionStorage.setItem(LAST_SALE_KEY, JSON.stringify({ sessionId: activeSession.value?._id, at: Date.now(), sale: lastSale.value, missed: [...articlesMissed] }))
   },
 })
 function bringLastSaleBack() {
   try {
     const kept = JSON.parse(sessionStorage.getItem(LAST_SALE_KEY) || 'null')
     sessionStorage.removeItem(LAST_SALE_KEY)
-    if (kept?.sale && kept.sessionId === activeSession.value?._id && Date.now() - kept.at < 60_000 && !cart.value.length) lastSale.value = kept.sale
+    if (!kept || kept.sessionId !== activeSession.value?._id || Date.now() - kept.at >= 60_000 || cart.value.length) return
+    lastSale.value = kept.sale
+    // Of a sale before this page's first, whose end takes them away.
+    for (const [id, m] of (kept.missed ?? []) as [string, Missed][]) articlesMissed.set(id, { ...m, sale: -1 })
   } catch { /* no storage, or not ours: the card stays empty, as at any load */ }
 }
 
