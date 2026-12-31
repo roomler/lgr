@@ -2487,6 +2487,7 @@
     "priceUnstated": "The document states no price for: {items}. The goods will come in at their average cost, or at the article's purchase price if they have none. With neither, they will come in at a cost of 0.",
     "keptFromNote": "This was a credit or a debit note, and Pending Changes brought it back as an invoice. Nothing kept says which of the two it was, so do not save it as an invoice: start the note again from the invoice it corrects.",
     "keptFromNoteOpen": "Open that invoice",
+    "ownLinesStay": "Lines you entered or changed stay on the document: {n}. Check them.",
     "documentType": "Document Type",
     "docType": {
       "invoice": "Invoice",

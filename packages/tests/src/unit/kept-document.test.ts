@@ -9,6 +9,7 @@ const storage = memoryStorage()
 localStorage.setItem('lgr_locale', 'en')
 const { httpClient } = await import('ui-shared/composables/useHttpClient')
 const { useAppStore } = await import('ui-shared/stores/app.store')
+const { useSnackbar } = await import('ui-shared/composables/useSnackbar')
 const { usePendingChangesStore } = await import('ui-shared/stores/pending-changes.store')
 const { useDocumentForm } = await import('../../../web/src/modules/invoicing/composables/document-form/useDocumentForm')
 const { DOCUMENT_CONFIGS } = await import('../../../web/src/modules/invoicing/composables/document-form/configs')
@@ -27,18 +28,21 @@ const invoice = (id: string, over: object = {}) => ({
   paymentMethod: 'bank_transfer', lines: [line('a', 10, 6), line('b', 2, 5)], subtotal: 70, taxTotal: 14, total: 84, ...over,
 })
 const db: Record<string, any> = { inv1: invoice('inv1'), inv2: invoice('inv2', { lines: [line('z', 7, 3)] }) }
+/** An invoice whose reading waits, by its id. */
+const held: Record<string, Promise<void> | undefined> = {}
 const hadAdapter = httpClient.defaults.adapter
 httpClient.defaults.adapter = (async (config: any) => {
   const url = String(config.url).replace(/^.*\/org\/[^/]+/, '')
   const ok = (data: unknown) => ({ data: JSON.parse(JSON.stringify(data)), status: 200, statusText: 'OK', headers: {}, config })
   const doc = /^\/invoices\/(\w+)$/.exec(url), contact = /^\/invoicing\/contact\/([\w-]+)$/.exec(url)
+  if (doc) await held[doc[1]!]
   if (doc && db[doc[1]!]) return ok({ invoice: db[doc[1]!] })
   if (contact) return ok({ contact: { _id: contact[1], companyName: 'By id' } })
   return ok({ contacts: [], invoices: [], warehouses: [], products: [], categories: [], next: 'N-1' })
 }) as any
 afterAll(() => { httpClient.defaults.adapter = hadAdapter; storage.restore() })
 
-type Kept = { entityType: string; formData: Record<string, unknown> }
+type Kept = { entityType: string; formData: Record<string, unknown>; record?: Record<string, unknown> }
 /** The form of `docType` for a new document at `/new?<query>` (`/doc/<id>` for a stored one), with `kept` in the panel as entry `e1`. */
 async function open(docType: string, query: string, kept?: Kept) {
   let doc: any
@@ -53,7 +57,7 @@ async function open(docType: string, query: string, kept?: Kept) {
     store.entries = kept ? [{ id: 'e1', orgId: 'org1', userId: 'u1', appId: 'invoicing', mode: 'create', previewFields: [], capturedAt: '', ...kept } as any] : []
   })
   for (let i = 0; i < 25; i++) await settle()
-  return { doc, form: doc.form, router: m.router, unmount: m.unmount, lines: () => doc.form.lines.filter((l: any) => l.productId).map((l: any) => [l.productId, l.quantity, l.unitPrice]) }
+  return { doc, form: doc.form, router: m.router, unmount: m.unmount, said: () => useSnackbar().snackbar.message, lines: () => doc.form.lines.filter((l: any) => l.productId).map((l: any) => [l.productId, l.quantity, l.unitPrice]) }
 }
 /** A note for one piece of `inv1`, with the prices and the amounts its person left. */
 const note = (over: object = {}) => ({
@@ -87,7 +91,7 @@ describe('#1793: a kept note keeps its lines and its amounts', () => {
   })
 
   it('another invoice picked on it afterwards is copied, and so is the first one picked again', async () => {
-    const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note() })
+    const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note({ lines: [{ ...line('a', 3, 4.5), chargedPrice: 4.5 }] }) })
     f.form.relatedInvoiceId = 'inv2'
     for (let i = 0; i < 10; i++) await settle()
     expect(f.lines()).toEqual([['z', 7, 3]])
@@ -103,6 +107,91 @@ describe('#1793: a kept note keeps its lines and its amounts', () => {
     f.form.relatedInvoiceId = 'inv2'
     for (let i = 0; i < 10; i++) await settle()
     expect(f.lines()).toEqual([['z', 7, 3]])
+    f.unmount()
+  })
+})
+
+describe('#1898: the lines of what a form is filled from are on it once', () => {
+  const some = async () => { for (let i = 0; i < 12; i++) await settle() }
+  const rows = (id: string) => db[id].lines.map((l: any) => [l.productId, l.quantity, l.unitPrice])
+  db.twins = invoice('twins', { lines: [line('a', 1, 5), line('a', 1, 5), line('b', 2, 5)] })
+  db.hundred = invoice('hundred', { lines: Array.from({ length: 100 }, (_, i) => line(`p${i % 60}`, 1 + (i % 3), 5)) })
+  db.source = invoice('source', { notes: 'of the source', terms: 'its terms' })
+  const pick = async (f: Awaited<ReturnType<typeof open>>, ...ids: string[]) => { for (const id of ids) { f.form.relatedInvoiceId = id; await some() } }
+  /** What the form would keep of itself now, left before the invoice `unread` was read. */
+  const left = (f: Awaited<ReturnType<typeof open>>, unread: string) => ({
+    entityType: 'creditNote', formData: { ...JSON.parse(JSON.stringify(f.form)), relatedInvoiceId: unread }, record: { sourceUnread: true },
+  })
+
+  for (const id of ['inv1', 'twins', 'hundred']) {
+    it(`${id}: picked, another, picked again, and picked again once more after the field was emptied`, async () => {
+      const f = await open('credit_note', '')
+      await pick(f, id, 'inv2', id)
+      expect(f.lines()).toEqual(rows(id))
+      await pick(f, '', id)
+      expect(f.lines()).toEqual(rows(id))
+      f.unmount()
+    })
+
+    it(`${id}: read, another by mistake, picked again and left before it was read: opened, each line is there once`, async () => {
+      const f = await open('credit_note', '')
+      await pick(f, id)
+      const kept = left(f, id), other = left(f, 'inv2')
+      f.unmount()
+      const again = await open('credit_note', '?restore=e1', kept)
+      expect(again.lines()).toEqual(rows(id))
+      again.unmount()
+      const another = await open('credit_note', '?restore=e1', other)
+      expect(another.lines()).toEqual(rows('inv2'))
+      another.unmount()
+    })
+  }
+
+  it('the invoice replaced by another: what the person typed or changed stays under it, and it is said', async () => {
+    const f = await open('credit_note', '')
+    await pick(f, 'inv1')
+    f.form.lines[1].quantity = 1
+    f.form.lines.push({ ...line('own', 4, 9) })
+    await pick(f, 'inv2')
+    expect(f.lines()).toEqual([['z', 7, 3], ['b', 1, 5], ['own', 4, 9]])
+    expect(f.said()).toBe('Lines you entered or changed stay on the document: 2. Check them.')
+    // The first one again: the changed line is that invoice's own, so it takes its place and is not there twice.
+    await pick(f, 'inv1')
+    expect(f.lines()).toEqual([['a', 10, 6], ['b', 1, 5], ['own', 4, 9]])
+    f.unmount()
+  })
+
+  it('kept before the other invoice was read: the same', async () => {
+    const f = await open('credit_note', '')
+    await pick(f, 'inv1')
+    f.form.lines[1].quantity = 1
+    f.form.lines.push({ ...line('own', 4, 9) })
+    const kept = [left(f, 'inv2'), left(f, 'inv1')]
+    f.unmount()
+    for (const [k, first] of [[kept[0]!, [['z', 7, 3], ['b', 1, 5]]], [kept[1]!, [['a', 10, 6], ['b', 1, 5]]]] as const) {
+      const again = await open('credit_note', '?restore=e1', k)
+      expect(again.lines()).toEqual([...first, ['own', 4, 9]] as any)
+      again.unmount()
+    }
+  })
+
+  it('a copy left before its source was read: the typed line right after the source\'s, no empty row between, and the typed notes', async () => {
+    const formData = { lines: [line('own', 4, 9), { description: '', quantity: 1, unitPrice: 0 }], notes: 'mine', terms: '' }
+    const f = await open('invoice', '?copyOf=source&restore=e1', { entityType: 'invoice', formData, record: { sourceUnread: true } })
+    expect(f.form.lines.map((l: any) => l.productId ?? '-')).toEqual(['a', 'b', 'own', '-'])
+    expect([f.form.notes, f.form.terms]).toEqual(['mine', 'its terms'])
+    f.unmount()
+  })
+
+  it('another invoice picked while the kept one is read again: the picked one stays', async () => {
+    let go = () => {}
+    held.inv1 = new Promise((r) => { go = r })
+    const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note({ lines: [] }), record: { sourceUnread: true } })
+    await pick(f, 'inv2')
+    go()
+    await some()
+    held.inv1 = undefined
+    expect([f.form.relatedInvoiceId, f.form.contactId, f.lines()]).toEqual(['inv2', 'c-inv2', rows('inv2')])
     f.unmount()
   })
 })

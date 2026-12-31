@@ -238,14 +238,12 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     if (relatedInvoiceId && config.relatedInvoiceAutofill) return prefillFromInvoice(String(relatedInvoiceId))
     return productId ? prefillFromProduct(String(productId)) : true
   }
-  /** #1898: kept before that was read: it is read now, and the lines the person typed come after its own. */
+  /** #1898: kept before that was read: it is read now, the invoice picked last where there is one (`party.ts#linesWithOwn`). */
   async function readAgain(): Promise<boolean> {
-    const lines = form.lines
-    const filled = (l?: Line) => !!l && !!(l.productId || (l.description || '').trim())
-    if (route.query.productId && filled(lines[0])) lines.unshift(emptyLine()) // the article goes on the first line
-    const read = form.relatedInvoiceId ? await prefillFromInvoice(form.relatedInvoiceId) : await fillFromAddress()
-    if (read && form.lines !== lines) form.lines = [...form.lines, ...lines.filter(filled)]
-    return read
+    if (form.relatedInvoiceId) return prefillFromInvoice(form.relatedInvoiceId)
+    const [first] = form.lines
+    if (route.query.productId && (first?.productId || first?.description?.trim())) form.lines.unshift(emptyLine()) // the article goes on the first line
+    return fillFromAddress()
   }
 
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */

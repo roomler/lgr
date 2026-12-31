@@ -332,6 +332,24 @@ for (const name of ['cash sale', 'invoice'] as const) {
     await expect(toldNotSaved(page)).toBeHidden()
   })
 
+  test(`${name}: left while Save waits, for a page that does not load: the next Save goes at the first press`, async ({ page }) => {
+    const { form, net, customers } = await open(page, name)
+    await page.route(/\/ui\/.*\.(js|css)(\?|$)/, (route) => route.fulfill({ status: 404, body: 'gone' }))
+    net.hold()
+    await choose(page, form, customers[1].name)
+    await form.save(page).click()
+    const refused = page.waitForResponse((r) => r.status() === 404 && /\/ui\//.test(r.url()))
+    await go(page, '/payroll/employees')
+    await question(page).getByRole('button', { name: 'Confirm' }).click()
+    await refused
+    net.letGo()
+    await expect(price(page, form)).toHaveText('6.0000')
+    await page.waitForTimeout(500)
+    expect(net.sent).toEqual([])
+    await form.save(page).click()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 6 }]])
+  })
+
   test(`${name}: a second question over the first, the price between them: staying lets Save go on`, async ({ page }) => {
     const { form, net, customers } = await open(page, name)
     net.hold()
@@ -546,6 +564,15 @@ test('credit note: an invoice picked before the one on the page holds no Save', 
   await expect.poll(() => net.sent, { timeout: 5000 }).toEqual([[{ quantity: 2, unitPrice: 5.5 }]])
 })
 
+/** An article on the last row, which is the first one with a price. */
+async function put(page: Page, sku: string) {
+  const field = page.getByTestId('product-field').locator('input').last()
+  await field.click()
+  await field.fill(sku)
+  await page.locator('.pld-item').filter({ hasText: sku }).first().click()
+  await expect(price(page, forms.invoice)).toHaveText('10.0000')
+}
+
 for (const name of ['debit note, its invoice picked', 'credit note from the invoice', 'a copy of an invoice'] as const) {
   test(`${name}: left before it was read: what is kept opens with it, read again`, async ({ page }) => {
     const { customers, invoice, articles } = await world()
@@ -562,13 +589,7 @@ for (const name of ['debit note, its invoice picked', 'credit note from the invo
     }
     await expect.poll(() => net.asked()).toBeGreaterThan(0)
     // What was typed meanwhile is kept with it, and stays.
-    if (picks) {
-      const field = page.getByTestId('product-field').locator('input').last()
-      await field.click()
-      await field.fill(articles[1].sku)
-      await page.locator('.pld-item').filter({ hasText: articles[1].sku }).first().click()
-      await expect(price(page, forms.invoice)).toHaveText('10.0000')
-    }
+    if (picks) await put(page, articles[1].sku)
     await save(page)
     await go(page, '/invoicing/proforma')
     await question(page).getByRole('button', { name: 'Confirm' }).click()
@@ -592,6 +613,100 @@ for (const name of ['debit note, its invoice picked', 'credit note from the invo
     expect(sent.relatedInvoiceId).toBe(name === 'a copy of an invoice' ? undefined : invoice.id)
   })
 }
+
+const keptId = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('lgr_pending_changes_')).flatMap((k) => JSON.parse(localStorage.getItem(k)!))[0].id)
+async function leaveAndKeep(page: Page) {
+  await go(page, '/invoicing/proforma')
+  await question(page).getByRole('button', { name: 'Confirm' }).click()
+  await expect(page).toHaveURL(/proforma/)
+  return keptId(page)
+}
+
+test('credit note: read, another by mistake, the first again, left before it was read: opened, its lines are there once', async ({ page }) => {
+  const { customers, articles, invoice, invoiced } = await world()
+  const other = await invoiced(2)
+  await loginForApp(page)
+  const net = await wire(page, /\/invoices\/[0-9a-f]{24}$/)
+  await page.goto('/invoicing/invoices/new?type=credit_note')
+  await choose(page, forms.invoice, customers[0].name)
+  await pickInvoice(page, invoice.number)
+  await expect(forms.invoice.row(page)).toContainText(articles[0].name)
+  await page.waitForLoadState('networkidle')
+  net.hold()
+  await pickInvoice(page, other.number)
+  await expect.poll(() => net.asked()).toBeGreaterThan(0)
+  await pickInvoice(page, invoice.number)
+  await page.waitForTimeout(300)
+  const id = await leaveAndKeep(page)
+  net.letGo()
+  await go(page, `/invoicing/invoices/new?type=credit_note&restore=${id}`)
+  await expect(forms.invoice.row(page)).toContainText(articles[0].name)
+  await page.waitForLoadState('networkidle')
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+})
+
+test('credit note: its invoice replaced by another: a line the person changed stays, and it is said', async ({ page }) => {
+  const { customers, articles, invoice, invoiced } = await world()
+  const other = await invoiced(2)
+  await loginForApp(page)
+  const net = await wire(page)
+  await page.goto('/invoicing/invoices/new?type=credit_note')
+  await choose(page, forms.invoice, customers[0].name)
+  const stay = page.locator('.v-snackbar').filter({ hasText: 'Lines you entered or changed stay on the document: 1' })
+  await pickInvoice(page, invoice.number)
+  await expect(forms.invoice.row(page)).toContainText(articles[0].name)
+  await pickInvoice(page, other.number)
+  await expect(forms.invoice.quantity(page)).toHaveValue('2')
+  await expect(page.locator('.line-table tbody tr')).toHaveCount(1)
+  await expect(stay).toBeHidden()
+  await type(page, forms.invoice, '3')
+  await pickInvoice(page, invoice.number)
+  await expect(stay).toBeVisible()
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }, { quantity: 3, unitPrice: 5.5 }]])
+})
+
+test('a copy left before its source was read, a line and notes typed meanwhile: opened, it is saved at the first press', async ({ page }) => {
+  const { customers, invoice, articles } = await world()
+  await loginForApp(page)
+  const net = await wire(page, new RegExp(`/invoices/${invoice.id}$`))
+  await page.goto('/invoicing/contacts')
+  await page.waitForLoadState('networkidle')
+  net.hold()
+  await go(page, `/invoicing/invoices/new?copyOf=${invoice.id}`)
+  await choose(page, forms.invoice, customers[0].name)
+  await put(page, articles[1].sku)
+  const id = await leaveAndKeep(page)
+  net.letGo()
+  await go(page, `/invoicing/invoices/new?copyOf=${invoice.id}&restore=${id}`)
+  await expect(forms.invoice.row(page)).toContainText(articles[0].name)
+  await page.waitForLoadState('networkidle')
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }, { quantity: 1, unitPrice: 10 }]])
+})
+
+test('credit note: opened from Pending changes and left again before its invoice was read: opened once more, it is read', async ({ page }) => {
+  const { articles, invoice } = await world()
+  await loginForApp(page)
+  const net = await wire(page, new RegExp(`/invoices/${invoice.id}$`))
+  await page.goto('/invoicing/contacts')
+  await page.waitForLoadState('networkidle')
+  const path = `/invoicing/invoices/new?type=credit_note&relatedInvoiceId=${invoice.id}`
+  net.hold()
+  await go(page, path)
+  for (let n = 1; n <= 2; n++) {
+    await expect.poll(() => net.asked()).toBe(n)
+    await save(page)
+    await page.waitForTimeout(300)
+    await go(page, `${path}&restore=${await leaveAndKeep(page)}`)
+  }
+  await expect.poll(() => net.asked()).toBe(3)
+  net.letGo()
+  await expect(forms.invoice.row(page)).toContainText(articles[0].name)
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+})
 
 test('bill: an article that was not read, another, then the first again and read: Save goes at the first press', async ({ page }) => {
   const { articles } = await world()

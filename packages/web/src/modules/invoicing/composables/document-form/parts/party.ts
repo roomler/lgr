@@ -23,7 +23,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread } = s
+  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread } = s
   const { syncDocLevelFromLines } = lines
   const { priceAsks, priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -130,6 +130,29 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     }, () => priceAsks.here() && (start || latest()), { stands: () => !latest(), notRun: SOURCE_NOT_READ })
   }
 
+  /**
+   * #1898: what the person may change on one line of a note. What is chosen for all lines at once (their VAT rate, their
+   * warehouse, a price for the whole document) is no change of the line: it would keep every line of an invoice replaced.
+   */
+  const says = (l: Line) => JSON.stringify([l.productId || '', l.description || '', l.unit, +l.quantity, docPriceKey.value ? l.chargedPrice : +l.unitPrice, +l.discount || 0])
+  /**
+   * The lines of the document `id`, each once, for the form to hold. What came from another document goes, and so does what
+   * came from this one before; a line the person typed or changed stays, a changed one of this document in its own place.
+   */
+  function linesWithOwn(id: string, source: Line[], stays: (l: Line) => boolean = () => true): Line[] {
+    const from = source.map((l, i) => ({ ...l, sourceLine: { of: `${id}#${i}`, was: says(l) } }) as Line)
+    const all = [...from]
+    const own = form.lines.filter((l) => (l.productId || l.description?.trim() || +l.unitPrice) && stays(l)
+      && (l.sourceLine ? l.sourceLine.was !== says(l) : l.chargedPrice === undefined))
+    for (const l of own) {
+      const at = from.findIndex((s) => s.sourceLine.of === l.sourceLine?.of)
+      if (at < 0) all.push(l)
+      else all[at] = l
+    }
+    if (own.length) showSnackbar(t('invoicing.ownLinesStay', { n: own.length }), 'warning', 8000)
+    return all
+  }
+
   // ── related-invoice autofill (credit / debit) ──
   /** The invoice the form's lines already come from (copied, or kept with them): the watcher below must not copy it again. */
   let prefilledFrom = ''
@@ -145,7 +168,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   if (config.relatedInvoiceAutofill) {
     watch(
       () => form.relatedInvoiceId,
-      async (newId) => {
+      async (newId, oldId) => {
         if (!newId && !isEdit.value) form.sourceRoundsLines = null // #1537: no invoice to follow, so the org's rule
         // #1789: another invoice's discount is not this one's. The one just loaded or copied is.
         if (!newId || newId !== (isEdit.value ? String(invoiceData.value?.relatedInvoiceId || '') : prefilledFrom)) form.invoiceDiscount = null
@@ -160,6 +183,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           return
         }
         // #1892: what the person types while the invoice loads is theirs, and is not lost with the lines it replaces.
+        // So is what they typed before it, once the note had an invoice: a first one replaces it (#1793).
         const before = new Map(form.lines.map((l) => [toRaw(l), JSON.stringify(l)]))
         const discountBefore = form.documentDiscount
         await readSource(async (latest) => {
@@ -175,10 +199,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             if (note.currency) form.currency = note.currency
             form.exchangeRate = note.exchangeRate
             if (note.lines.length) {
-              // A line of the invoice picked before goes with it, changed or not.
-              const typed = form.lines.filter((l) => l.chargedPrice === undefined && (l.productId || l.description || l.unitPrice) && before.get(toRaw(l)) !== JSON.stringify(l))
+              const had = !!oldId || form.lines.some((l) => l.chargedPrice !== undefined)
               const discount = form.documentDiscount
-              form.lines = [...(note.lines as Line[]), ...typed]
+              form.lines = linesWithOwn(newId, note.lines as Line[], (l) => had || before.get(toRaw(l)) !== JSON.stringify(l))
               sourceUnread.value = false
               form.documentDiscount = note.documentDiscount
               form.invoiceDiscount = note.invoiceDiscount
@@ -218,16 +241,18 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
    * re-resolution would replace the prices the invoice charged.
    */
   async function prefillFromInvoice(id: string) {
+    const picked = form.relatedInvoiceId
     try {
       const { invoice } = await getDocument(id)
       const note = noteFromInvoice(invoice, baseCurrency.value, await otherNotesOf(invoice))
+      await ensureSelectedContactLoaded(invoice.contactId)
+      if (form.relatedInvoiceId !== picked) return true // #1898: the person picked another meanwhile, which fills the form
       form.sourceRoundsLines = note.sourceRoundsLines
       form.contactId = note.contactId
-      await ensureSelectedContactLoaded(invoice.contactId)
       if (note.currency) form.currency = note.currency
       form.exchangeRate = note.exchangeRate
       if (note.paymentMethod) form.paymentMethod = note.paymentMethod
-      form.lines = note.lines as Line[]
+      form.lines = linesWithOwn(id, note.lines as Line[])
       sourceUnread.value = false
       form.documentDiscount = note.documentDiscount
       form.invoiceDiscount = note.invoiceDiscount
@@ -252,24 +277,23 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
    * note keeps the invoice it corrects, and its own lines rather than that invoice's.
    */
   async function prefillFromCopy(id: string) {
+    const picked = form.relatedInvoiceId
     try {
       const { invoice: source } = await getDocument(id)
       const copy = copyOfDocument(source, baseCurrency.value)
-      form.contactId = copy.contactId
       await ensureSelectedContactLoaded(source.contactId)
+      if (form.relatedInvoiceId !== picked) return true
+      form.contactId = copy.contactId
       if (copy.currency) form.currency = copy.currency
       form.exchangeRate = copy.exchangeRate
       if (config.paymentMethodMode !== 'fixed') form.paymentMethod = copy.paymentMethod
-      form.notes = copy.notes
-      form.terms = copy.terms
-      form.footer = copy.footer
-      form.reason = copy.reason
+      for (const text of ['notes', 'terms', 'footer', 'reason'] as const) form[text] ||= copy[text] // #1898: typed meanwhile, it stays
       form.tags = copy.tags
       if (copy.placeOfTransaction) form.placeOfTransaction = copy.placeOfTransaction
       if (config.captureBillingAddress && copy.billingAddress) form.billingAddress = { ...copy.billingAddress } as any
       // #1339: a copied note's lines keep the prices they credit or charge, as its source's did.
       const copied = (copy.lines as Line[]).map((l) => (config.relatedInvoiceAutofill ? { ...l, chargedPrice: l.unitPrice } : l))
-      form.lines = [...copied, emptyLine()]
+      form.lines = [...linesWithOwn(id, copied), emptyLine()]
       sourceUnread.value = false
       form.documentDiscount = copy.documentDiscount
       if (config.showRelatedInvoice && copy.relatedInvoiceId) {
