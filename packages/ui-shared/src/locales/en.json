@@ -7360,7 +7360,7 @@
         "settleMade": "Version {from} was settled, asked on {when}: there is no way back from it any more.",
         "settleUnknown": "The server was asked to settle version {from} on {when}, but what came of it is not known here. If the way back is still offered, it was not done.",
         "settleNot": "Settling version {from}, asked on {when}, was not done. {why}",
-        "lastMaybe": "The ask of {when} for the way back from {from} to {to} has ended, but the server may have begun it before that: it has not answered yet, and is asked on until it does.",
+        "lastMaybe": "The ask of {when} for the way back from {from} to {to} has ended, but the server may have begun it before that: it has not said what came of it.",
         "lastTook": "The server took up the way back from {from} to {to}, asked on {when}. What came of it has not reached this page yet.",
         "noRightUnheard": "The ask of {when} was ended, because the person who asked no longer has the right to it. The server has not confirmed yet that it had not begun. Another person with the right can ask anew at once."
       },

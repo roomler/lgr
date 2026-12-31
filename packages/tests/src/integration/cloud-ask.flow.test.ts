@@ -8,10 +8,11 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
-import { AuditLog, GlobalAuditEntry, NodeState, OrgHome, ServerNode, User } from 'db/models'
+import { mongoose } from 'db/connection'
+import { AuditLog, GlobalAuditEntry, Identity, NodeState, OrgHome, ServerNode, User } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { alarmsOfNode } from 'services/biz/node/node-alarms'
-import { cloudAskClock } from 'services/biz/node/cloud-ask.service'
+import { cloudAskClock, serverAskFrame } from 'services/biz/node/cloud-ask.service'
 import { askClock, cloudAsk, settleWord, takeUpWayBack, wayBackWord } from 'services/biz/node/way-back-ask.service'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { nodeController } from '../../../api/src/controllers/node.controller'
@@ -475,14 +476,17 @@ describe('what the page says of an ask the server was not heard of again', () =>
   })
 
   it('may have begun, as far as lgrai.app knows: never told as begun, nor as nothing changed, its own clock set back too', async () => {
-    for (const [slug, word, clock] of [['cloudnever', null, 61], ['cloudwaited', 'waits', 61], ['cloudclock', null, -5]] as const) {
+    for (const [slug, word, clock] of [['cloudnever', null, 61], ['cloudwaited', 'waits', 61], ['cloudstood', 'stands', 61], ['cloudclock', null, -5]] as const) {
       const s = await shop(slug)
       const ws = await s.health(FROM, BACK)
       await s.ask()
-      if (word) await handleUplinkMessage(ws, JSON.stringify({ t: 'server-ask-answer', ask: s.asks(ws)[0].ask, state: word, code: 'till_turn' }))
+      if (word) await handleUplinkMessage(ws, JSON.stringify({ t: 'server-ask-answer', ask: s.asks(ws)[0].ask, state: word, ...(word === 'waits' ? { code: 'till_turn' } : {}) }))
       cloudAskClock.now = () => Date.now() + clock * 60_000
       expect([slug, (await s.view()).last.code]).toEqual([slug, 'may_have_begun'])
       Object.assign(cloudAskClock, clocks.cloud)
+      // And once a new ask stands: the words are true of all of them (`unit/way-back-card.test.ts`).
+      expect((await s.ask()).status).toBe(200)
+      expect([slug, (await s.view()).last.code]).toEqual([slug, 'may_have_begun'])
     }
     // One no link has carried changed nothing.
     const s = await shop('cloudunsaid')
@@ -550,6 +554,60 @@ describe('the right of the person who asked, read live', () => {
     expect((await s.server(ws, next)).state).toBe('stands')
     const there: any[] = await AuditLog.find({ entityType: 'server', entityName: /taken back/ }).lean()
     expect(there.map(e => e.changes.map((c: any) => [c.field, c.newValue]).slice(1))).toEqual([[['askedFrom', 'lgrai.app'], ['askedBy', 'lgrai.app'], ['reason', 'the person who asked no longer has the right to it']]])
+  })
+
+  it('is no more of a person who was switched off, in the organization or on lgrai.app', async () => {
+    for (const slug of ['cloudoffhere', 'cloudoffthere']) {
+      const s = await shop(slug)
+      await s.health(FROM, BACK)
+      for (const w of sockets.splice(0)) await handleUplinkClose(w)
+      const identityId = new mongoose.Types.ObjectId()
+      await Identity.collection.insertOne({ _id: identityId, email: `admin@${slug}.test`, isActive: true } as any)
+      await User.collection.updateOne({ username: `${slug}-admin` }, { $set: { identityId } })
+      await s.ask()
+      if (slug === 'cloudoffhere') await User.collection.updateOne({ username: `${slug}-admin` }, { $set: { isActive: false } })
+      else await Identity.collection.updateOne({ _id: identityId }, { $set: { isActive: false } })
+      expect([slug, s.asks(await s.link())]).toEqual([slug, []])
+      const { serverAsk }: any = await ServerNode.findById(s.nodeId).lean()
+      expect([slug, serverAsk.open, serverAsk.last.ended.why]).toEqual([slug, null, 'no_right'])
+    }
+  })
+
+  /** The database as the read of the right meets it, while `work` runs. */
+  const reading = async (as: (name: string, real: any) => any, work: () => Promise<unknown>) => {
+    const db: any = mongoose.connection.db
+    const real = db.collection
+    db.collection = function (name: string, ...rest: any[]) { return as(name, real.call(db, name, ...rest)) }
+    try { return await work() } finally { delete db.collection }
+  }
+
+  it('that cannot be read ends nothing: nothing is said, and the ask is said at the next look', async () => {
+    const s = await shop('cloudunread')
+    await s.health(FROM, BACK)
+    for (const w of sockets.splice(0)) await handleUplinkClose(w)
+    await s.ask()
+    for (const which of ['users', 'roles']) {
+      let asked = 0
+      const said = await reading((name, real) => (name === which ? { findOne: async () => { asked++; throw new Error('the pool was cleared') } } : real), () => serverAskFrame(s.nodeId).catch((e: any) => e.code))
+      const { serverAsk }: any = await ServerNode.findById(s.nodeId).lean()
+      expect([which, asked > 0, said, !!serverAsk.open, serverAsk.last]).toEqual([which, true, 'role_check_unavailable', true, undefined])
+    }
+    expect(s.asks(await s.link()).map((m: any) => !!m.takeBack)).toEqual([false])
+  })
+
+  it('ends an ask as it is when the end is written: one said meanwhile is taken back at the server too', async () => {
+    const s = await shop('cloudmeanwhile')
+    await s.health(FROM, BACK)
+    for (const w of sockets.splice(0)) await handleUplinkClose(w)
+    await s.ask()
+    await lose('cloudmeanwhile')
+    let once = true
+    // Another process says it while this one reads the right.
+    const frame: any = await reading((name, real) => (name !== 'users' || !once ? real : {
+      findOne: async (...q: any[]) => { once = false; const member = await real.findOne(...q); await ServerNode.updateOne({ _id: s.nodeId }, { $set: { 'serverAsk.open.said': true } }); return member },
+    }), () => serverAskFrame(s.nodeId))
+    expect([once, !!frame?.takeBack]).toEqual([false, true])
+    expect((await call('GET', s.url, s.second.token)).json.nodes[0].wayBack.last.code).toBe('no_right_unheard')
   })
 
   it('does not stop one the server has begun', async () => {
@@ -623,9 +681,27 @@ describe('the audit entries of a settle and of a taking back', () => {
   })
 })
 
+describe('a taking back by two people in the same moment', () => {
+  it('is one, with one entry, and both are told that it was taken back', async () => {
+    const s = await shop('cloudtwoback')
+    await s.health(FROM, BACK)
+    const seen: string[] = []
+    for (let i = 0; i < 12; i++) {
+      await ServerNode.updateOne({ _id: s.nodeId }, { $unset: { serverAsk: 1 } })
+      for (const Model of [GlobalAuditEntry, AuditLog]) await Model.collection.deleteMany({})
+      await s.ask()
+      const { ask } = (await s.view()).asked
+      const both = await Promise.all([s.admin, s.second].map(p => call('POST', `${s.url}/${s.nodeId}/ask/take-back`, p.token, { ask })))
+      const rows = await GlobalAuditEntry.countDocuments({ entityName: /taken back/ }) + await AuditLog.countDocuments({ entityName: /taken back/ })
+      seen.push(`${both.map(r => r.status)} ${rows} ${(await s.view()).asked.takingBack}`)
+    }
+    expect([...new Set(seen)]).toEqual(['200,200 1 true'])
+  })
+})
+
 describe('the alarm for a way back, from the health alone', () => {
   const alarmsOf = async (s: Awaited<ReturnType<typeof shop>>) => (await alarmsOfNode(s.nodeId, s.orgId)).filter(a => a.kind.startsWith('way_back')).map(a => [a.kind, a.detail])
-  const ON_TO = { ...BACK, from: TO, to: null, confirmedAt: null, waysBack: 1 }
+  const ON_TO = { ...BACK, from: TO, to: null, confirmedAt: null, waysBack: 1, lastBack: 'person' }
 
   it('stands after a way back in a handover\'s watch, seen while it was watched or not at all, and ends with the next version', async () => {
     for (const [slug, seen] of [['cloudwatchseen', true], ['cloudwatchmissed', false]] as const) {
@@ -637,10 +713,23 @@ describe('the alarm for a way back, from the health alone', () => {
       await s.health(TO, { ...ON_TO, refused: 'nothing_before' })
       expect(await alarmsOf(s)).toEqual([['way_back', TO]])
       // The next version is installed, fails its watch, and the server returns by itself: no way back of a person's.
-      await s.health('0.1.21', { ...BACK, from: '0.1.21', to: TO, confirmedAt: null, waysBack: 1 })
+      await s.health('0.1.21', { ...BACK, from: '0.1.21', to: TO, confirmedAt: null, waysBack: 1, lastBack: 'person' })
       expect(await alarmsOf(s)).toEqual([])
-      await s.health(TO, { ...ON_TO, refused: 'nothing_before' })
+      await s.health(TO, { ...ON_TO, refused: 'nothing_before', waysBack: 2, lastBack: 'own' })
       expect(await alarmsOf(s)).toEqual([])
+    }
+  })
+
+  // The numbers and the words of `way_back_page.rs`, test `the_last_way_back_is_told_as_the_servers_own_or_a_persons`.
+  it('is not raised by an update that failed its watch, and is by a person\'s way back in that watch; a server that does not say which raises it for both', async () => {
+    for (const [slug, lastBack, raised] of [['cloudown', 'own', false], ['cloudperson', 'person', true], ['cloudnoword', null, true], ['cloudodd', 'another', true]] as const) {
+      const s = await shop(slug)
+      await s.health(FROM, { ...BACK, from: FROM, to: null, waysBack: 0 })
+      await s.health('0.1.21', { ...BACK, from: '0.1.21', to: null, refused: 'watched', confirmedAt: null, waysBack: 0 })
+      for (let i = 0; i < 2; i++) {
+        await s.health(FROM, { ...BACK, to: null, refused: 'nothing_before', waysBack: 1, ...(lastBack ? { lastBack } : {}) })
+        expect([slug, await alarmsOf(s)]).toEqual([slug, raised ? [['way_back', FROM]] : []])
+      }
     }
   })
 

@@ -7360,7 +7360,7 @@
         "settleMade": "Version {from} ist auf Anforderung vom {when} endgültig: Von ihr gibt es keinen Weg zurück mehr.",
         "settleUnknown": "Am {when} wurde angefordert, Version {from} endgültig zu machen; was daraus wurde, ist hier nicht bekannt. Wird der Rückweg noch angeboten, ist es nicht geschehen.",
         "settleNot": "Version {from} wurde auf die Anforderung vom {when} nicht endgültig. {why}",
-        "lastMaybe": "Die Anforderung vom {when} für den Rückweg von {from} zu {to} ist beendet, aber der Server hat ihn davor vielleicht begonnen: Er hat noch nicht geantwortet und wird weiter gefragt, bis er es tut.",
+        "lastMaybe": "Die Anforderung vom {when} für den Rückweg von {from} zu {to} ist beendet, aber der Server hat ihn davor vielleicht begonnen: Was daraus wurde, hat er nicht gemeldet.",
         "lastTook": "Der Server hat den am {when} angeforderten Rückweg von {from} zu {to} übernommen. Das Ergebnis ist noch nicht auf dieser Seite angekommen.",
         "noRightUnheard": "Die Anforderung vom {when} wurde beendet, weil die Person, die sie gestellt hat, das Recht dazu nicht mehr hat. Der Server hat noch nicht bestätigt, dass er nicht begonnen hatte. Eine andere Person mit diesem Recht kann es sofort neu anfordern."
       },

@@ -28,6 +28,9 @@ const OPEN: WayBack = { from: '0.1.20', to: '0.1.19', by: 'restart', confirmedAt
 const ASKED = { from: '0.1.20', to: '0.1.19', askedAt: '2026-12-30T10:00:00Z', by: 'Ivan', reason: 'A wrong total' }
 const STANDS = { ...ASKED, endsAt: '2026-12-30T11:00:00Z', takenUp: false, ask: 'ask-one-1' }
 
+/** That the server gave no answer, or that it is asked on. */
+const NO_ANSWER_OR_ASKED_ON = { en: /not answered|asked on until|asked again/, bg: /не е отговорил|изпраща/, de: /nicht geantwortet|gefragt/, mk: /не одговорил|испраќа/ }
+
 /** The codes written in the sources that answer them. */
 function codes(): string[] {
   const read = (p: string) => readFileSync(join(REPO, p), 'utf8')
@@ -135,6 +138,8 @@ describe('the way back on the server\'s status page (FR-20.152)', () => {
         t('serverStatus.wayBack.cloud.lastMaybe', v), t('serverStatus.wayBack.cloud.lastTook', v), t('serverStatus.wayBack.cloud.noRightUnheard', v), t('serverStatus.wayBack.cloud.noRightUnheard', v),
       ])
       expect(settled('may_have_begun').came).toBe(settled('outcome_unknown').came)
+      // True too where the server had answered that it waits, and once a new ask stands, which alone is said then.
+      expect(back('may_have_begun')).not.toMatch(NO_ANSWER_OR_ASKED_ON[locale])
       expect(back('no_right')).toContain(t('serverStatus.wayBack.why.no_right'))
       expect(settled('went_back_since').came).toContain(t('serverStatus.wayBack.why.went_back_since'))
     }

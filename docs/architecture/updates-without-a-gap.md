@@ -939,7 +939,8 @@ organization on the server, as a way back is.
 Both kinds name how many ways back the server had told of (row 91). A way back that names no count is judged by its name and version alone:
 one of an lgrai.app from before the count, of an API from before it under a newer helper, or of any API under a helper from before it. Before
 each saying lgrai.app reads whether the person who asked still has the right; without it the ask ends, and one the server may have is taken
-back there first. What the server has begun is made.
+back there first. What the server has begun is made. The count holds the server's own returns from an update that failed its watch too, so the
+health says whose the last one was, and lgrai.app's alarm is for a person's alone.
 
 Each door first says what going back will do, and asks for a yes: from which version to which, how
 long since the confirmation, that nothing is restored and nothing written since is lost; or that it

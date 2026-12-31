@@ -80,5 +80,11 @@ The path: the yes on the Servers page (`ServerNode.serverAsk`, `cloud-ask.servic
   server never said that it began.
 - ⚠ **The health and `wentBack` are one write** (`keepHealth`), on the health it was compared with: the change is seen once. It goes with the next version.
 - ⚠ **`waysBack` goes with both kinds, at each step** (frame, record, the API's word, `PageAsk`). Absent is an older side's, and is no refusal.
+- ⚠ **The count holds the server's own returns from a failed update too**: whose the last one was is said beside it (`lastBack`, `install.rs` `last_back_own`),
+  and lgrai.app's alarm is for a person's alone (`wentBackOf`). A new place that writes `ways_back` writes that too. Absent, the alarm is raised for both.
+- ⚠ **An act of a person on lgrai.app and its audit entry are one transaction** (`takeBackServerAsk`): written one after the other, two people in the
+  same moment made two entries. `recordAuditEntry` takes the `session` and answers false, never throws: the caller ends the transaction.
+- ⚠ **The words for `may_have_begun` say only that the server has not said what came of it**: it may have answered "waits", and a new ask is said in its place.
+- ⚠ **What `main.rs` gives `health` is held by its words** (`main_gives_the_health_…`): no test runs `main`. A change there changes that test.
 - ⚠ **`way_back_page.rs#health` is the one maker of the health frame that is sent**: without `goBack` lgrai.app takes the server for an old one.
 - What is of the moment is in `PASSES`; a new code that is not there ends the ask.

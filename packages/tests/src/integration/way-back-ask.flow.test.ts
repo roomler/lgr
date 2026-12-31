@@ -122,6 +122,17 @@ describe('the way back asked on the server\'s status page (FR-20.152)', () => {
     expect(await entries()).toHaveLength(2)
   }, 60_000)
 
+  it('names the ways back the page was told of (row 91), and none where the supervisor says none', async () => {
+    const a = await org('wb-count')
+    const admin = await a.token('admin')
+    for (const waysBack of [3, undefined]) {
+      supervisorSays({ ...OPEN, waysBack })
+      await NodeState.deleteMany({})
+      expect((await press(a.id, admin)).status).toBe(200)
+      expect((await wayBackWord())!.waysBack).toBe(waysBack)
+    }
+  })
+
   it('is an administrator\'s of an organization on this server, and nobody else\'s', async () => {
     const a = await org('wb-b')
     const away = await org('wb-away')
