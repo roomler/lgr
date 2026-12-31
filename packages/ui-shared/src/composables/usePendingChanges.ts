@@ -473,7 +473,8 @@ export function usePendingChanges(config: PendingChangesConfig) {
       if (lost || keep({ beside, giveUp: giveUp() })) {
         left = true
         const ended = router.afterEach((_to, _from, failure) => { ended(); if (failure) left = false })
-        return leftFirst(!lost)
+        leftFirst(!lost)
+        return
       }
       lost = !makeRoom()
     }

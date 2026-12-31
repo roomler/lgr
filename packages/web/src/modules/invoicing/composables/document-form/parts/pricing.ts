@@ -40,7 +40,8 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
       line.unitPrice = data.finalPrice
       line.priceExplanation = data.steps
       line.resolvedPrice = data.finalPrice
-    }, () => latest() && stillAsked())
+      asks.came(line)
+    }, () => latest() && stillAsked(), { stands: asks.cameSince(line) })
   }
 
   /** The person typed this line's price, or picked it in its list: no answer asked for before comes over it. */
@@ -160,13 +161,17 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     }
   }
 
+  /** #1898: a price chosen for the document, then another, then the first again: only what was asked for last is waited for. */
+  let docAsk = 0
+  let lastAsk = 0
   /** Give one line the document-wide price; false when its product has no price by that name, or the line got its own. */
   async function applyDocPriceToLine(line: Line, stillAsked = asks.since(line)): Promise<boolean> {
     const key = docPriceKey.value
     if (!key || !line.productId) return false
     const contact = form.contactId
+    const mine = docAsk
     // The choice, the customer (its change applies the choice again) or the line may have changed while they loaded.
-    const wanted = () => docPriceKey.value === key && form.contactId === contact && stillAsked()
+    const wanted = () => mine === docAsk && docPriceKey.value === key && form.contactId === contact && stillAsked()
     return await priceAsked(async () => {
       const option = optionForChoice(await lineOptions(line, true), key)
       if (!option || !wanted()) return false
@@ -177,6 +182,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
 
   async function applyDocPrice(key: string | null, asked = asks.sinceAll()) {
     docPriceKey.value = key || null
+    docAsk++
     if (!docPriceKey.value) {
       // Back to automatic: every line resolves its own price again, as on a contact change.
       form.lines.forEach((l) => {
@@ -245,8 +251,9 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     const lines = form.lines.filter((l) => l.productId && asked(l))
     if (!lines.length) return
     const contactAtStart = form.contactId
+    const mine = ++lastAsk
     // The customer, or the choice itself, may have changed while the prices were loading.
-    const chosen = () => form.contactId === contactAtStart && useLastPrice.value
+    const chosen = () => mine === lastAsk && form.contactId === contactAtStart && useLastPrice.value
     const wanted = () => chosen() && lines.some((l) => asked(l)?.())
     lastPriceLoading.value = true
     await priceAsked(async () => {
@@ -275,7 +282,8 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     if (!useLastPrice.value || !form.contactId || !line.productId) return
     const contact = form.contactId
     const article = line.productId
-    const wanted = () => useLastPrice.value && form.contactId === contact && stillAsked()
+    const mine = lastAsk
+    const wanted = () => mine === lastAsk && useLastPrice.value && form.contactId === contact && stillAsked()
     // No answer: the line keeps the price it resolved to.
     await priceAsked(async () => {
       const lp = (await fetchLastPrices([article]))[article]
@@ -322,7 +330,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
   }
 
   return {
-    priceAsks: asks, resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes: asks.givenTo, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected,
+    priceAsks: asks, resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes: asks.givenTo, onLinePriceCame: asks.came, linePriceCameTimes: asks.cameTo, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected,
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, priceOptionsCache, loadDocPriceChoices,
     applyDocPriceToLine, applyDocPrice,
     lastPriceEnabled, useLastPrice, lastPriceLoading, applyLastPriceToLine, onUseLastPriceChange, reResolveLinePrices,

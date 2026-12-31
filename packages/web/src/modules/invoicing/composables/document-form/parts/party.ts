@@ -11,6 +11,7 @@ import { getDocument, listDocuments, listNotesOf, type DocumentContact, type Doc
 import { getContact, listContacts } from '../../../api/contacts'
 import { getProduct } from '../../../api/products'
 import { listWarehouses } from '../../../api/warehouses'
+import { priceAsked, SOURCE_NOT_READ } from 'ui-shared/composables/price-lookups'
 import { reportError } from 'ui-shared/composables/report-error'
 import { copyOfDocument, noteFromInvoice, round2 } from '../document-payload'
 import { NO_NOTES, invoiceDiscountOf, noteShareOf, type InvoiceDiscount, type InvoiceNotes } from '../note-discount'
@@ -24,7 +25,7 @@ import type { FormProducts } from './products'
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
   const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData } = s
   const { syncDocLevelFromLines } = lines
-  const { priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
+  const { priceAsks, priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
   const { onProductSelected } = products
 
@@ -136,44 +137,50 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
         // #1892: what the person types while the invoice loads is theirs, and is not lost with the lines it replaces.
         const before = new Map(form.lines.map((l) => [toRaw(l), JSON.stringify(l)]))
         const discountBefore = form.documentDiscount
-        try {
-          const { invoice } = await getDocument(newId)
-          const notes = await otherNotesOf(invoice)
-          // The user may have picked another invoice while this one loaded.
-          if (form.relatedInvoiceId !== newId) return
-          const note = noteFromInvoice(invoice, baseCurrency.value, notes)
-          form.sourceRoundsLines = note.sourceRoundsLines
-          // Before anything is awaited, with the lines and the discount: in the form's own currency its share of the
-          // invoice's discount is another number, and the amount was taken for the person's (#1789).
-          if (note.currency) form.currency = note.currency
-          form.exchangeRate = note.exchangeRate
-          if (note.lines.length) {
-            // A line of the invoice picked before goes with it, changed or not.
-            const typed = form.lines.filter((l) => l.chargedPrice === undefined && (l.productId || l.description || l.unitPrice) && before.get(toRaw(l)) !== JSON.stringify(l))
-            const discount = form.documentDiscount
-            form.lines = [...(note.lines as Line[]), ...typed]
-            form.documentDiscount = note.documentDiscount
-            form.invoiceDiscount = note.invoiceDiscount
-            if (discount !== discountBefore) {
-              form.documentDiscount = discount
-              if (form.invoiceDiscount) form.invoiceDiscount = { ...form.invoiceDiscount, own: true }
+        // #1898: a save waits for the invoice, as for a price: before it the note was stored with no lines and a total of 0.
+        await priceAsked(async () => {
+          try {
+            const { invoice } = await getDocument(newId)
+            const notes = await otherNotesOf(invoice)
+            // The user may have picked another invoice while this one loaded.
+            if (form.relatedInvoiceId !== newId) return
+            const note = noteFromInvoice(invoice, baseCurrency.value, notes)
+            form.sourceRoundsLines = note.sourceRoundsLines
+            // Before anything is awaited, with the lines and the discount: in the form's own currency its share of the
+            // invoice's discount is another number, and the amount was taken for the person's (#1789).
+            if (note.currency) form.currency = note.currency
+            form.exchangeRate = note.exchangeRate
+            if (note.lines.length) {
+              // A line of the invoice picked before goes with it, changed or not.
+              const typed = form.lines.filter((l) => l.chargedPrice === undefined && (l.productId || l.description || l.unitPrice) && before.get(toRaw(l)) !== JSON.stringify(l))
+              const discount = form.documentDiscount
+              form.lines = [...(note.lines as Line[]), ...typed]
+              form.documentDiscount = note.documentDiscount
+              form.invoiceDiscount = note.invoiceDiscount
+              if (discount !== discountBefore) {
+                form.documentDiscount = discount
+                if (form.invoiceDiscount) form.invoiceDiscount = { ...form.invoiceDiscount, own: true }
+              }
+              // The doc-level tax-rate / warehouse controls show what the copied lines carry.
+              syncDocLevelFromLines()
             }
-            // The doc-level tax-rate / warehouse controls show what the copied lines carry.
-            syncDocLevelFromLines()
+            // #1339: and the invoice's customer, currency and rate, as a note opened from the invoice takes them. Picked
+            // first, the invoice left the customer empty, and picking it then (`onContactChange`) re-priced the copied
+            // lines at today's selling price. Set without `onContactChange`, as `prefillFromInvoice` does; the API
+            // refuses a note for another customer than its invoice's anyway.
+            if (note.contactId && note.contactId !== form.contactId) {
+              form.contactId = note.contactId
+              await ensureSelectedContactLoaded(invoice.contactId)
+              void fetchInvoices() // the related-invoice candidates narrow to this customer
+            }
+            // #1247: and its payment method. A note started in cash kept cash for an invoice paid by bank, and its issue
+            // tried to give back cash nobody took.
+            if (note.paymentMethod) form.paymentMethod = note.paymentMethod
+          } catch (e) {
+            reportError(e)
+            throw e
           }
-          // #1339: and the invoice's customer, currency and rate, as a note opened from the invoice takes them. Picked
-          // first, the invoice left the customer empty, and picking it then (`onContactChange`) re-priced the copied
-          // lines at today's selling price. Set without `onContactChange`, as `prefillFromInvoice` does; the API
-          // refuses a note for another customer than its invoice's anyway.
-          if (note.contactId && note.contactId !== form.contactId) {
-            form.contactId = note.contactId
-            await ensureSelectedContactLoaded(invoice.contactId)
-            void fetchInvoices() // the related-invoice candidates narrow to this customer
-          }
-          // #1247: and its payment method. A note started in cash kept cash for an invoice paid by bank, and its issue
-          // tried to give back cash nobody took.
-          if (note.paymentMethod) form.paymentMethod = note.paymentMethod
-        } catch (e) { reportError(e) }
+        }, () => priceAsks.here() && form.relatedInvoiceId === newId, { notRun: SOURCE_NOT_READ })
       },
     )
   }
@@ -206,8 +213,10 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       syncDocLevelFromLines()
       // The related-invoice candidates narrow to this customer, as a pick of the customer does.
       void fetchInvoices()
+      return true
     } catch {
       /* The user picks the invoice by hand, as before. */
+      return false
     }
   }
 
@@ -245,8 +254,10 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       }
       syncDocLevelFromLines()
       await seedUnseededLines()
+      return true
     } catch {
       /* A blank form, as „Нов" opens. */
+      return false
     }
   }
 
@@ -262,12 +273,14 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     try {
       const { product } = await getProduct(encodeURIComponent(id))
       const line = form.lines[0]
-      if (!line) return
+      if (!line) return true
       line.productId = product._id
       line.description = product.name
       await onProductSelected(0, product)
+      return true
     } catch {
       /* A blank form, as „Нов" opens. */
+      return false
     }
   }
 

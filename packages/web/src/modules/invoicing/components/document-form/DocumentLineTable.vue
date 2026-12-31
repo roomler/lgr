@@ -228,10 +228,12 @@
                 :price-explanation="line.priceExplanation"
                 :auto-apply-resolved="!line.loaded && !line.pricePinned"
                 :given="linePriceGivenTimes(line)"
+                :came="linePriceCameTimes(line)"
                 :typed="typesPrice"
                 class="flex-grow-1"
                 @update:model-value="onLinePriceChange(idx, $event)"
                 @update:price-explanation="line.priceExplanation = $event"
+                @resolved="onLinePriceCame(line)"
                 @chosen="onLinePriceGiven(line)"
               />
               <!-- A credit note (outgoing) and the bills take a typed figure here; on a SALES document only a role
@@ -370,7 +372,7 @@ const {
   onProductScanned,
   openProductPicker,
   onLinePriceChange,
-  onLinePriceGiven, linePriceGivenTimes,
+  onLinePriceGiven, linePriceGivenTimes, onLinePriceCame, linePriceCameTimes,
   onLinePriceManualChange,
   onLinePriceSelected,
   docPriceEnabled,

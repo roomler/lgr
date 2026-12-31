@@ -11,7 +11,8 @@
     "onLine": "Zeile {line}, {field}"
   },
   "linePrice": {
-    "notRun": "Nicht ausgeführt: Der Server hat für eine Zeile keinen Preis geliefert. Angezeigt wird der bisherige Preis. Prüfen Sie ihn und drücken Sie dann erneut, um damit fortzufahren."
+    "notRun": "Nicht ausgeführt: Der Server hat für eine Zeile keinen Preis geliefert. Angezeigt wird der bisherige Preis. Prüfen Sie ihn und drücken Sie dann erneut, um damit fortzufahren.",
+    "sourceNotRead": "Es wurde nichts ausgeführt: Der Server hat das Dokument oder den Artikel nicht geliefert, aus dem dieses Dokument ausgefüllt wird. Prüfen Sie die Zeilen und drücken Sie dann erneut, um mit dem Angezeigten fortzufahren."
   },
   "lineScan": {
     "unknown": "Der gescannte Code {code} wurde nicht übernommen: Er gehört zu keinem oder zu mehreren Artikeln. Suchen Sie den Artikel nach seinem Namen.",

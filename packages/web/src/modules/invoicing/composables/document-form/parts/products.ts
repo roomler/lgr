@@ -6,7 +6,7 @@
 import { computed } from 'vue'
 import { lineForScan } from 'ui-shared/composables/line-scan'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
-import { priceAsked } from 'ui-shared/composables/price-lookups'
+import { priceAsked, SOURCE_NOT_READ } from 'ui-shared/composables/price-lookups'
 import type { FormState } from './state'
 import type { FormPricing } from './pricing'
 import type { FormProductUpdate } from './product-update'
@@ -66,7 +66,10 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
       if (useLastPrice.value && line.productId) await applyLastPriceToLine(line, stillAsked)
     }, stillAsked)
     if (line.productId !== article) return // picked again meanwhile: that pick finishes the line
-    if (grColumnsVisible.value && line.productId) await seedLineProductUpdate(line, priceAtPick)
+    // #1898: a save waits for it too. A bill saved before gave the article its new purchase price, and left the prices that follow it.
+    if (grColumnsVisible.value && line.productId) {
+      await priceAsked(() => seedLineProductUpdate(line, priceAtPick), () => priceAsks.here() && line.productId === article && form.lines.includes(line), { notRun: SOURCE_NOT_READ })
+    }
     // Lines may have come and gone while the answers were awaited: this one's place now, or none.
     idx = form.lines.indexOf(line)
     if (idx < 0) return

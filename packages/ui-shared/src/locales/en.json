@@ -11,7 +11,8 @@
     "onLine": "Line {line}, {field}"
   },
   "linePrice": {
-    "notRun": "Nothing was done: the server gave no price for a line. The page shows the price from before. Check it, then press again to go on with it."
+    "notRun": "Nothing was done: the server gave no price for a line. The page shows the price from before. Check it, then press again to go on with it.",
+    "sourceNotRead": "Nothing was done: the server did not give the document or the article this one is filled from. Check the lines, then press again to go on with what the page shows."
   },
   "lineScan": {
     "unknown": "Scanned code {code} is not on the lines: it names no article, or more than one. Search for the article by its name.",

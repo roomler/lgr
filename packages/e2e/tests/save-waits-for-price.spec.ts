@@ -50,19 +50,20 @@ async function world() {
   }, 'invoice')
   const issued = await apiPost(admin, `/invoices/${sold.id}/send`, {})
   expect(issued.status, await issued.clone().text()).toBeLessThan(300)
-  return { customers, articles }
+  const { invoice } = await apiGet(admin, `/invoices/${sold.id}`)
+  return { customers, articles, invoice: { id: sold.id, number: String(invoice.invoiceNumber) } }
 }
 
 /** The page's questions about prices and scanned codes, and what a Save sends. */
-async function wire(page: Page, questions = /\/(pricing\/(resolve|options|last-prices)|catalog\/lookup)\?/) {
+async function wire(page: Page, questions = /\/(pricing\/(resolve|options|last-prices)|(catalog|product)\/lookup)\?/) {
   let how: 'free' | 'hold' | 'fail' = 'free'
-  const waiting: (() => void)[] = []
+  let waiting: { url: string; go: () => void }[] = []
   const sent: { quantity: number; unitPrice: number }[][] = []
   /** A save is stored once this resolves; null: it goes no further. */
   let stored: Promise<void> | null = null
   await page.route(questions, async (route) => {
     if (how === 'fail') return route.fulfill({ status: 500, json: { message: 'x' } })
-    if (how === 'hold') await new Promise<void>((go) => waiting.push(go))
+    if (how === 'hold') await new Promise<void>((go) => waiting.push({ url: route.request().url(), go }))
     await route.continue().catch(() => {})
   })
   await page.route(/\/invoices$/, async (route) => {
@@ -78,7 +79,14 @@ async function wire(page: Page, questions = /\/(pricing\/(resolve|options|last-p
     fail: () => { how = 'fail' },
     /** The next save is stored, once the returned function is called. */
     storeOnce: () => { let go = () => {}; stored = new Promise((r) => { go = r }); return () => go() },
-    letGo: () => { how = 'free'; for (const go of waiting.splice(0)) go() },
+    /** What waits is answered: all of it, or what `only` names, and the rest waits on. */
+    letGo: (only?: string) => {
+      if (!only) how = 'free'
+      const now = waiting.filter((w) => !only || w.url.includes(only))
+      waiting = waiting.filter((w) => !now.includes(w))
+      for (const w of now) w.go()
+    },
+    free: () => { how = 'free' },
   }
 }
 
@@ -316,4 +324,156 @@ test('invoice: left once Save was sent: stored, and not kept as well', async ({ 
   answer()
   await expect.poll(() => kept(page)).toEqual([])
   await expect(toldNotSaved(page)).toBeHidden()
+})
+
+test('cash sale: left while the server is asked whether there is enough: not stored, and said', async ({ page }) => {
+  const { form, net } = await open(page, 'cash sale')
+  let go = () => {}
+  await page.route(/stock-availability\/check/, async (route) => { await new Promise<void>((r) => { go = r }); await route.continue().catch(() => {}) })
+  const asked = page.waitForRequest(/stock-availability\/check/)
+  await form.save(page).click()
+  await asked
+  await leaveByTheMenu(page)
+  await question(page).getByRole('button', { name: 'Confirm' }).click()
+  await expect(page).toHaveURL(/proforma/)
+  go()
+  await expect(toldNotSaved(page)).toBeVisible()
+  expect(net.sent).toEqual([])
+  expect(await kept(page)).toEqual([1])
+})
+
+for (const name of ['cash sale', 'invoice'] as const) {
+  test(`${name}: a code scanned while Save waits for a price is in what is stored`, async ({ page }) => {
+    const { form, net, customers, articles } = await open(page, name)
+    const search = name === 'invoice' ? page.getByTestId('product-field').locator('input').last() : page.locator('.register-catalog input').first()
+    net.hold()
+    await choose(page, form, customers[1].name)
+    await form.save(page).click()
+    await search.click()
+    if (name === 'invoice') await page.keyboard.type(articles[1].sku, { delay: 3 }) // by the scanner's pace
+    else await search.fill(articles[1].sku)
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    net.letGo('/pricing/')
+    await page.waitForTimeout(600)
+    expect(net.sent).toEqual([])
+    net.letGo()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 6 }, { quantity: 1, unitPrice: 6 }]])
+  })
+
+  test(`${name}: no price came: one that comes another way is no refusal any more, and a look at the prices is none`, async ({ page }) => {
+    const { form, net, customers } = await open(page, name)
+    const said = page.locator('.v-snackbar').filter({ hasText: 'the server gave no price for a line' })
+    net.fail()
+    await choose(page, form, customers[1].name)
+    await page.waitForLoadState('networkidle')
+    net.free()
+    await type(page, form, '2')
+    // An invoice's Tab goes into the price, which is to be opened later.
+    if (name === 'cash sale') await page.keyboard.press('Tab')
+    await expect(price(page, form)).toHaveText('6.0000')
+    await form.save(page).click()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 2, unitPrice: 6 }]])
+
+    net.sent.length = 0
+    net.fail()
+    await choose(page, form, customers[0].name)
+    await form.save(page).click()
+    await expect(said).toBeVisible()
+    expect(net.sent).toEqual([])
+    const asked = page.waitForResponse(/\/pricing\/options\?/)
+    await price(page, form).click()
+    await asked
+    await page.keyboard.press('Escape')
+    await form.save(page).click()
+    await expect.poll(() => net.sent, { timeout: 2000 }).toEqual([[{ quantity: 2, unitPrice: 6 }]])
+  })
+}
+
+test('invoice: the last price failed, then came: Save goes at the first press', async ({ page }) => {
+  const { form, net } = await open(page, 'invoice')
+  const last = page.getByTestId('last-price-checkbox').locator('input')
+  net.fail()
+  await last.click()
+  await page.waitForLoadState('networkidle')
+  net.free()
+  await last.click()
+  await expect(price(page, form)).toHaveText('10.0000')
+  await last.click()
+  await expect(price(page, form)).toHaveText('5.5000')
+  await form.save(page).click()
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+})
+
+const save = (page: Page) => forms.invoice.save(page).click()
+const notRead = (page: Page) => page.locator('.v-snackbar').filter({ hasText: 'did not give the document or the article' })
+const sources = {
+  'debit note, its invoice picked': '?type=debit_note',
+  'credit note, its invoice picked': '?type=credit_note',
+  'debit note from the invoice': '?type=debit_note&relatedInvoiceId=',
+  'credit note from the invoice': '?type=credit_note&relatedInvoiceId=',
+  'a copy of an invoice': '?copyOf=',
+}
+for (const [name, query] of Object.entries(sources)) {
+  test(`${name}: Save waits until it was read; not read, it says so and stores nothing`, async ({ page }) => {
+    const { customers, invoice } = await world()
+    await loginForApp(page)
+    const net = await wire(page, /\/invoices\/[0-9a-f]{24}$/)
+    const picks = !query.endsWith('=')
+    const start = async () => {
+      await page.goto(`/invoicing/invoices/new${query}${picks ? '' : invoice.id}`)
+      if (picks) {
+        await choose(page, forms.invoice, customers[0].name)
+        const field = page.locator('.v-autocomplete').filter({ hasText: 'Related Invoice' }).locator('input').first()
+        await field.click()
+        await page.locator('.v-overlay--active .v-list-item').filter({ hasText: invoice.number }).first().click()
+      }
+    }
+    net.hold()
+    await start()
+    await expect.poll(() => net.asked()).toBeGreaterThan(0)
+    await save(page)
+    await page.waitForTimeout(500)
+    expect(net.sent).toEqual([])
+    net.letGo()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+
+    net.sent.length = 0
+    net.fail()
+    await page.goto('about:blank')
+    await start()
+    await page.waitForLoadState('networkidle')
+    await save(page)
+    await expect(notRead(page)).toBeVisible()
+    expect(net.sent).toEqual([])
+  })
+}
+
+test('bill: the prices that follow the purchase price move with one typed right before Save', async ({ page }) => {
+  const admin = await apiLogin()
+  const sku = `E2E-BILL-${Date.now().toString(36)}`.toUpperCase()
+  await made(admin, '/warehouse/product', {
+    sku, name: sku, category: 'Test', type: 'goods', unit: 'pcs', sellingPrice: 10, purchasePrice: 4, taxRate: 20,
+    priceTiers: [{ name: 'E2E margin', percent: 50, finalPrice: 6, manualOverride: false }],
+  }, 'product')
+  const supplier = (await made(admin, '/invoicing/contact', { type: 'supplier', companyName: `Sup ${sku}`, isActive: true }, 'contact')).companyName
+  await loginForApp(page)
+  const net = await wire(page, /\/warehouse\/product\/[0-9a-f]{24}/)
+  await page.goto('/invoicing/bills/new')
+  await choose(page, forms.invoice, supplier)
+  await page.getByLabel(/supplier invoice/i).first().fill(sku)
+  net.hold()
+  const field = page.getByTestId('product-field').locator('input').last()
+  await field.click()
+  await field.fill(sku)
+  await page.locator('.pld-item').filter({ hasText: sku }).first().click()
+  await page.getByTestId('price-plain').locator('input').first().focus()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('5', { delay: 40 })
+  await page.keyboard.press('Tab')
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && /\/invoices/.test(r.url()))
+  await save(page)
+  await page.waitForTimeout(500)
+  net.letGo()
+  expect((await sent).postDataJSON().productUpdates).toMatchObject([{ purchasePrice: 5, priceTiers: [{ name: 'E2E margin', finalPrice: 7.5 }] }])
 })

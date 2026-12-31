@@ -9,6 +9,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
+import { priceAsked, SOURCE_NOT_READ } from 'ui-shared/composables/price-lookups'
 import { reportError } from 'ui-shared/composables/report-error'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
@@ -16,8 +17,9 @@ import { emptyBillingAddress, type FormState, type Line } from './state'
 import type { FormLines } from './lines'
 import type { FormProductUpdate } from './product-update'
 import type { FormParty } from './party'
+import type { FormPricing } from './pricing'
 
-export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdate, party: FormParty) {
+export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdate, party: FormParty, { priceAsks }: FormPricing) {
   const {
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
@@ -230,6 +232,16 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */
   function mountForm() {
     onMounted(async () => {
+      const { copyOf, relatedInvoiceId, productId } = route.query
+      if (isEdit.value || !(copyOf || relatedInvoiceId || productId)) return void await start()
+      // #1898: a save waits until the form is filled from it: before that it stored a document with no lines.
+      await priceAsked(async () => {
+        if ((await start()) === false) throw new Error('not read')
+      }, priceAsks.here, { notRun: SOURCE_NOT_READ })
+    })
+    /** False: what a new document is made from was not read. */
+    async function start(): Promise<boolean | void> {
+      let read = true
       const tasks: Promise<any>[] = [fetchContacts(), fetchWarehouses()]
       if (config.showRelatedInvoice) tasks.push(fetchInvoices())
       // The switch starts on: the category column's options are loaded as the switch would load them.
@@ -269,12 +281,13 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
           const copyOf = String(route.query.copyOf || '')
           const relatedId = String(route.query.relatedInvoiceId || '')
           const productId = String(route.query.productId || '')
-          if (copyOf) await prefillFromCopy(copyOf)
-          else if (relatedId && config.relatedInvoiceAutofill) await prefillFromInvoice(relatedId)
-          else if (productId) await prefillFromProduct(productId)
+          if (copyOf) read = await prefillFromCopy(copyOf)
+          else if (relatedId && config.relatedInvoiceAutofill) read = await prefillFromInvoice(relatedId)
+          else if (productId) read = await prefillFromProduct(productId)
         })
+        return read
       }
-    })
+    }
   }
 
   return { applyImportedDocument, loadDocument, mountForm, keptFromNote }

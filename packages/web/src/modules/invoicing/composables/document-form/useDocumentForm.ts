@@ -66,7 +66,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   const { setGRField, setGRTierPrice } = gr
   const pricing = useFormPricing(state, gr)
   const {
-    resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected, docPriceEnabled, docPriceKey,
+    resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes, onLinePriceCame, linePriceCameTimes, onLinePriceChange, onLinePriceManualChange, onLinePriceSelected, docPriceEnabled, docPriceKey,
     docPriceItems, docPriceLoading, hasPricedLines, loadDocPriceChoices, applyDocPrice, lastPriceEnabled, useLastPrice,
     lastPriceLoading, onUseLastPriceChange,
   } = pricing
@@ -77,7 +77,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   } = products
   const party = useFormParty(state, lines, pricing, gr, products)
   const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
-  const load = useFormLoad(state, lines, gr, party)
+  const load = useFormLoad(state, lines, gr, party, pricing)
   const { applyImportedDocument, loadDocument } = load
   const {
     statusDef, cashSaleRef, attachDialogOpen, attachable, onAttached, issuable, isDraftDoc, correctable, payable,
@@ -415,7 +415,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     fmtCurrency, fmtAmount, fmtPrice, baseCurrency, localeCode,
     // actions / line ops
     formActions, smartButtons, addLine, removeLine, onAddLedgerLines, onProductSelected, onProductCleared,
-    openProductPicker, onProductPicked, onProductScanned, onProductsPicked, resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes, onLinePriceChange, onLinePriceManualChange,
+    openProductPicker, onProductPicked, onProductScanned, onProductsPicked, resolvePriceForLine, onLinePriceGiven, linePriceGivenTimes,
+    onLinePriceCame, linePriceCameTimes, onLinePriceChange, onLinePriceManualChange,
     onLinePriceSelected,
     // one price for the whole document
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, loadDocPriceChoices, applyDocPrice,
