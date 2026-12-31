@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, setSystemTime } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { Vue, memoryStorage, withSetup } from '../helpers/vue-harness'
 import { FALLBACK_ZONE } from 'ui-shared/format/org-day'
-import { BULGARIAN_TIME_ZONE } from 'services/biz/local-day'
+import { BULGARIAN_TIME_ZONE, documentDay } from 'services/biz/local-day'
 import { orgBrief } from 'api/src/auth/session-answer'
 
 // The browser's storage before anything of the UI loads: its plugins read it as they are imported.
@@ -103,6 +103,76 @@ describe('at 00:30 Sofia time on 1 January, a form defaults to its org\'s day (#
     const none = await inOrg({ id: 'o1', name: 'Org', slug: 'org' }, () => useOrgDay())
     expect(none.result.today()).toBe('2027-01-01')
     none.unmount()
+  })
+})
+
+describe('a stored date is loaded as the day the org counts it on (#1910)', () => {
+  const MOMENTS = ['2026-12-30T22:30:00.000Z', '2026-07-14T21:30:00.000Z', '2026-12-31T03:30:00.000Z', '2026-06-01T12:00:00.000Z']
+  const DAYS = ['2026-12-31', '2026-12-31T00:00:00.000Z', '2026-12-31T00:00:00Z']
+
+  it('a moment is its day in the org\'s zone, a calendar date its own day, whatever zone the browser is in, as the server reads both', async () => {
+    try {
+      for (const browser of ['UTC', 'America/New_York', 'Asia/Tokyo']) {
+        process.env.TZ = browser
+        for (const zone of ['Europe/Sofia', 'America/New_York']) {
+          const page = await inOrg(brief(zone), () => useOrgDay())
+          expect([browser, zone, ...MOMENTS.map(page.result.dayOf)]).toEqual([browser, zone,
+            ...(zone === 'Europe/Sofia' ? ['2026-12-31', '2026-07-15', '2026-12-31', '2026-06-01'] : ['2026-12-30', '2026-07-14', '2026-12-30', '2026-06-01'])])
+          expect(DAYS.map(page.result.dayOf)).toEqual(['2026-12-31', '2026-12-31', '2026-12-31'])
+          for (const value of [...MOMENTS, ...DAYS]) expect(page.result.dayOf(value)).toBe(documentDay(value, zone))
+          expect([undefined, null, ''].map(page.result.dayOf)).toEqual(['', '', ''])
+          page.unmount()
+        }
+      }
+    } finally { process.env.TZ = 'UTC' }
+  })
+
+  it('no page cuts a stored date at its `T`, but for the dates that are always a day', () => {
+    // Orders, exchange rates and a statement's lines keep a calendar date. A sale, a movement, a count and a journal entry may
+    // keep a moment: they load through `useOrgDay().dayOf`.
+    const root = web()
+    const cut: Record<string, number> = {}
+    for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.(vue|ts)$/.test(file)) continue
+      const n = readFileSync(join(root, file), 'utf8').split(".split('T')[0]").length - 1
+      if (n) cut[file.replaceAll('\\', '/')] = n
+    }
+    expect(cut).toEqual({
+      'accounting/views/accounting/ExchangeRateFormView.vue': 1,
+      'accounting/views/accounting/ReconciliationView.vue': 1,
+      'orders/views/InternalOrderFormView.vue': 2,
+      'orders/views/OrderFormView.vue': 2,
+    })
+    // The late-invoice warning counts from the sale's day in the shop.
+    expect(readFileSync(web('invoicing', 'components', 'CashSaleInvoiceDialog.vue'), 'utf8')).toContain('dayOf(state.value?.cashSale.issueDate)')
+  })
+
+  it("a list's ZIP is named by the org's day, and its export as the server names it", async () => {
+    setSystemTime(JAN_1_0030_SOFIA)
+    const { useInvoicingExport } = await import('ui-shared/composables/useInvoicingExport')
+    const { useListZipExport } = await import('../../../web/src/modules/invoicing/composables/list-export-zip')
+    const g = globalThis as any
+    const real = { document: g.document, post: httpClient.post, make: URL.createObjectURL, drop: URL.revokeObjectURL }
+    const links: any[] = []
+    g.document = { createElement: () => { const a = { click() {}, remove() {} }; links.push(a); return a }, body: { appendChild() {}, removeChild() {} } }
+    URL.createObjectURL = () => 'blob:x'
+    URL.revokeObjectURL = () => {}
+    httpClient.post = (async (url: string) => url.endsWith('/documents') ? { data: { documents: [] } }
+      : { data: new Blob(['x']), headers: { 'content-disposition': 'attachment; filename="invoice-compact-2027-01-01.xlsx"' } }) as any
+    try {
+      const page = await inOrg(brief('Europe/Sofia'), () => useListZipExport())
+      await page.result.exportZip('invoice', 'pdf', {}, { mode: 'compact', columns: [] })
+      page.unmount()
+      const list = await inOrg(brief('Europe/Sofia'), () => useInvoicingExport(() => '/org/o1'))
+      await list.result.exportList('invoice', 'xlsx', 'compact')
+      expect(links.map(a => a.download)).toEqual(['invoice-2027-01-01.zip', 'invoice-compact-2027-01-01.xlsx'])
+      list.unmount()
+    } finally {
+      g.document = real.document
+      httpClient.post = real.post
+      URL.createObjectURL = real.make
+      URL.revokeObjectURL = real.drop
+    }
   })
 })
 

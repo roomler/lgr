@@ -6,6 +6,7 @@
  *
  * Import-pure.
  */
+import { documentDay } from '../local-day.js'
 
 interface BodyPhrases {
   greeting: string
@@ -45,10 +46,12 @@ export function buildEmailHtml(opts: {
   orgName: string
   message?: string
   locale?: string
+  /** The org's zone (`org-day.ts#orgTimeZone`): a cash sale keeps the moment it was rung, and its day is the shop's (#1910). */
+  timeZone: string
 }): string {
   const L = EMAIL_BODY_I18N[(opts.locale || 'en').slice(0, 2)] || EMAIL_BODY_I18N.en
   const inv = opts.invoice
-  const issued = inv.issueDate ? new Date(inv.issueDate).toISOString().slice(0, 10) : ''
+  const issued = documentDay(inv.issueDate, opts.timeZone)
   const total = `${Number(inv.total || 0).toFixed(2)} ${esc(inv.currency || '')}`.trim()
 
   return [
@@ -77,12 +80,6 @@ export interface MailedDocument {
   total?: string
 }
 
-function day(date: MailedDocument['date']): string {
-  if (!date) return ''
-  const d = new Date(date)
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10)
-}
-
 /** What the mail is called when the person typed no subject: the document, or how many there are. */
 export function docEmailSubject(opts: { documents: readonly MailedDocument[]; orgName: string; locale?: string }): string {
   const [first] = opts.documents
@@ -92,16 +89,17 @@ export function docEmailSubject(opts: { documents: readonly MailedDocument[]; or
 
 /**
  * The note of a mail of any kind of document: one document as a sentence (as `buildEmailHtml` words an invoice), or
- * several as a short list of type, number, date and total, with the person's message under it.
+ * several as a short list of type, number, date and total, with the person's message under it. A date is the day of
+ * `timeZone`, the org's (#1910): a movement an invoice booked and a cash sale keep a moment.
  */
-export function docEmailHtml(opts: { documents: readonly MailedDocument[]; orgName: string; message?: string; locale?: string }): string {
+export function docEmailHtml(opts: { documents: readonly MailedDocument[]; orgName: string; message?: string; locale?: string; timeZone: string }): string {
   const L = phrases(opts.locale)
   const message = opts.message ? `<p>${esc(opts.message).replace(/\n/g, '<br>')}</p>` : ''
   const label = 'padding:2px 12px 2px 0;color:#666'
   const [first] = opts.documents
 
   if (opts.documents.length === 1 && first) {
-    const issued = day(first.date)
+    const issued = documentDay(first.date, opts.timeZone)
     const rows = [
       issued ? `<tr><td style="${label}">${esc(L.date)}</td><td>${esc(issued)}</td></tr>` : '',
       first.total ? `<tr><td style="${label}">${esc(L.total)}</td><td><strong>${esc(first.total)}</strong></td></tr>` : '',
@@ -127,7 +125,7 @@ export function docEmailHtml(opts: { documents: readonly MailedDocument[]; orgNa
       '<tr>',
       `<td style="${label}">${esc(d.listTitle ?? d.title)}</td>`,
       `<td style="${cell}"><strong>${esc(d.number)}</strong></td>`,
-      `<td style="${cell}">${esc(day(d.date))}</td>`,
+      `<td style="${cell}">${esc(documentDay(d.date, opts.timeZone))}</td>`,
       `<td style="text-align:right">${d.total ? esc(d.total) : ''}</td>`,
       '</tr>',
     ].join('')),

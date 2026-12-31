@@ -87,6 +87,17 @@ export function calendarDate(at: Date | string | number, timeZone: string = BULG
   return new Date(`${localDayOf(at, timeZone)}T00:00:00.000Z`)
 }
 
+/**
+ * The calendar day a document's stored date names, whichever way the document keeps it (#1910): a calendar date (`YYYY-MM-DD`, or
+ * exactly 00:00 UTC of it: `calendarDate`) is its own day in every zone; a moment (a till's sale, a movement an invoice booked) is
+ * the day of `timeZone`'s clock. '' for no date. `localDayOf` alone names the day before a calendar date west of UTC.
+ */
+export function documentDay(value: Date | string | number | null | undefined, timeZone: string): string {
+  if (value === null || value === undefined || value === '') return ''
+  const at = new Date(value)
+  return at.getTime() % 86_400_000 === 0 ? at.toISOString().slice(0, 10) : localDayOf(at, timeZone)
+}
+
 /** The last millisecond of `date` (`YYYY-MM-DD`) in `timeZone`. */
 export function localDayEnd(date: string, timeZone: string = BULGARIAN_TIME_ZONE): Date {
   const m = DATE_ONLY.exec(date)

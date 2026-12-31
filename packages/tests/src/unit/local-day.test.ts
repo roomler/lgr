@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { calendarDate, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart, shopClock } from 'services/biz/local-day'
+import { calendarDate, documentDay, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart, shopClock } from 'services/biz/local-day'
 import { suptoPeriod } from 'services/biz/supto-export.service'
 
 /**
@@ -10,6 +10,14 @@ import { suptoPeriod } from 'services/biz/supto-export.service'
 it('#1602: a moment on the shop’s clock, with its day where that is another than now’s there', () => {
   const at = new Date('2026-12-24T22:03:00Z'), now = new Date('2026-12-24T21:55:00Z')
   expect([shopClock(at, 'Europe/Sofia', now), shopClock(at, 'America/New_York', now), shopClock(at, 'Europe/Sofia', at)]).toEqual(['25.12. 00:03', '17:03', '00:03'])
+})
+
+it('#1910: the day a stored date names: a calendar date its own in every zone, a moment the day of the zone\'s clock', () => {
+  const days = (value: unknown) => ['Europe/Sofia', 'America/New_York', 'UTC'].map(zone => documentDay(value as any, zone))
+  for (const calendar of ['2026-12-31', '2026-12-31T00:00:00.000Z', new Date('2026-12-31')]) expect(days(calendar)).toEqual(['2026-12-31', '2026-12-31', '2026-12-31'])
+  expect(days('2026-12-30T22:30:00.000Z')).toEqual(['2026-12-31', '2026-12-30', '2026-12-30'])
+  expect(days(new Date('2026-07-14T21:30:00Z'))).toEqual(['2026-07-15', '2026-07-14', '2026-07-14'])
+  for (const none of [null, undefined, '', 'no date']) expect(days(none)).toEqual(['', '', ''])
 })
 
 describe('localDayStart / localDayEnd (Europe/Sofia)', () => {

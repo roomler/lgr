@@ -21,6 +21,11 @@ export async function orgToday(orgId: unknown, at: Date = new Date()): Promise<D
   return calendarDate(at, await orgTimeZone(orgId))
 }
 
+/** Today in the org's time zone as `YYYY-MM-DD`: what an export file is named by, never the server's UTC day (#1910). */
+export async function orgDayName(orgId: unknown, at: Date = new Date()): Promise<string> {
+  return localDayOf(at, await orgTimeZone(orgId))
+}
+
 /**
  * The year of the org's day at `at` (now): the year a yearly number series draws from when the document has no date
  * yet, never the year of the server's clock. The server runs in UTC, so from 00:00 to 02:00 Sofia time on 1 January

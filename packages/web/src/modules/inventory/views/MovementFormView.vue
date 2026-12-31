@@ -394,9 +394,10 @@ const emptyLine = () => ({
   priceTiers: [] as GRTier[],
   productBase: undefined as GRBase | undefined,
 })
+const { today, dayOf } = useOrgDay()
 const form = ref({
   type: transferOnly ? 'transfer' : 'receipt', fromWarehouseId: null as string | null, toWarehouseId: null as string | null, contactId: '' as string | undefined,
-  date: useOrgDay().today(), notes: '', // the org's day, never the UTC one (#1402)
+  date: today(), notes: '', // the org's day, never the UTC one (#1402)
   lines: [emptyLine()] as any[],
   // The To warehouse is the form's guess for a receipt, not the person's choice (`applyNewReceiptDefaults`).
   toGuessed: false,
@@ -543,7 +544,7 @@ watch(partnerSide, () => { void partners.search() })
 // A loaded, restored or imported movement names its contact by id: fetch it so it shows by name.
 watch([() => form.value.contactId, kept], () => { void partners.ensureSelected() })
 /** #1801: where the unsaved edit and the movement as it is now differ. */
-const keptDifferences = computed(() => (kept.value === 'changed' && stored.value ? movementDifferences(form.value, storedValues(stored.value), { costs: seesCosts.value }) : []))
+const keptDifferences = computed(() => (kept.value === 'changed' && stored.value ? movementDifferences(form.value, storedValues(stored.value, dayOf), { costs: seesCosts.value }) : []))
 /** The chosen partner, once the list holds it (a loaded movement's after `ensureSelected`). */
 const chosenPartner = computed(() => partners.contacts.value.find(c => c._id === form.value.contactId) ?? null)
 // The toggle shows the side of the partner an adjustment names: a loaded supplier reads Supplier. `both` keeps the side.
@@ -750,7 +751,7 @@ async function fetchItem(): Promise<boolean> {
         fromWarehouseId: detail.fromWarehouseId || detail.externalFromWarehouseId || null,
         toWarehouseId: detail.toWarehouseId || detail.externalToWarehouseId || null,
         toGuessed: false,
-        contactId: detail.contactId || undefined, date: detail.date?.split('T')[0] || '', notes: detail.notes || '',
+        contactId: detail.contactId || undefined, date: dayOf(detail.date), notes: detail.notes || '',
         lines: (detail.lines || []).map((l: any, at: number) => ({ productId: l.productId, productName: l.productName || '', quantity: l.quantity, ...storedCost(l, at), stockQty: null, productUpdate: l.productUpdate || {}, priceTiers: l.priceTiers || [] })),
       }
       const wasOn = grWithUpdate.value

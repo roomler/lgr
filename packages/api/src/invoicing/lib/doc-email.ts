@@ -10,6 +10,7 @@ import { customerOrderDocName } from 'reporting/pdf/customer-order.pdf'
 import { generateOrderSheetPDF } from 'reporting/pdf/order-sheet.pdf'
 import { grantOf, type AccessCaller } from 'services/biz/access/evaluate'
 import { buildEmailHtml, docEmailHtml, docEmailSubject, type MailedDocument } from 'services/biz/doc-email/body'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 import { emailDocuments, type EmailableDocument } from 'services/biz/doc-email/engine'
 import {
   OBJECT_ID, auditMailed, distinct, distinctItems, docEmailResults, failedRender, iso, notConfigured, partnersOf, recentlyMailed,
@@ -391,10 +392,11 @@ export async function sendDocEmail(input: {
   const locale = String(input.locale || 'en')
   const ctx: MailContext = { orgId, user, to, locale, columns: input.columns, lineColumns: input.lineColumns }
   const [org, rows] = await Promise.all([
-    Org.findById(orgId, { name: 1, email: 1 }).lean().exec() as Promise<any>,
+    Org.findById(orgId, { name: 1, email: 1, 'settings.timezone': 1 }).lean().exec() as Promise<any>,
     MAIL_ROWS[kind](ctx, items),
   ])
   const orgName = String(org?.name || '')
+  const timeZone = zoneOrBulgarian(org?.settings?.timezone)
   const subject = String(input.subject ?? '').trim().slice(0, 200)
   const message = input.message?.trim() ? input.message : undefined
 
@@ -410,8 +412,8 @@ export async function sendDocEmail(input: {
       const [only] = docs
       // A mail of one invoice reads as the single route's does.
       return docs.length === 1 && only?.invoice
-        ? buildEmailHtml({ title: only.mailed.title, invoice: only.invoice, orgName, message, locale })
-        : docEmailHtml({ documents: docs.map(d => d.mailed), orgName, message, locale })
+        ? buildEmailHtml({ title: only.mailed.title, invoice: only.invoice, orgName, message, locale, timeZone })
+        : docEmailHtml({ documents: docs.map(d => d.mailed), orgName, message, locale, timeZone })
     },
   })
   // Unreachable while `mailConfigured()` stands; kept so a mail service that changes its mind is never a 200.

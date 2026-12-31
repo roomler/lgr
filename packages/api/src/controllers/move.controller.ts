@@ -202,7 +202,7 @@ export const moveController = new Elysia({ prefix: '/org/:orgId/moves' })
       allowLongRequest(server, request)
       try {
         const list = await leftOutFilesOf(orgId, exportId)
-        return await leftOutSheet(list, { orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
+        return await leftOutSheet(list, { orgId, orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
       } catch (e) {
         return fail(status, e)
       }

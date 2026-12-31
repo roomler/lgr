@@ -1,6 +1,7 @@
 import { generateReportExcel } from 'reporting/excel/report.excel'
 import { generateReportPdf } from 'reporting/pdf/report.pdf'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
+import { localDayOf, zoneOrBulgarian } from 'services/biz/local-day'
 import { rowCapFor } from 'services/biz/report-registry.types'
 import { payrollListTable, type PayrollListKind } from 'services/biz/payroll/list-export'
 import { getRepos } from 'services/context'
@@ -22,7 +23,7 @@ export async function listExport(
   const cap = rowCapFor(format)
   const [table, org] = await Promise.all([payrollListTable(kind, orgId, query, cap), getRepos().orgs.findById(orgId)])
   const orgName = org?.name ?? ''
-  const filename = `${kind}-${new Date().toISOString().slice(0, 10)}.${format}`
+  const filename = `${kind}-${localDayOf(new Date(), zoneOrBulgarian(org?.settings?.timezone))}.${format}`
 
   let buffer: Buffer | undefined
   if (format === 'xlsx') {

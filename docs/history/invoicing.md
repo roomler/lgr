@@ -1747,3 +1747,16 @@ A shop entered 3,200 pieces at a price below zero, a slip of a sign, and sold 1,
 - **Page**: `ui-shared/composables/price-below-zero`, `PriceBelowZeroQuestion.vue`, once in `App.vue`. A role that sees no costs is asked
   about the goods without the price.
 - Tests: `integration/price-below-zero.flow.test.ts` (each door), `unit/price-below-zero.test.ts`, `e2e/price-below-zero.spec.ts`.
+
+## The shop's day on an invoice from a till sale, in an e-mail and in a file's name (2026-12-31, #1910)
+
+- **Found** while #1899 was mended, with the clock moved: a sale rung at 00:30 on 31 December took an invoice dated
+  30 December, since the check compared UTC days. West of UTC the same check refused a right date.
+- **The check** (`createInvoiceForCashSale`) compares the org's days (`local-day.ts#documentDay`) and names the sale's
+  day by them. The number was right already: it takes the year of the invoice's own date (#1402).
+- **An e-mail's date** and **an export file's name** (documents, the till's articles, the register, articles, the
+  chart of analytics, payroll lists, the list of files left out, a list's ZIP) are the org's day.
+- **The same cut in the forms**: a journal entry, a stock movement and a count that keep a moment were loaded by their
+  UTC day, and a save moved them to it. They load through `useOrgDay().dayOf`.
+- Nothing stored changes. Tests: `integration/shop-day.flow.test.ts`, `unit/org-day-forms.test.ts`,
+  `unit/local-day.test.ts`, `unit/kept-movement.test.ts`.

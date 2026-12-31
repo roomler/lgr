@@ -33,7 +33,8 @@ import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { EmailLog } from 'db/models'
-import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow } from 'services/biz/local-day'
+import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow, zoneOrBulgarian } from 'services/biz/local-day'
+import { orgDayName } from 'services/biz/org-day'
 import { NOT_UNPROVED_STORNO, printsHere } from 'services/biz/sale-counting'
 
 const MAX_ROWS = 1000
@@ -251,7 +252,7 @@ async function cashAggResponse(
   const format = (b.format as 'xlsx' | 'pdf') || 'xlsx'
   // Empty result → header-only file (matching /kind semantics): an empty period is an
   // answer, not an error.
-  const filename = `cash-register-aggregated-${new Date().toISOString().split('T')[0]}.${format}`
+  const filename = `cash-register-aggregated-${await orgDayName(orgId)}.${format}`
 
   if (format === 'xlsx') {
     const buffer = await generateCashAggXLSX({ title, sections, columns, locale })
@@ -392,7 +393,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       const lineSpec = mode === 'detailed' ? await listLineSpec(orgId, invoices, lineColumns.keys, grantOf(user)) : undefined
       // #1357: the summary splits a sales document's whole total by method, as the sales register does.
       const rows = await toExportRows(invoices, { wholeLines: !!lineSpec, salesSplit: { prints: await printsHere(orgId) } })
-      const filename = `${docType}-${mode}-${new Date().toISOString().split('T')[0]}.${format}`
+      const filename = `${docType}-${mode}-${await orgDayName(orgId)}.${format}`
 
       if (format === 'xlsx') {
         const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale, lineSpec })
@@ -623,7 +624,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
-      const filename = `reporting-${kind}-${mode}-${new Date().toISOString().split('T')[0]}.${format}`
+      const filename = `reporting-${kind}-${mode}-${await orgDayName(orgId)}.${format}`
 
       if (format === 'xlsx') {
         const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale })
@@ -881,7 +882,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       const result = await sendEmail({
         to,
         subject,
-        html: buildEmailHtml({ title, invoice: inv, orgName, message: b.message, locale }),
+        html: buildEmailHtml({ title, invoice: inv, orgName, message: b.message, locale, timeZone: zoneOrBulgarian(org?.settings?.timezone) }),
         attachments: [{ filename: rendered.filename, content: rendered.buffer, type: 'application/pdf' }],
         creatorId: user.id,
         orgId,

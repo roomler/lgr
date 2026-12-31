@@ -130,6 +130,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   render is a fresh Chrome, and the suites ask who gets which file, not what the file looks like.
   The movement kind's is `lib/movement-email.ts#movementEmailRenderers`.
 
+- ⚠ The note's date is the org's day: `buildEmailHtml` and `docEmailHtml` take the org's `timeZone` (#1910). A cash sale and
+  a movement an invoice booked keep a moment.
+
 - ⚠ Never "send" in a route or a handler name here either: `POST /invoices/:id/send` ISSUES.
 
 - ⚠ No mail leaves the e2e (`batch-email.spec.ts`): the mail request is answered by `page.route`,

@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { useInvoicingExport, lineColumnsParam, triggerBlobDownload, type DocType, type ExportFormat } from 'ui-shared/composables/useInvoicingExport'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { buildZip, uniqueNames, zipSafeName } from 'ui-shared/composables/zip'
 import { useAppStore } from '../store/app.store'
 import { exportDocuments, type ExportDocumentsBody } from '../api/export-documents'
@@ -26,6 +27,7 @@ const PARALLEL = 3
  */
 export function useListZipExport() {
   const appStore = useAppStore()
+  const { today } = useOrgDay()
   const { printedFile } = useInvoicingExport(() => appStore.orgUrl())
   /** How far the ZIP is: documents printed of all. Null when none is being made. */
   const progress = ref<{ done: number; total: number } | null>(null)
@@ -73,8 +75,7 @@ export function useListZipExport() {
 
       const names = uniqueNames(files.map((f) => f.name))
       const zip = buildZip(files.map((f, i) => ({ name: names[i], data: f.data })))
-      const date = new Date().toISOString().split('T')[0]
-      triggerBlobDownload(new Blob([zip], { type: 'application/zip' }), `${docType}-${date}.zip`)
+      triggerBlobDownload(new Blob([zip], { type: 'application/zip' }), `${docType}-${today()}.zip`)
     } finally {
       progress.value = null
     }

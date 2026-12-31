@@ -14,6 +14,7 @@ import { exportI18n } from 'reporting/i18n'
 import { generateReportPdf, type ReportPdfColumn, type ReportPdfOptions } from 'reporting/pdf/report.pdf'
 import { getRepos } from '../context.js'
 import { can, grantOf, type AccessCaller } from './access/evaluate.js'
+import { orgDayName } from './org-day.js'
 import { getOrgLogoDataUri } from './org-logo.service.js'
 import { cellOf, loadSideData, productFieldsFor, warehouseNamesOf, type CellContext } from './product-export-cells.js'
 import { exportRowIds, type ExportRowsRefusal, type ProductExportInput } from './product-export-rows.js'
@@ -234,8 +235,6 @@ export async function productExportPdfOptions(
   }
 }
 
-const today = () => new Date().toISOString().slice(0, 10)
-
 /** The export as a file: the route's whole answer, or why there is none. */
 export async function exportProducts(
   orgId: string,
@@ -243,7 +242,7 @@ export async function exportProducts(
   user: AccessCaller | null | undefined,
   opts: ProductExportOptions = {},
 ): Promise<{ refusal: ProductExportRefusal } | { file: ProductExportFile }> {
-  const filename = `products-${today()}.${req.format}`
+  const filename = `products-${await orgDayName(orgId)}.${req.format}`
   if (req.format === 'pdf') {
     const built = await productExportPdfOptions(orgId, req, user, opts)
     if ('refusal' in built) return built

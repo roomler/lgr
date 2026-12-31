@@ -9,6 +9,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { reportError } from 'ui-shared/composables/report-error'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
@@ -30,6 +31,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     ensureSelectedContactLoaded, ensureSelectedRelatedInvoiceLoaded, fetchContacts, fetchWarehouses, fetchInvoices,
     followInvoiceDiscount, takeKept, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
   } = party
+  const { dayOf } = useOrgDay()
 
   /**
    * Merge an imported document (single-file PDF import) into THIS open form.
@@ -170,8 +172,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         // The supplier's own invoice number is stored in `reference` (the model has no `supplierInvoiceNumber`).
         form.supplierInvoiceNumber = inv.reference || ''
         form.relatedInvoiceId = inv.relatedInvoiceId || ''
-        form.issueDate = inv.issueDate.split('T')[0]
-        form.dueDate = inv.dueDate?.split('T')[0] || ''
+        form.issueDate = dayOf(inv.issueDate) // a cash sale keeps the moment it was rung (#1910)
+        form.dueDate = dayOf(inv.dueDate)
         // A proforma's validity is stored as its dueDate (B-11): the model has no validUntil.
         form.validUntil = config.secondaryDate === 'validUntil' ? form.dueDate : ''
         form.currency = inv.currency || baseCurrency.value

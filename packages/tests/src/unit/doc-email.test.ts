@@ -180,7 +180,7 @@ describe('the covering note', () => {
   const invoice = { invoiceNumber: 'INV-00042', issueDate: new Date('2026-11-16T00:00:00Z'), total: 120, currency: 'EUR' }
 
   it('one invoice reads as the single route has always worded it', () => {
-    expect(buildEmailHtml({ title: 'Invoice', invoice, orgName: 'Example Ltd', message: 'Line one\nLine <two>', locale: 'en' })).toBe([
+    expect(buildEmailHtml({ title: 'Invoice', invoice, orgName: 'Example Ltd', message: 'Line one\nLine <two>', locale: 'en', timeZone: 'Europe/Sofia' })).toBe([
       '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">',
       '<p>Hello,</p>',
       '<p>Please find attached <strong>Invoice INV-00042</strong>.</p>',
@@ -216,6 +216,7 @@ describe('the covering note', () => {
       orgName: 'Example <Ltd>',
       message: 'See you & thanks',
       locale: 'en',
+      timeZone: 'Europe/Sofia',
     })
     expect(html).toContain('<p>Please find attached 2 documents:</p>')
     expect(html).toContain('<strong>INV-00042</strong>')
@@ -229,7 +230,7 @@ describe('the covering note', () => {
   })
 
   it('one document that is no invoice is a sentence, and states no total it does not have', () => {
-    const html = docEmailHtml({ documents: [{ title: 'Поръчка за доставка', number: 'ORDO-00007', date: '2026-11-16' }], orgName: 'Пример ООД', locale: 'bg' })
+    const html = docEmailHtml({ documents: [{ title: 'Поръчка за доставка', number: 'ORDO-00007', date: '2026-11-16' }], orgName: 'Пример ООД', locale: 'bg', timeZone: 'Europe/Sofia' })
     expect(html).toContain('<p>Прикачено ще намерите <strong>Поръчка за доставка ORDO-00007</strong>.</p>')
     expect(html).toContain('2026-11-16')
     expect(html).not.toContain('Общо')

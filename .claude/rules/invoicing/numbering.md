@@ -129,6 +129,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   validity), the order forms, the payment and cash sale dialogs, and the accounting and inventory forms (journal
   entries, exchange rates, statements, reconciliation, group costs, counts, movements). A stored org with no zone
   (one saved before this release) is asked of `/auth/me` before the app mounts (`orgZoneKnown`, 4 s at most).
+- ⚠ **A stored date is read as a day through `documentDay` (`local-day.ts`), and in the browser through
+  `useOrgDay().dayOf`** (#1910), never `toISOString().slice(0, 10)` or `split('T')[0]`: a till's sale, a movement an
+  invoice booked, a count and an automatic journal entry keep a moment, whose UTC day is the day before from 00:00 to
+  02:00 (03:00 in summer) Sofia time, and a form that loads it so saves the document onto that day. A calendar date
+  (00:00 UTC) stays its own day in every zone. An export file is named by `orgDayName` (`org-day.ts`). A page that cuts
+  a date at its `T` fails `unit/org-day-forms.test.ts` until it is listed there as always a calendar date.
 - ⚠ **An org with no zone of its own keeps Bulgarian time.** The model's default and a new org's settings are
   `Europe/Sofia` (they were `Europe/Berlin`). Migration `0033-bulgarian-orgs-keep-sofia-time` moves a Berlin org that is
   Bulgarian (country BG, or none and a Bulgarian EIK, a `BG` VAT number or a Bulgarian address) to Sofia, unless a
