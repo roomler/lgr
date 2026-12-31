@@ -61,6 +61,8 @@ export interface LineScanOptions {
   place: (product: any, line: any | null, here: boolean) => any
   /** The cursor to that line's quantity, its figure selected. */
   focusQuantity: (line: any) => void
+  /** What a new form is opened with (an article, a copy's source, a note's invoice) is still being read. */
+  filling?: () => boolean
 }
 
 interface Burst extends KeyRun {
@@ -188,6 +190,9 @@ export function useLineScan(opts: LineScanOptions) {
 
   /** A run of keys is not over: its end is told a little after `SCAN_IDLE_MS`. */
   const typing = () => !!burst && !burst.ended && performance.now() - burst.last < 2 * SCAN_IDLE_MS
+
+  /** The form is not filled yet, from its stored record or from what it is opened with: a line put on it now was lost (#1914). */
+  const filling = () => !!opts.filling?.() || !!document.querySelector('.form-record-load:disabled')
 
   function notEntered(e: KeyboardEvent) {
     e.preventDefault()
@@ -338,6 +343,8 @@ export function useLineScan(opts: LineScanOptions) {
       const [{ product, why }] = await Promise.all([answer, back])
       // With no Enter behind it, the rest of the code may still come.
       while (!entered && performance.now() - b.last <= SCAN_PAUSE_MS && !gone) await wait(20)
+      const asked = performance.now()
+      while (filling() && performance.now() - asked < LOOKUP_TIMEOUT_MS && !gone) await wait(20)
       // Nothing is put on a line under the keys of the next code.
       while (typing() && !gone) await wait(20)
       if (gone || b.off) return

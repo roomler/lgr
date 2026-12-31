@@ -322,6 +322,13 @@ export function useFormState(config: DocumentTypeConfig) {
 
   /** #1898: what the form is filled from (a note's invoice, a copy's source, an article) is asked for and not on it yet. */
   const sourceUnread = ref(false)
+  /** #1914: how many such readings run now, until their lines have their prices. */
+  const filling = ref(0)
+  /**
+   * #1915: the invoice a note asked for and has not read: its lines are not on the note. Not read, the field is empty (`party.ts`),
+   * and what is kept still names it, so that opening the entry reads it again.
+   */
+  const unreadInvoice = ref<{ id: string; number: string; failed?: boolean } | null>(null)
 
   // ── pending changes ──
   const { wasLeft, markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
@@ -329,9 +336,9 @@ export function useFormState(config: DocumentTypeConfig) {
     entityType: config.pendingEntityType,
     icon: config.pendingIcon,
     // #1801: the two print notes with them. They live outside `form`, and what was typed there was neither asked about nor kept.
-    getFormData: () => ({ ...form, lines: [...form.lines], printNote: printNote.value, companionNote: companionNote.value }),
+    getFormData: () => ({ ...form, relatedInvoiceId: form.relatedInvoiceId || unreadInvoice.value?.id || '', lines: [...form.lines], printNote: printNote.value, companionNote: companionNote.value }),
     // Kept before that came, it is read when the entry is opened (`load.ts`): it held no line, and no invoice.
-    getRecord: () => (sourceUnread.value ? { sourceUnread: true } : {}),
+    getRecord: () => (sourceUnread.value || unreadInvoice.value ? { sourceUnread: true, unreadInvoice: unreadInvoice.value?.number } : {}),
     // What tells it from another of its kind: its number, its party, its first article.
     getPreviewFields: () => [
       { label: t('invoicing.invoiceNumber'), value: invoiceNumber.value },
@@ -395,7 +402,7 @@ export function useFormState(config: DocumentTypeConfig) {
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
-    sourceUnread, wasLeft, markSaved, markLoaded, tryRestore, rules, orgUrl,
+    sourceUnread, filling, unreadInvoice, wasLeft, markSaved, markLoaded, tryRestore, rules, orgUrl,
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, mayWrite, noteRead, reader,
   }
 }
