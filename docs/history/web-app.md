@@ -430,7 +430,7 @@ never applied (`tryRestore` runs on mount).
 - A bill saved before its article was read gave the article its new purchase price and left the prices that follow it at the old ones. The review
   had said that the purchase price itself was lost: its second bill had the price the first had just given the article, so there was nothing to change.
 - After a server error Save said once more that no price had come though a new quantity had brought the right one, and again after a click into the price.
-- Tests: `e2e/save-waits-for-price.spec.ts` (15 more than before, each red first or by a mutation), `unit/latest-only.test.ts`.
+- Tests: `e2e/save-waits-for-price.spec.ts` (21 more), `unit/latest-only.test.ts`.
 
 ## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
 
