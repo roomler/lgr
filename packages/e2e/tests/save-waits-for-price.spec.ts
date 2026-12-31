@@ -667,7 +667,7 @@ test('credit note: its invoice replaced by another: a line the person changed st
   await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }, { quantity: 3, unitPrice: 5.5 }]])
 })
 
-test('a copy left before its source was read, a line and notes typed meanwhile: opened, it is saved at the first press', async ({ page }) => {
+test('a copy left before its source was read, a line put on it meanwhile: opened, it is saved at the first press', async ({ page }) => {
   const { customers, invoice, articles } = await world()
   await loginForApp(page)
   const net = await wire(page, new RegExp(`/invoices/${invoice.id}$`))

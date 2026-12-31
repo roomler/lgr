@@ -183,15 +183,32 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
     f.unmount()
   })
 
-  it('another invoice picked while the kept one is read again: the picked one stays', async () => {
-    let go = () => {}
-    held.inv1 = new Promise((r) => { go = r })
-    const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note({ lines: [] }), record: { sourceUnread: true } })
+  db.noted = { ...invoice('noted', { lines: [line('a', 1, 6)] }), type: 'credit_note', relatedInvoiceId: 'inv1' }
+  for (const [what, query, waits, kept] of [
+    ['a kept note is read again', '?restore=e1', 'inv1', { entityType: 'creditNote', formData: note({ lines: [] }), record: { sourceUnread: true } }],
+    ['a note opened from its invoice reads it', '?relatedInvoiceId=inv1', 'inv1', undefined],
+    ['a note is copied', '?copyOf=noted', 'noted', undefined],
+  ] as const) {
+    it(`another invoice picked while ${what}: the picked one stays`, async () => {
+      let go = () => {}
+      held[waits] = new Promise((r) => { go = r })
+      const f = await open('credit_note', query, kept)
+      await pick(f, 'inv2')
+      go()
+      await some()
+      held[waits] = undefined
+      expect([f.form.relatedInvoiceId, f.form.contactId, f.lines()]).toEqual(['inv2', 'c-inv2', rows('inv2')])
+      f.unmount()
+    })
+  }
+
+  it('a price for the whole document is no change of a line: the lines of the invoice replaced go', async () => {
+    const f = await open('credit_note', '')
+    await pick(f, 'inv1')
+    f.doc.docPriceKey.value = 'tier'
+    for (const l of f.form.lines) l.unitPrice = 4
     await pick(f, 'inv2')
-    go()
-    await some()
-    held.inv1 = undefined
-    expect([f.form.relatedInvoiceId, f.form.contactId, f.lines()]).toEqual(['inv2', 'c-inv2', rows('inv2')])
+    expect(f.lines()).toEqual(rows('inv2'))
     f.unmount()
   })
 })
