@@ -355,15 +355,21 @@ export async function createPaymentJournalEntry(
  * Per line: what it consumed → what it resolved to → the level's average → what the article is
  * bought at. ⚠ Never `unitCost`. Nothing known means nothing posted, not an entry at the sale price.
  *
- * Two of those can still say the sale price. A line that consumed nothing (no level to consume from)
+ * Two of those can still say the sale price on goods that left. A line that consumed nothing (no level to consume from)
  * resolved to its own price (`confirmMovement`), and has no `costingMethod`. And a level opened by
  * such a line before FR-25 holds that price as its average; a price it shares with this line is no
  * evidence of a cost.
  */
-async function costOfSoldGoods(orgId: string, warehouseId: string | undefined, lines: any[], repos: RepositoryRegistry): Promise<number> {
+async function costOfSoldGoods(orgId: string, warehouseId: string | undefined, lines: any[], repos: RepositoryRegistry, cameBack: boolean): Promise<number> {
   let total = 0
   const unresolved: any[] = []
   for (const line of lines) {
+    // ⚠ #1881: goods that came back went onto the shelf at what their line resolved to, be it the line's own figure: that is
+    // the cost a person typed on a return by hand, or what a credit note's goods left at. The entry says the same.
+    if (cameBack && line.resolvedUnitCost != null && (line.resolvedUnitCost > 0 || !Number(line.unitCost))) {
+      total += line.resolvedUnitCost * (line.quantity || 0)
+      continue
+    }
     const consumed = (line.costAllocations ?? []).reduce((sum: number, a: any) => sum + (Number(a.totalCost) || 0), 0)
     const resolved = Number(line.resolvedUnitCost) || 0
     if (consumed > 0) total += consumed
@@ -412,17 +418,20 @@ export async function createMovementValuationEntry(
   const isDispatch = ['dispatch', 'production_out'].includes(movement.type)
   const isReceipt = ['receipt', 'production_in', 'return'].includes(movement.type)
   if (!isDispatch && !isReceipt) return null
+  // #1881: a return between two of our own warehouses moves goods, and no value in or out, as a transfer does.
+  if (movement.type === 'return' && movement.fromWarehouseId && movement.toWarehouseId) return null
 
   // A supplier's goods carry what we paid: that price IS their cost. A return to a supplier carries the cost it left
   // the stock at, once booked (`resolvedUnitCost`); the note's price only when none was resolved.
   const pricedAtSale = isDispatch || (movement.type === 'return' && !movement.fromWarehouseId)
   let totalCost = 0
   if (pricedAtSale) {
-    totalCost = await costOfSoldGoods(orgId, movement.fromWarehouseId || movement.toWarehouseId, lines, repos)
+    totalCost = await costOfSoldGoods(orgId, movement.fromWarehouseId || movement.toWarehouseId, lines, repos, !isDispatch)
   } else {
     for (const line of lines) {
       // ⚠ Goods a bill gives free (a discount of 100 %, #1782) came in at 0, not at the price before the discount.
-      const cost = movement.type === 'receipt' ? line.resolvedUnitCost ?? line.unitCost : line.resolvedUnitCost || line.unitCost
+      // #1881: so did goods sent back that left at an average of 0 (`costingMethod`: they consumed), whatever the note says.
+      const cost = movement.type === 'receipt' || line.costingMethod ? line.resolvedUnitCost ?? line.unitCost : line.resolvedUnitCost || line.unitCost
       totalCost += (cost || 0) * (line.quantity || 0)
     }
   }
@@ -497,23 +506,27 @@ export async function createMovementValuationEntry(
 /**
  * #1841: the entry of what a correction of received goods changed (`postings/movement-correction.ts`), beside the `entry` it
  * corrects. Below zero, the goods are worth that much less. It is what that entry is in: posted, a draft, or held with it.
- * With no entry to correct it is the goods' own, for what they are worth now, and the movement names it.
+ * With no entry to correct it is the goods' own, for what they are worth now, and the movement names it. #1885: `madeAgain`,
+ * where a person deleted its draft: held, so that the banner says it came back, and what a second delete does. `said`: what
+ * the entry is, where it is neither.
  */
 export async function createMovementCorrectionEntry(
   orgId: string,
   c: {
     movement: { id: string; movementNumber: string }; entry: IJournalEntry | null; amount: number
     accounts: { inventory: string; other: string }; date: Date; status: IJournalEntry['status']; journalId?: string; createdBy: string
+    madeAgain?: boolean; said?: string
   },
   repos: RepositoryRegistry,
   opts: PostingOptions,
 ): Promise<IJournalEntry> {
   const { movement, entry, date } = c
   const more = c.amount > 0, amount = Math.abs(c.amount)
-  const said = entry ? `Correction of ${entry.entryNumber}: ${movement.movementNumber}` : `Inventory receipt: ${movement.movementNumber}`
+  const of = c.said ?? (entry ? `Correction of ${entry.entryNumber}: ${movement.movementNumber}` : undefined)
+  const said = of ?? `Inventory receipt: ${movement.movementNumber}`
   const lines = [
-    buildLine(c.accounts.inventory, entry ? said : `Inventory in: ${movement.movementNumber}`, more ? amount : 0, more ? 0 : amount, 'EUR', 1),
-    buildLine(c.accounts.other, entry ? said : `Purchase: ${movement.movementNumber}`, more ? 0 : amount, more ? amount : 0, 'EUR', 1),
+    buildLine(c.accounts.inventory, of ?? `Inventory in: ${movement.movementNumber}`, more ? amount : 0, more ? 0 : amount, 'EUR', 1),
+    buildLine(c.accounts.other, of ?? `Purchase: ${movement.movementNumber}`, more ? 0 : amount, more ? amount : 0, 'EUR', 1),
   ]
   const posted = c.status === 'posted'
   const made: IJournalEntry = await createPostingEntry(repos, orgId, {
@@ -533,7 +546,9 @@ export async function createMovementCorrectionEntry(
     ...(posted ? { postedBy: c.createdBy, postedAt: new Date() } : {}),
     ...(entry?.heldBack
       ? { heldBack: { code: 'original_held', reason: `It corrects ${entry.entryNumber}, which is held itself: post ${entry.entryNumber} first, then this one.`, at: new Date(), originalId: entry.id } }
-      : {}),
+      : c.madeAgain
+        ? { heldBack: { code: 'made_again', reason: `Its draft was deleted by hand, and the goods of ${movement.movementNumber} were corrected since: made anew, once, for what they are worth now. Post it. Deleted again, it stays out of the books, and the goods with it.`, at: new Date() } }
+        : {}),
   }, opts)
   if (!entry) await repos.stockMovements.updateInOrg(movement.id, orgId, { journalEntryId: made.id }, {}, { session: opts.session })
   return made

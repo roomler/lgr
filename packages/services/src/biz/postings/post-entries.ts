@@ -10,12 +10,13 @@
  * through `events/handlers.ts`, which re-exports them).
  */
 import { isQuoteType } from 'config/constants'
-import { Invoice, POSSession } from 'db/models'
+import { Invoice, PostingJob, POSSession } from 'db/models'
 import { getRepos } from '../../context.js'
 import { createAuditEntry, generateCorrelationId, systemActor } from '../audit-log.service.js'
 import {
   createInvoiceJournalEntry,
   createPaymentJournalEntry,
+  createMovementCorrectionEntry,
   createMovementReversalEntry,
   createMovementValuationEntry,
   createPOSSessionJournalEntry,
@@ -24,8 +25,8 @@ import {
 import { loadPosRows } from '../cash-register/pos-union.js'
 import { postingKeyOf, postingSettingsOf } from './posting-rules.js'
 import { linesWorth, worthMoreThan } from '../average-history.js'
-import { correctedBeyond, correctionsOf } from './movement-correction.js'
-import type { IStockMovement } from 'dal/entities'
+import { correctedBeyond, correctionsOf, stockAccountsOf } from './movement-correction.js'
+import type { IJournalEntry, IStockMovement } from 'dal/entities'
 
 /** The entry that already holds this posting key, if any. */
 async function postedAs(orgId: string, postingKey: string | undefined): Promise<string | null> {
@@ -256,17 +257,61 @@ export async function postPaymentJournal(payload: {
   return String(je.id)
 }
 
+/** The line in the audit log of an entry a movement's posting made: every entry has one (#1885). */
+function auditOf(orgId: string, entry: Pick<IJournalEntry, 'id' | 'entryNumber'>, movement: Pick<IStockMovement, 'movementNumber'>): void {
+  createAuditEntry({
+    orgId,
+    actor: systemActor('stock.movement.confirmed'),
+    action: 'auto_create',
+    module: 'accounting',
+    entityType: 'journal_entry',
+    entityId: entry.id,
+    entityName: entry.entryNumber,
+    correlationId: generateCorrelationId(),
+    changes: [{ field: 'source', oldValue: null, newValue: `movement:${movement.movementNumber}` }],
+  })
+}
+
+/** Whether a movement's posting ran and the books hold nothing of it: it made no entry, or a person deleted its draft (`own`: the entry it names). */
+async function inNoBook(orgId: string, postingKey: string, own: unknown): Promise<boolean> {
+  if (own) return !(await getRepos().journalEntries.findByIdInOrg(String(own), orgId, { select: ['_id'] }))
+  return !!await PostingJob.exists({ orgId, postingKey, state: 'done' }).exec()
+}
+
+/**
+ * #1885: goods taken back that are in no book, whose sale is: the value the shelf lost with them beyond what they had brought
+ * it (`worth` below zero), or kept. Else the two stay apart by it for good (100 at 3.00, 40 sold, 60 at 2.00, the first draft
+ * deleted, voided: 0 beside 50). One entry, not the goods' own and its reversal: they come to the same.
+ */
+async function postTakenBeyond(payload: { orgId: string; postingKey?: string }, reversal: IStockMovement, original: IStockMovement, worth: number): Promise<string | null> {
+  const amount = Math.round(worth * 100) / 100
+  const { inventory, accounting } = await postingSettingsOf(payload.orgId)
+  const accounts = stockAccountsOf(inventory)
+  if (!amount || !accounts) return null
+  const made = await createMovementCorrectionEntry(payload.orgId, {
+    movement: reversal, entry: null, amount, accounts, date: new Date(reversal.date ?? new Date()), status: inventory?.autoPostJournalEntries ? 'posted' : 'draft',
+    ...(accounting?.defaultSaleJournalId ? { journalId: String(accounting.defaultSaleJournalId) } : {}), createdBy: reversal.createdBy,
+    said: `Inventory difference: ${reversal.movementNumber} took back ${original.movementNumber}, which has no entry`,
+  }, getRepos(), { postingKey: payload.postingKey })
+  auditOf(payload.orgId, made, reversal)
+  return String(made.id)
+}
+
 /** A reversal's entry: the original's, swapped (`createMovementReversalEntry`), or none when the original has none. */
 async function postMovementReversal(payload: { orgId: string; postingKey?: string }, reversal: IStockMovement): Promise<string | null> {
   const r = getRepos()
   const originalId = String(reversal.reversalOf)
-  const original = await r.stockMovements.findByIdInOrg(originalId, payload.orgId, { select: ['journalEntryId', 'toWarehouseId', 'lines'] })
+  const original = await r.stockMovements.findByIdInOrg(originalId, payload.orgId, { select: ['journalEntryId', 'fromWarehouseId', 'toWarehouseId', 'lines', 'movementNumber'] })
   // #1841: less what the shelf had not taken of its corrections. Goods below zero in value count the other way round.
   const beyond = original ? await correctedBeyond(payload.orgId, originalId) : 0
   const more = original ? worthMoreThan(original, reversal) - beyond * (linesWorth(original) < 0 ? -1 : 1) : 0
   const postingKey = postingKeyOf({ event: 'stock.movement.confirmed', movementId: originalId })
   // #1827: the two come to nothing only where the goods left at what they came in at. Else the original's is made first.
   const own = original?.journalEntryId ?? await postedAs(payload.orgId, postingKey)
+  // #1885: the goods came in, and the books hold nothing of them: what they took beyond what they came in at is all to book.
+  if (original?.toWarehouseId && !original.fromWarehouseId && await inNoBook(payload.orgId, postingKey, own)) {
+    return postTakenBeyond(payload, reversal, original, more * (linesWorth(original) < 0 ? 1 : -1))
+  }
   const corrections = own ? await correctionsOf(payload.orgId, String(own)) : []
   const entryId = own
     ?? (Math.abs(more) >= 0.005 ? await postMovementValuation({ orgId: payload.orgId, movementId: originalId, postingKey }) : null)
@@ -275,24 +320,18 @@ async function postMovementReversal(payload: { orgId: string; postingKey?: strin
   if (!entry) return null
   // #1841: each of its corrections is undone by a reversal of its own, before the entry's, whose key says all is done.
   for (const correction of corrections) {
-    await createReversalEntry(payload.orgId, correction, {
+    const key = `${postingKeyOf({ event: 'stock.movement.confirmed', movementId: reversal.id })}:${correction.id}`
+    // Made by a run before this one, whose answer was lost: it has its line in the audit log.
+    if (await postedAs(payload.orgId, key)) continue
+    const undone = await createReversalEntry(payload.orgId, correction, {
       date: reversal.date ?? new Date(), description: `Reversal of ${correction.entryNumber}: ${reversal.movementNumber}`,
       sourceModule: 'warehouse', sourceId: reversal.id, createdBy: reversal.createdBy,
-    }, r, { postingKey: `${postingKeyOf({ event: 'stock.movement.confirmed', movementId: reversal.id })}:${correction.id}` })
+    }, r, { postingKey: key })
+    if (undone) auditOf(payload.orgId, undone, reversal)
   }
   const je = await createMovementReversalEntry(payload.orgId, { ...reversal, more }, entry, r, { postingKey: payload.postingKey })
   if (!je) return null
-  createAuditEntry({
-    orgId: payload.orgId,
-    actor: systemActor('stock.movement.confirmed'),
-    action: 'auto_create',
-    module: 'accounting',
-    entityType: 'journal_entry',
-    entityId: je.id,
-    entityName: je.entryNumber,
-    correlationId: generateCorrelationId(),
-    changes: [{ field: 'source', oldValue: null, newValue: `movement:${reversal.movementNumber}` }],
-  })
+  auditOf(payload.orgId, je, reversal)
   return String(je.id)
 }
 
@@ -326,16 +365,6 @@ export async function postMovementValuation(payload: { orgId: string; movementId
   )
   if (!je) return null
 
-  createAuditEntry({
-    orgId: payload.orgId,
-    actor: systemActor('stock.movement.confirmed'),
-    action: 'auto_create',
-    module: 'accounting',
-    entityType: 'journal_entry',
-    entityId: je.id,
-    entityName: je.entryNumber,
-    correlationId: generateCorrelationId(),
-    changes: [{ field: 'source', oldValue: null, newValue: `movement:${movement.movementNumber}` }],
-  })
+  auditOf(payload.orgId, je, movement)
   return String(je.id)
 }

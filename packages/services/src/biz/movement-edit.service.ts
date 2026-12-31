@@ -30,7 +30,7 @@ import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { InventoryCount, Org, PostingJob, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
-import { averagesAround, keepFound } from './average-history.js'
+import { averagesAround, keepFound, linesWorth } from './average-history.js'
 import { saysItsReturn } from './goods-back-cost.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
@@ -42,6 +42,7 @@ import { atTheAverage, mirrorLines, type ReversalShape } from './movement-revert
 import { belowZeroQuestion, movementComingIn } from './price-below-zero.js'
 import { bookCorrection, receiptBooksOf, shelfWorth } from './postings/movement-correction.js'
 import { postingKeyOf } from './postings/posting-rules.js'
+import { settlePosting } from './postings/posting.service.js'
 import { localDayOf } from './local-day.js'
 import { orgTimeZone } from './org-day.js'
 import { inTransaction } from './transaction.js'
@@ -212,6 +213,21 @@ async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry
     return new MovementEditError(409, 'edit_posted', `${movementNumber} has its journal entry: revert it instead, which takes the entry back too`, { movementNumber })
   }
   return null
+}
+
+/**
+ * #1881: a return by hand that booked nothing (in at 0, or between two of our own warehouses) has no entry to refuse its edit for.
+ * Its posting is owed again, in the edit's transaction: what it is worth now is booked like every return, or nothing still. Not where
+ * its goods were worth something and no entry was made: the books never took those.
+ */
+async function owesEntryNow(orgId: string, original: IStockMovement, session: ClientSession): Promise<boolean> {
+  if (original.type !== 'return') return false
+  if (!(original.fromWarehouseId && original.toWarehouseId) && Math.abs(linesWorth(original)) >= 0.005) return false
+  const owed = await PostingJob.updateOne(
+    { orgId, postingKey: postingKeyOf({ event: 'stock.movement.confirmed', movementId: String(original.id) }), state: 'done', journalEntryId: null },
+    { $set: { state: 'queued', attempts: 0, nextAttemptAt: new Date() }, $unset: { doneAt: 1 } }, { session },
+  ).exec()
+  return owed.modifiedCount > 0
 }
 
 /** The quantities of these articles in these warehouses, as this transaction reads them. */
@@ -500,12 +516,14 @@ export async function editBookedMovement(
 
     const countId = booked && original.inventoryCountId ? await followCount(orgId, original, lines, before, session) : null
     const entered = booked && books ? await bookCorrection(orgId, books, original, saved, shelfMoved, userId, session) : null
-    return { original, saved, countId, entered, repriced: taken.changed ? taken.repriced : null }
+    const owes = !!booked && !opts.forDocument && await owesEntryNow(orgId, original, session)
+    return { original, saved, countId, entered, owes, repriced: taken.changed ? taken.repriced : null }
   })
   if (!done) return null
 
-  const { original, saved, countId, entered, repriced } = done
+  const { original, saved, countId, entered, owes, repriced } = done
   entered?.()
+  if (owes) await settlePosting(orgId, { event: 'stock.movement.confirmed', movementId, movementType: saved.type })
   // Prices taken again: when and on what, before and after, and how many lines changed (never the figures).
   const prices = repriced === null ? [] : priceTakeChanges(original, saved, repriced)
   createAuditEntry({

@@ -1171,7 +1171,8 @@
           "period_closed": "{count} automatic journal entry waits as a draft: its fiscal period is closed. Post it once the period is open again, or date it into an open one. | {count} automatic journal entries wait as drafts: their fiscal period is closed. Post them once it is open again, or date them into an open one.",
           "unbalanced": "{count} automatic journal entry waits as a draft: its debits and credits differ. Check the document, correct the entry's lines, then post it. | {count} automatic journal entries wait as drafts: their debits and credits differ. Check the document, correct the entry's lines, then post it.",
           "ready": "{count} automatic journal entry was corrected and is ready to post. | {count} automatic journal entries were corrected and are ready to post.",
-          "original_held": "{count} automatic journal entry waits as a draft: it reverses or corrects an entry that is not posted yet. Post that one first. | {count} automatic journal entries wait as drafts: each reverses or corrects an entry that is not posted yet. Post that one first."
+          "original_held": "{count} automatic journal entry waits as a draft: it reverses or corrects an entry that is not posted yet. Post that one first. | {count} automatic journal entries wait as drafts: each reverses or corrects an entry that is not posted yet. Post that one first.",
+          "made_again": "{count} journal entry of received goods came back as a draft: a person deleted it, and the goods were corrected since. Post it, or delete it again and it stays out. | {count} journal entries of received goods came back as drafts: a person deleted them, and the goods were corrected since. Post them, or delete them again and they stay out."
         },
         "show": "Show",
         "hide": "Hide",
@@ -1210,7 +1211,8 @@
           "ready": "Corrected and ready to post.",
           "correctLines": "The document's lines do not add up to its total: check the document, correct this entry's lines, then post it.",
           "voidOriginal": "It reverses {entry}, which does not balance either: void that one instead.",
-          "original_held": "It reverses or corrects {entry}, which is not posted yet: post that one first."
+          "original_held": "It reverses or corrects {entry}, which is not posted yet: post that one first.",
+          "made_again": "A person deleted it, and the goods were corrected since: made anew, once, for what they are worth now. Post it. Deleted again, it stays out of the books, and the goods with it."
         }
       }
     },

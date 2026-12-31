@@ -1,4 +1,5 @@
 import type { ClientSession } from 'mongoose'
+import { PostingJob } from 'db/models'
 import type { Filter, RepositoryRegistry } from 'dal'
 import type { IAccount, IFiscalPeriod, IFiscalYear, IJournalEntry } from 'dal/entities'
 import { getRepos } from '../context.js'
@@ -279,7 +280,9 @@ export async function voidDraftEntry(orgId: string, entryId: string, repos?: Rep
 /**
  * A draft deleted with the reversals held for it, in one transaction (#1465). False when it is no draft (any more).
  * #1467: a reversal itself, held or not, is refused while its original stands (`ReversalFollowsOriginalError`), and so
- * is an original while a reversal of it stands posted (`ReversalStandsError`).
+ * is an original while a reversal of it stands posted (`ReversalStandsError`). #1885: one that came back once after its delete
+ * (`made_again`) is named by its posting job alone from then on, made where there is none (a test copy has no jobs): so a
+ * correction of its goods makes it no more, whatever they are worth (`postings/movement-correction.ts#receiptBooksOf`).
  */
 export async function deleteDraftEntry(orgId: string, entryId: string, repos?: RepositoryRegistry): Promise<boolean> {
   const r = repos ?? getRepos()
@@ -298,6 +301,14 @@ export async function deleteDraftEntry(orgId: string, entryId: string, repos?: R
     const corrections = await r.journalEntries.findMany({ orgId, status: 'draft', ...correctionsFor(entryId) } as Filter<IJournalEntry>, undefined, { session })
     const deleted = await r.journalEntries.deleteInOrg(entryId, orgId, { status: 'draft' }, { session })
     if (deleted) for (const id of [entryId, ...corrections.map(c => c.id)]) await r.journalEntries.deleteMany(heldFor(orgId, id), { session })
+    if (deleted && entry.heldBack?.code === 'made_again' && entry.sourceId) {
+      await r.stockMovements.updateInOrg(String(entry.sourceId), orgId, {}, { journalEntryId: entryId }, { session, unset: ['journalEntryId'] })
+      const now = new Date()
+      await PostingJob.updateOne({ orgId, postingKey: entry.postingKey }, {
+        $set: { journalEntryId: entryId },
+        $setOnInsert: { event: 'stock.movement.confirmed', movementId: entry.sourceId, state: 'done', attempts: 0, nextAttemptAt: now, doneAt: now },
+      }, { session, upsert: true }).exec()
+    }
     return deleted
   })
 }

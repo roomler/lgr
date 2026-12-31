@@ -843,3 +843,30 @@ hand refused the edit instead.
 - Tests: `integration/price-corrected-after-entry.flow.test.ts`, with random orders of receipts, corrections, sales and voids.
 - The review found what the first version booked wrong: one article on two lines (its second line's level counted too), a draft
   entry deleted by hand (the difference alone), and an entry voided while the edit ran (the correction left alone, 21 of 25).
+
+## Returns by hand, and a stock entry's draft deleted by hand (2026-12-31, #1881, #1885)
+
+Where the stock account and the shelf still moved apart. Only an organization with stock accounts is touched, and nothing stored
+was changed.
+
+| 10 at 2.00 on the shelf, then (else as said) | before: account, shelf | now |
+|---|---|---|
+| 5 returned by hand at 2.00 | 20, 30 | 30, 30 |
+| 5 returned by hand at 3.00 | 31.67, 35 | 35, 35 |
+| 5 returned by hand at 0 | 26.67, 20 | 20, 20 |
+| 10 at 0 on the shelf, 5 sent back to the supplier, 3.00 typed | -15, 0 | 0, 0 |
+| 100 at 3.00, 40 sold, 60 at 2.00, the first draft deleted, voided | 0, 50 | 50, 50 |
+
+- **The cause of the first four**: the shelf took the goods in at the cost on the line, and the entry read that figure as a sale
+  price and looked for another: the average after the goods, or what the article is bought at.
+- **A draft deleted by hand** came back at every later correction, and nothing said so. It comes back once, on the journal's banner
+  (`made_again`), which says that a second delete keeps it out, and the goods with it.
+- **Goods owed an entry, corrected, then reverted** made four entries, two of them in the audit log; now all four are. They stay
+  four: each says what happened on its day.
+- **Also right by the shelf now**: a customer's credit note is booked at what the shelf took (it read the average after the goods, the
+  purchase price, or nothing); a supplier's credit note for goods that lie at 0 books nothing; free goods part sold, then taken back.
+- **A return that booked nothing can be edited**, and what it is worth then is booked with the edit.
+- **Not solved** (older): goods corrected in price while they were back at the supplier, then taken back; the sale of goods at cost 0.
+- **Not changed**: a return by hand goes onto the shelf at the cost a person typed, and so moves the average; a credit note's goods
+  come back at what they left at.
+- Tests: `integration/stock-entry-by-hand.flow.test.ts`, with random orders of all of it (`STOCK_RUNS`, `STOCK_SEED`).
