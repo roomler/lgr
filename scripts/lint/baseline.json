@@ -504,7 +504,7 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/home/legal-mark.service.ts": {
-    "lgr/catch-drops-error": 2
+    "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/home/series-lock.service.ts": {
     "lgr/catch-drops-error": 1

@@ -39,6 +39,8 @@
  * - **The drive's copy says since when it is kept** (FR-20.155, #1907, `kept`): after a disk went back, the check at the start writes
  *   the put-back numbers onto a drive that holds none, and that copy then agrees with them. The unlock takes the copy's word only
  *   where it can know what the disk forgot (`knowsMore`); everywhere else it asks for the same yes.
+ * - **Of the damaged copies kept aside, the first three and the newest stay** (#1918, `sweepAsides`), in both places. Looked through
+ *   behind the check, which waits for none of it.
  *
  * What it cannot see: a revert of the database AND of the backup drive, or a server with no backup
  * drive whose whole disk went back. The runbook's procedure covers that (lock numbering by hand
@@ -46,8 +48,8 @@
  * numbers issued after the last tick and before the image was taken are the fiscal device's evidence
  * for the person, as ever (`device-witness.service.ts`).
  */
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { config, nodeRole } from 'config'
 import { OrgHome } from 'db/models'
 import { thisNode } from 'db/home/home'
@@ -95,7 +97,10 @@ export const driveLimits = {
   /** FR-20.154: how long it has to have been silent before a person may go on without it: the minute they are told to wait, less what the try itself takes. */
   stillMs: 50_000,
 }
-/** When this process started: a disk goes back while the server is stopped. An object, so that a test can start it again. */
+/**
+ * When this process started: a disk goes back while the server is stopped. An object, so that a test can start it again.
+ * ⚠ Only ever moved earlier (`tick`, where the clock was put back): earlier can only ask once more.
+ */
 export const thisStart = { at: Date.now() }
 /** A call on this server's own disk, which takes no turn. */
 const here: AtFolder = call => call()
@@ -225,6 +230,15 @@ function merge(local: MarkFile | null, drive: MarkFile | null): Merged {
   return out
 }
 
+/**
+ * #1918: `kept` with no date later than now: one that a clock ahead wrote, or that is no date, is now's. ⚠ Read back, not only written:
+ * a drive that cannot be written keeps the wrong one.
+ */
+function notToCome(kept: Kept, now: Date): Kept {
+  const by = (at: string) => (Date.parse(at) <= now.getTime() ? at : now.toISOString())
+  return { ...kept, begun: by(kept.begun), ...(kept.until ? { until: by(kept.until) } : {}), ...(kept.again ? { again: by(kept.again) } : {}) }
+}
+
 /** Since when the drive's copy, as it was found, is kept for each org of `orgs`. `local`: the mark beside the database, as it was found. */
 function keptSince(orgs: Merged, drive: MarkFile | null, local: MarkFile | null, now: Date): MarkFile['kept'] {
   const at = now.toISOString()
@@ -233,7 +247,7 @@ function keptSince(orgs: Merged, drive: MarkFile | null, local: MarkFile | null,
     const was = drive?.kept[org]
     const there = drive?.orgs[org] ?? {}
     const missed = Object.entries(local?.orgs[org] ?? {}).some(([key, m]) => m.last > (there[key]?.last ?? -1))
-    kept[org] = !was ? { begun: at } : !missed ? was : { begun: was.begun, until: Object.values(there).map(m => m.at).sort().at(-1), again: at }
+    kept[org] = !was ? { begun: at } : notToCome(!missed ? was : { begun: was.begun, until: Object.values(there).map(m => m.at).sort().at(-1), again: at }, now)
   }
   return kept
 }
@@ -281,6 +295,59 @@ function condition(key: string, now: string | null, warn: (text: string) => void
   }
 }
 
+/** #1918: how many damaged copies stay, as they were first found, beside the newest. An object, so that a test can wait for the last look, or hold it. */
+export const asides = {
+  first: 3,
+  list: (folder: string) => readdir(folder, { withFileTypes: true }),
+  swept: Promise.resolve() as Promise<unknown>,
+}
+type Visit = <T>(work: (there: AtFolder) => Promise<T>) => Promise<{ value: T } | { why: string }>
+const onDisk: Visit = async work => work(here).then(value => ({ value }), (e: any) => ({ why: e?.message ?? String(e) }))
+
+/** A damaged copy, put aside under a dated name: its new name, or why it is still where it was. */
+async function putAside(file: string, now: Date, visit: Visit): Promise<{ made?: string; why?: string }> {
+  const stamp = now.toISOString().replace(/[:.]/g, '-')
+  const made = `${file}.unreadable-${stamp}`
+  const moved = await visit(there => there(() => rename(file, made)))
+  // Without the date, the reason is the same text each minute, and is logged once.
+  return 'why' in moved ? { why: moved.why.replaceAll(stamp, '<date>') } : { made }
+}
+
+/** What `putAside` adds to the file's name, and the count that `sweepAsides` adds to the newest. */
+const ASIDE = /^\.unreadable-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-nr(\d+))?$/
+
+/**
+ * #1918: of the copies put aside from `file`, the first ones and the newest (`made`) stay, and the newest's name then says how many there
+ * were: a drive that spoils its copy each minute made one a minute. ⚠ Only files named as `putAside` names them: a person's own file or
+ * folder beside them stays. Returns how many there were, once some were removed.
+ */
+async function sweepAsides(file: string, made: string, there: AtFolder): Promise<number | null> {
+  const [folder, own, newest] = [dirname(file), basename(file), basename(made)]
+  const nr = (name: string) => Number(ASIDE.exec(name.slice(own.length))?.[1] ?? 0)
+  const all = (await there(() => asides.list(folder)))
+    .filter(e => e.isFile() && e.name.startsWith(own) && ASIDE.test(e.name.slice(own.length))).map(e => e.name).sort()
+  // The last by its date stays as well: it is newer than `made` where the clock was put back.
+  const stay = new Set([newest, all.at(-1), ...all.filter(name => name !== newest && !nr(name)).slice(0, asides.first)])
+  let uncounted = 0
+  for (const name of all) {
+    if (stay.has(name)) continue
+    if (await there(() => unlink(join(folder, name)).then(() => true, () => false)) && !nr(name)) uncounted++
+  }
+  const said = Math.max(0, ...all.map(nr))
+  if (!said && !uncounted) return null
+  const total = said ? said + uncounted + 1 : all.length
+  await there(() => rename(made, `${made}-nr${total}`))
+  return total
+}
+
+/** Behind the check, one look at a time, on the drive within the bound of every visit there. Never throws. */
+function sweepLater(file: string, made: string, visit: Visit): void {
+  asides.swept = asides.swept.then(() => visit(there => sweepAsides(file, made, there))).then(swept => {
+    if ('why' in swept) condition(`asides ${file}`, swept.why, err => logger.warn({ file, err }, 'Legal mark: the damaged copies kept aside could not be looked through'))
+    else if (swept.value) condition(`asides ${file}`, 'many', () => logger.warn({ file, total: swept.value }, `Legal mark: of the damaged copies kept aside the first ${asides.first} and the newest stay; the newest's name says how many there were`))
+  })
+}
+
 const label = (key: string) => key.replace('|', ' ')
 
 /**
@@ -293,14 +360,18 @@ async function tick(now: Date): Promise<number> {
   const file = legalMarkFile()
   if (!file) return 0
   const node = thisNode()
+  // #1918: the clock was put back since the start, which was then no later than now, by this clock. Else a copy begun in this run looks older than it.
+  thisStart.at = Math.min(thisStart.at, now.getTime())
   try {
     const homes: any[] = await OrgHome.find({ home: node, state: 'active' }, { orgId: 1 }).lean()
     const local = await readMark(file)
     // Damaged: kept aside under its own name, never overwritten (a mark that cannot be read is still
     // somebody's evidence), and a new one starts from the drive's copy and the counters.
-    if (local.damaged) await rename(file, `${file}.unreadable-${now.toISOString().replace(/[:.]/g, '-')}`).catch(() => {})
-    condition('local-damaged', local.damaged ?? null,
-      err => logger.error({ file, err }, 'Legal mark: the mark beside the database is damaged; it is kept aside and a new one starts from the backup drive\'s copy and the counters'))
+    const localAside = local.damaged ? await putAside(file, now, onDisk) : {}
+    condition('local-damaged', local.damaged ? `${local.damaged} ${localAside.why ?? ''}` : null,
+      () => logger.error({ file, err: local.damaged, notKeptAside: localAside.why }, localAside.why
+        ? 'Legal mark: the mark beside the database is damaged and could not be kept aside; a new one is written over it, from the backup drive\'s copy and the counters'
+        : 'Legal mark: the mark beside the database is damaged; it is kept aside and a new one starts from the backup drive\'s copy and the counters'))
     // Not read at all: the file stays as it is and is not written this minute. The counters are still
     // held against the drive's copy, and against this file again once it reads.
     condition('local-io', local.ioError ?? null,
@@ -309,13 +380,16 @@ async function tick(now: Date): Promise<number> {
     // Bounded: a share that does not answer is a drive not there, and the rest of the check goes on.
     const drive = await readDrive()
     condition('drive', drive.why ?? null, why => logger.warn({ why }, 'Legal mark: no copy on the backup drive, so a restore of the whole system disk would go unseen'), 'Legal mark: the copy on the backup drive is kept again')
-    condition('drive-damaged', drive.damaged ?? null, err => logger.error({ file: drive.file, err }, 'Legal mark: the backup drive\'s copy is damaged; it is kept aside and written again'))
-    if (drive.damaged) {
-      const damaged = drive.file!
-      const aside = await onDrive(config.backup.localPath, there => there(() => rename(damaged, `${damaged}.unreadable-${now.toISOString().replace(/[:.]/g, '-')}`)))
-      // Never written over: the next minute tries again.
-      if ('why' in aside) drive.file = null
-    }
+    const base = config.backup.localPath
+    const atDrive: Visit = work => onDrive(base, work)
+    const driveCopy = drive.file
+    const driveAside = drive.damaged ? await putAside(driveCopy!, now, atDrive) : {}
+    condition('drive-damaged', drive.damaged ? `${drive.damaged} ${driveAside.why ?? ''}` : null,
+      () => logger.error({ file: driveCopy, err: drive.damaged, notKeptAside: driveAside.why }, driveAside.why
+        ? 'Legal mark: the backup drive\'s copy is damaged and could not be kept aside; it is left as it is, with nothing written over it, and the next minute tries again'
+        : 'Legal mark: the backup drive\'s copy is damaged; it is kept aside and written again'))
+    // Never written over: the next minute tries again.
+    if (driveAside.why) drive.file = null
     const driveMark = drive.mark
     const merged = merge(local.mark, driveMark)
 
@@ -359,6 +433,8 @@ async function tick(now: Date): Promise<number> {
       if ('why' in wrote) condition('drive-write', wrote.why, err => logger.warn({ file: driveFile, err }, 'Legal mark: the copy on the backup drive could not be written'))
       else condition('drive-write', null, () => {}, 'Legal mark: the copy on the backup drive is written again')
     }
+    if (localAside.made) sweepLater(file, localAside.made, onDisk)
+    if (driveAside.made) sweepLater(driveCopy!, driveAside.made, atDrive)
     condition('tick', null, () => {}, 'Legal mark: checked again')
     return locked
   } catch (e: any) {
@@ -421,7 +497,8 @@ async function readFloor(orgId: string): Promise<LegalMarkFloor> {
     if (!drive.lack) {
       if (!drive.mark || await knowsMore(orgId, drive.mark)) return { series }
       if (!drive.mark.orgs[orgId]) return { series, withoutDrive: { lack: 'missing', reason: 'no_org', goOn: true, folder, why: 'the copy on it holds nothing of this organization' } }
-      const { begun, until, again } = drive.mark.kept[orgId] ?? {}
+      const kept = drive.mark.kept[orgId]
+      const { begun, until, again }: Partial<Kept> = kept ? notToCome(kept, new Date()) : {}
       return { series, withoutDrive: { lack: 'unsure', kept: { begun, until, again }, goOn: true, folder, why: `its copy is kept since ${begun ?? 'a time it does not say'}${again ? `, was away after ${until} and was brought up at ${again}` : ''}` } }
     }
     // One that is silent may answer in a minute; one that has been for longer does not keep the shop from its numbers.
