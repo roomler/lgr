@@ -6,6 +6,7 @@ import { Org, StockMovement } from 'db/models'
 import { stockMovementI18n } from 'reporting/stock-movement.i18n'
 import { grantOf, type AccessCaller } from 'services/biz/access/evaluate'
 import { docEmailHtml, docEmailSubject, type MailedDocument } from 'services/biz/doc-email/body'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 import { emailDocuments, type EmailableDocument } from 'services/biz/doc-email/engine'
 import {
   OBJECT_ID, auditMailed, distinct, distinctItems, docEmailResults, failedRender, iso, notConfigured, partnersOf, recentlyMailed,
@@ -163,7 +164,7 @@ export async function emailMovements(input: {
 
   const locale = String(input.locale || 'en')
   const [org, rows] = await Promise.all([
-    Org.findById(orgId, { name: 1, email: 1 }).lean().exec() as Promise<any>,
+    Org.findById(orgId, { name: 1, email: 1, 'settings.timezone': 1 }).lean().exec() as Promise<any>,
     movementRows({ orgId, user, to, locale }, ids),
   ])
   const orgName = String(org?.name || '')
@@ -178,7 +179,7 @@ export async function emailMovements(input: {
     replyTo: isValidRecipient(org?.email) ? String(org.email).trim() : undefined,
     documents: rows.flatMap(r => (r.document ? [r.document] : [])),
     subject: docs => subject || docEmailSubject({ documents: docs.map(d => d.mailed), orgName, locale }),
-    html: docs => docEmailHtml({ documents: docs.map(d => d.mailed), orgName, message, locale }),
+    html: docs => docEmailHtml({ documents: docs.map(d => d.mailed), orgName, message, locale, timeZone: zoneOrBulgarian(org?.settings?.timezone) }),
   })
   // Unreachable while `mailConfigured()` stands; kept so a mail service that changes its mind is never a 200.
   if (outcome.notConfigured && !outcome.mails) return notConfigured()

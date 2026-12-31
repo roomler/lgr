@@ -220,8 +220,9 @@ const countTypes = computed(() => [
   { value: 'cycle', title: t('warehouse.countType.cycle') },
 ])
 
+const { today, dayOf } = useOrgDay()
 const form = ref({
-  warehouseId: '', date: useOrgDay().today(), type: 'full', notes: '', // the org's day, never the UTC one (#1402)
+  warehouseId: '', date: today(), type: 'full', notes: '', // the org's day, never the UTC one (#1402)
   lines: [] as CountLine[],
 })
 
@@ -450,7 +451,7 @@ async function fetchItem() {
     noteRead(detail)
     await markLoaded(() => {
       form.value = {
-        warehouseId: detail.warehouseId || '', date: detail.date?.split('T')[0] || '', type: detail.type || 'full',
+        warehouseId: detail.warehouseId || '', date: dayOf(detail.date), type: detail.type || 'full',
         notes: detail.notes || '',
         lines: (detail.lines || []).map((l) => ({
           productId: l.productId,

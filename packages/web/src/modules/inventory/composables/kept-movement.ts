@@ -53,10 +53,10 @@ export interface MovementValues {
   lines: ReadonlyArray<{ productId?: string; productName?: string; quantity?: number; unitCost?: number | null }>
 }
 
-/** The stored movement's values, an external side named as the form names it. */
-export function storedValues(m: StockMovementDetail): MovementValues {
+/** The stored movement's values, an external side named as the form names it, its date the day the form loads (`useOrgDay().dayOf`). */
+export function storedValues(m: StockMovementDetail, dayOf: (date: unknown) => string): MovementValues {
   return {
-    date: m.date, notes: m.notes, contactId: m.contactId, lines: m.lines ?? [],
+    date: dayOf(m.date), notes: m.notes, contactId: m.contactId, lines: m.lines ?? [],
     fromWarehouseId: m.fromWarehouseId || m.externalFromWarehouseId, toWarehouseId: m.toWarehouseId || m.externalToWarehouseId,
   }
 }

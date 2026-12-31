@@ -258,8 +258,9 @@ const smartButtons = computed<SmartButtonDef[]>(() => {
   return btns
 })
 
+const { today, dayOf } = useOrgDay()
 const form = reactive({
-  date: useOrgDay().today(), // the org's day, never the UTC one (#1402)
+  date: today(), // the org's day, never the UTC one (#1402)
   reference: '',
   description: '',
   lines: [] as EntryFormLine[],
@@ -444,7 +445,7 @@ async function loadEntry(id: string) {
     noteRead(existing)
     await markLoaded(() => {
       Object.assign(form, {
-        date: existing.date?.split('T')[0] || '',
+        date: dayOf(existing.date), // a sale's or a payment's entry keeps its moment (#1910)
         reference: existing.reference || '',
         description: existing.description || '',
         lines: (existing.lines || []).map(formLineOf),

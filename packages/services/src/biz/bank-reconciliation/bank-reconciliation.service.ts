@@ -1,5 +1,6 @@
 import { mongoose } from 'db/connection'
 import { BankAccount, BankReconciliation, JournalEntry, POSTED_BOOKS } from 'db/models'
+import { orgToday } from '../org-day.js'
 import type { StatementLine } from './statement-csv.js'
 
 /**
@@ -31,9 +32,9 @@ const endOfDay = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMont
 const signed = (item: { amount: number; type?: string }) => (item.type === 'withdrawal' ? -Math.abs(item.amount) : Math.abs(item.amount))
 const oid = (id: unknown) => (mongoose.isValidObjectId(id) ? new mongoose.Types.ObjectId(String(id)) : null)
 
-/** A date as the caller gave it (`yyyy-mm-dd` or a Date), else today. */
-function dayOf(value: unknown): Date {
-  const d = value ? new Date(String(value).slice(0, 10)) : new Date()
+/** A date as the caller gave it (`yyyy-mm-dd` or a Date), else the org's today (#1910: never the UTC day). */
+async function dayOf(orgId: string, value: unknown): Promise<Date> {
+  const d = value ? new Date(String(value).slice(0, 10)) : await orgToday(orgId)
   if (Number.isNaN(d.getTime())) throw new ReconciliationError(422, 'date_invalid', `Not a date: ${String(value)}`)
   return d
 }
@@ -100,7 +101,7 @@ export interface ReconciliationView {
 export async function reconciliationView(orgId: string, bankAccountId: string, date?: unknown): Promise<ReconciliationView> {
   const bank = await bankAccountOf(orgId, bankAccountId)
   const draft: any = await draftOf(orgId, bankAccountId)
-  const until = endOfDay(dayOf(date))
+  const until = endOfDay(await dayOf(orgId, date))
   const lines = await ledgerLines(orgId, bank.accountId, until)
   const settled = await settledLedger(orgId, bankAccountId)
   const inDraft = matchedLedgerOf(draft)
@@ -132,7 +133,7 @@ export async function addStatementLines(
   opts: { statementDate?: unknown; source: 'import' | 'manual' },
 ): Promise<{ added: number; skipped: number; reconciliationId: string }> {
   await bankAccountOf(orgId, bankAccountId)
-  const draft: any = await draftOf(orgId, bankAccountId, { statementDate: dayOf(opts.statementDate) })
+  const draft: any = await draftOf(orgId, bankAccountId, { statementDate: await dayOf(orgId, opts.statementDate) })
   const seen = new Set<string>((draft.items || []).map((it: any) => keyOf(it.date, signed(it), it.bankReference, it.description)))
   let added = 0
   let skipped = 0
@@ -228,7 +229,7 @@ export async function completeReconciliation(
     throw new ReconciliationError(409, 'difference_not_zero', `The reconciliation does not balance: a difference of ${difference.toFixed(2)}`, { difference })
   }
   Object.assign(draft, {
-    statementDate: dayOf(statementDate), statementBalance: round2(Number(statementBalance)), bookBalance: view.bookBalance,
+    statementDate: await dayOf(orgId, statementDate), statementBalance: round2(Number(statementBalance)), bookBalance: view.bookBalance,
     difference: 0, status: 'completed', reconciledBy: oid(userId) ?? undefined, reconciledAt: new Date(),
   })
   await draft.save()

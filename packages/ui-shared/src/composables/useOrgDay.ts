@@ -1,5 +1,5 @@
 import { useAppStore } from '../stores/app.store'
-import { orgDay, orgDayPlusMonths, zoneNamedBy } from '../format/org-day'
+import { orgDay, orgDayPlusMonths, storedDay, zoneNamedBy } from '../format/org-day'
 
 /**
  * Today, and days and months from it, in the current org's zone: a form's default dates (#1402, `format/org-day`).
@@ -14,6 +14,8 @@ export function useOrgDay() {
     today: () => orgDay(zone()),
     plusDays: (n: number) => orgDay(zone(), n),
     plusMonths: (n: number) => orgDayPlusMonths(zone(), n),
+    /** The day a stored date names, for a form that loads it (`storedDay`): never the ISO string cut at the `T` (#1910). */
+    dayOf: (value: unknown) => storedDay(value, zone()),
   }
 }
 

@@ -13,6 +13,7 @@ import {
   updateAnalytic,
 } from 'services/biz/accounting-books/analytics.service'
 import { MAX_PARAMS, MAX_PARAM_KEY, MAX_PARAM_VALUE } from 'services/biz/accounting-books/analytics-query'
+import { orgDayName } from 'services/biz/org-day'
 import { rowCapFor } from 'services/biz/report-registry.types'
 
 /**
@@ -124,7 +125,7 @@ export const analyticController = new Elysia({ prefix: '/org/:orgId/accounting/a
       })),
     })
     set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    set.headers['content-disposition'] = `attachment; filename="analytics-${new Date().toISOString().slice(0, 10)}.xlsx"`
+    set.headers['content-disposition'] = `attachment; filename="analytics-${await orgDayName(orgId)}.xlsx"`
     // A sheet cut at the cap says so, rather than passing for the whole tree.
     if (truncated) set.headers['x-truncated'] = String(cap)
     return new Response(buffer)

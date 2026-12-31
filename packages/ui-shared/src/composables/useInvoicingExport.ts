@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { httpClient } from './useHttpClient'
+import { useOrgDay } from './useOrgDay'
 
 export type ExportFormat = 'xlsx' | 'pdf'
 export type ExportMode = 'compact' | 'detailed'
@@ -28,9 +29,9 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
+/** A list export's file: named by the org's day, never the UTC one (#1910). */
 function defaultFilename(docType: DocType, mode: ExportMode, format: ExportFormat): string {
-  const date = new Date().toISOString().split('T')[0]
-  return `${docType}-${mode}-${date}.${format}`
+  return `${docType}-${mode}-${useOrgDay().today()}.${format}`
 }
 
 /**

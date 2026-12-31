@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'bun:test'
 import { Vue, memoryStorage, mountRoutes, settle } from '../helpers/vue-harness'
 import type { StockMovementDetail } from '../../../web/src/modules/inventory/api/movements'
+import { storedDay } from 'ui-shared/format/org-day'
 import { keptStanding, movementDifferences, storedValues, type MovementValues } from '../../../web/src/modules/inventory/composables/kept-movement'
 
 /**
@@ -74,8 +75,16 @@ describe('where the edit and the stored movement differ', () => {
     expect(movementDifferences({ ...base, lines: [line('a', 10, 9)] }, { ...base, lines: [line('a', 10, null)] }, { costs: true })).toEqual([])
   })
 
+  it('a movement booked at 00:30 in Sofia is of the same day on the form and as stored: no difference is said (#1910)', () => {
+    const dayOf = (date: unknown) => storedDay(date, 'Europe/Sofia')
+    const booked = { ...now(), date: '2026-12-30T22:30:00.000Z', lines: [] } as any
+    const stored = storedValues(booked, dayOf)
+    expect(stored.date).toBe('2026-12-31')
+    expect(movementDifferences({ ...stored, date: dayOf(booked.date) }, stored, { costs: true })).toEqual([])
+  })
+
   it('an external side by the warehouse it names', () => {
-    const v = storedValues({ ...now(), date: at, lines: [], fromExternal: true, externalFromWarehouseId: 'x', toWarehouseId: 'w2' } as any)
+    const v = storedValues({ ...now(), date: at, lines: [], fromExternal: true, externalFromWarehouseId: 'x', toWarehouseId: 'w2' } as any, String)
     expect([v.fromWarehouseId, v.toWarehouseId]).toEqual(['x', 'w2'])
   })
 })

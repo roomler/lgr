@@ -207,7 +207,7 @@ export const serverStatusController = new Elysia({ prefix: '/org/:orgId/server' 
       if (!user) return status(401, { message: 'Unauthorized' })
       if (nodeRole() !== 'master') return status(404, { message: 'This page is on the organization\'s server' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
-      return leftOutSheet(await fencedLeftHere(orgId), { orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
+      return leftOutSheet(await fencedLeftHere(orgId), { orgId, orgName: (await getRepos().orgs.findById(orgId))?.name ?? '', labels: query.labels })
     },
     { isSignIn: true },
   )

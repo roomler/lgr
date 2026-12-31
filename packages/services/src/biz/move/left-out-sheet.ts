@@ -7,6 +7,7 @@
  * sheet is text.
  */
 import { generateReportExcel } from 'reporting/excel/report.excel'
+import { orgDayName } from '../org-day.js'
 import type { Here, LeftOutFile } from './fenced-files.js'
 
 type Listed = LeftOutFile & { here?: Here }
@@ -38,7 +39,7 @@ function wordsOf(raw: unknown): (key: string) => string {
 /** Where a stored path lies on the server whose folder of files is `root`, written as that server writes its paths. */
 export const placeOn = (root: string | undefined, path: string): string => (root ? [root, ...path.split('/')].join(root.includes('\\') ? '\\' : '/') : path)
 
-export async function leftOutSheet(list: { files: readonly Listed[]; root?: string }, about: { orgName: string; labels: unknown }): Promise<Response> {
+export async function leftOutSheet(list: { files: readonly Listed[]; root?: string }, about: { orgId: string; orgName: string; labels: unknown }): Promise<Response> {
   const say = wordsOf(about.labels)
   const onGlobal = list.files.some(f => f.here)
   const bytes = await generateReportExcel({
@@ -52,6 +53,6 @@ export async function leftOutSheet(list: { files: readonly Listed[]; root?: stri
   })
   return new Response(new Uint8Array(bytes), { headers: {
     'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    'content-disposition': `attachment; filename="lgr-files-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+    'content-disposition': `attachment; filename="lgr-files-${await orgDayName(about.orgId)}.xlsx"`,
   } })
 }

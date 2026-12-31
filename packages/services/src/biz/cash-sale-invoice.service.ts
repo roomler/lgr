@@ -16,8 +16,8 @@ import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-li
 import { heldOn, notBeingVoided } from './invoice-payment.js'
 import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
-import { localDayEnd, localDayOf, localDayStart } from './local-day.js'
-import { orgToday } from './org-day.js'
+import { calendarDate, documentDay, localDayEnd, localDayOf, localDayStart } from './local-day.js'
+import { orgTimeZone } from './org-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import { roundMoney } from 'config/pos-totals'
 import { cashSaleLineAmounts } from 'config/line-amounts'
@@ -706,15 +706,16 @@ export async function createInvoiceForCashSale(
     if (!input.contactId) throw new CashSaleInvoiceError(422, 'contact_required', 'Choose the customer the invoice is for')
     const contact: any = await loadNewParty(orgId, input.contactId, (r) => r ? new CashSaleInvoiceError(422, r.code, r.message, r) : new CashSaleInvoiceError(404, 'contact_not_found', 'Customer not found'))
     if (contact.type === 'supplier') throw new CashSaleInvoiceError(422, 'contact_not_customer', 'The contact is a supplier only — choose a customer')
-    if (input.issueDate && isoDay(input.issueDate) < isoDay(cs.issueDate)) {
-      throw new CashSaleInvoiceError(422, 'issue_date_before_sale', `The invoice cannot be dated before the sale (${isoDay(cs.issueDate)})`)
+    const zone = await orgTimeZone(orgId), soldOn = documentDay(cs.issueDate, zone) // #1910: the org's days, never the UTC ones
+    if (input.issueDate && documentDay(input.issueDate, zone) < soldOn) {
+      throw new CashSaleInvoiceError(422, 'issue_date_before_sale', `The invoice cannot be dated before the sale (${soldOn})`)
     }
 
     const others = await liveInvoicesOf(orgId, cashSaleId)
     const wanted = requestedQuantities(cs, stateOf(cs, others), others.length > 0, input)
     const movementIds = (await StockMovement.find({ orgId, invoiceId: cs._id } as any, { _id: 1 }).lean().exec()).map((m: any) => m._id)
     const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean().exec()
-    const doc = buildInvoiceDoc(orgId, cs, contact, actor, wanted, input, movementIds, await orgToday(orgId), org?.settings?.baseCurrency)
+    const doc = buildInvoiceDoc(orgId, cs, contact, actor, wanted, input, movementIds, calendarDate(new Date(), zone), org?.settings?.baseCurrency)
 
     // Claim first, under a placeholder that is no legal number, then check the claim, then number.
     const placeholder = `${PENDING_NUMBER}${key || randomUUID()}`

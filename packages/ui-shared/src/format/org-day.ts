@@ -25,6 +25,20 @@ export function orgZone(zone: unknown): string {
   return knownTimeZone(zone) ?? FALLBACK_ZONE
 }
 
+/** A stored value that is a day already: `YYYY-MM-DD`, or exactly 00:00 UTC of it. */
+const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.0+)?Z)?$/
+
+/**
+ * The day a stored date names (`YYYY-MM-DD`), as a form's date field holds it: the browser's side of
+ * `services/biz/local-day.ts#documentDay` (#1910). A calendar date is its own day in every zone; a moment (a till's sale, a movement
+ * an invoice booked, a sale's journal entry) is the org's day. Its ISO string cut at the `T` is the UTC day: from 00:00 to 02:00
+ * (03:00 in summer) Sofia time the day before, and a form that loaded it so saved the document onto that day.
+ */
+export function storedDay(value: unknown, zone: unknown): string {
+  if (typeof value === 'string' && CALENDAR_DATE.test(value)) return value.slice(0, 10)
+  return dayInZone(value, orgZone(zone))
+}
+
 /** The day `days` after today in the org's zone (`at` is now). */
 export function orgDay(zone: unknown, days = 0, at: Date = new Date()): string {
   const today = dayInZone(at, orgZone(zone))

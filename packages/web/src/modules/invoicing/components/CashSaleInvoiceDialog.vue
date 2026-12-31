@@ -192,7 +192,7 @@ const loadingState = ref(false)
 const rows = ref<Row[]>([])
 const contactId = ref('')
 /** The org's day, as the server counts it, not the browser's (#1402). */
-const { today } = useOrgDay()
+const { today, dayOf } = useOrgDay()
 const issueDate = ref(today())
 const saving = ref<'' | 'issue' | 'draft'>('')
 // One key per opening of the dialog: a double click or a retried request issues one invoice.
@@ -236,9 +236,9 @@ const totals = computed(() => {
 
 /** ЗДДС чл. 113, ал. 4: an invoice within 5 days of the tax event. A warning, never a block. */
 const daysAfterSale = computed(() => {
-  const sold = state.value?.cashSale.issueDate ? new Date(String(state.value.cashSale.issueDate).slice(0, 10)) : null
+  const sold = dayOf(state.value?.cashSale.issueDate) // the shop's day of the sale (#1910)
   if (!sold || !issueDate.value) return 0
-  return Math.round((new Date(issueDate.value).getTime() - sold.getTime()) / 86_400_000)
+  return Math.round((new Date(issueDate.value).getTime() - new Date(sold).getTime()) / 86_400_000)
 })
 
 const canSubmit = computed(() =>

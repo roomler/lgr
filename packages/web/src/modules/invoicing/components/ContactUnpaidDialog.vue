@@ -55,6 +55,7 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getContactUnpaid, type UnpaidDocument } from '../api/contacts'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import EntityLink from 'ui-shared/components/EntityLink'
 import StatusChip from 'ui-shared/components/StatusChip'
 
@@ -96,7 +97,7 @@ const headers = computed(() => [
   { title: t('invoicing.amountDue'), key: 'due', sortable: false, align: 'end' as const, ...WHOLE },
 ])
 
-const day = (d?: string) => (d ? String(d).split('T')[0] : '')
+const { dayOf: day } = useOrgDay()
 const money = (amount: number, doc: UnpaidDocument) => formatCurrency(amount || 0, doc.currency || props.baseCurrency || 'EUR')
 /** As the button says it: no figure when the documents are in several currencies. */
 const balanceLabel = computed(() =>
