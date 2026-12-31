@@ -15,7 +15,7 @@
             <div class="text-caption text-medium-emphasis">{{ $t(onServer ? 'servers.lastNumbers.hereServer' : 'servers.lastNumbers.here', { n: s.last }) }}</div>
             <div v-if="mirrorOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mirror">{{ $t('servers.lastNumbers.mirror', { n: mirrorOf(s) }) }}</div>
             <!-- #549: what this server's own mark says it issued; numbering resumes above it too. -->
-            <div v-if="markOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mark">{{ $t('servers.lastNumbers.mark', { n: markOf(s)?.last }) }}<template v-if="markOf(s)?.at"> {{ $t('servers.lastNumbers.markAt', { at: fmtDate(markOf(s)?.at) }) }}</template></div>
+            <div v-if="markOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mark">{{ $t('servers.lastNumbers.mark', { n: markOf(s)?.last }) }}{{ markOf(s)?.at ? ` ${$t('servers.lastNumbers.markAt', { at: fmtDate(markOf(s)?.at) })}` : '' }}</div>
           </v-col>
           <v-col cols="12" sm="6">
             <v-text-field v-model.number="siteNumbers[s.prefix + '|' + s.year]" type="number" :min="0" density="compact" hide-details :data-test="'last-' + s.prefix" />
