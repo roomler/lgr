@@ -242,7 +242,7 @@ export async function takeBackServerAsk(orgId: string, nodeId: string, ask: stri
  * so that the server begins nothing for it, until the server says what came of it. ⚠ One whose person lost the right goes first and
  * alone: what is asked after it would be refused there while it stands. `ageMs`: its age by this clock, since the server's may be hours off. */
 export async function serverAskFrame(nodeId: string): Promise<Record<string, unknown> | null> {
-  const n: any = await ServerNode.findOne({ _id: nodeId, status: 'active' }, { serverAsk: 1, health: 1, orgIds: 1 }).lean()
+  const n: any = await ServerNode.findOne({ _id: nodeId, status: 'active' }, { name: 1, serverAsk: 1, health: 1, orgIds: 1 }).lean()
   if (!n?.serverAsk) return null
   const { open: stands, last, withdrawn } = await current(n)
   const open = withdrawn ?? (stands?.ready ? stands : !stands && last?.ended?.why === 'outcome_unknown' ? last : null)

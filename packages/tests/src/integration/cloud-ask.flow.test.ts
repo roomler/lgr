@@ -521,6 +521,9 @@ describe('the right of the person who asked, read live', () => {
     expect(s.asks(await s.link())).toEqual([])
     const entries = await kept()
     expect(entries.filter(e => /no longer has the right/.test(e.entityName)).map(e => [e.userId, e.actor?.kind, String(e.orgId)])).toEqual([[undefined, 'system', s.orgId]])
+    // Each under the server's name, the one the link's own look wrote too.
+    const { name } = await ServerNode.findOne({ orgIds: s.orgId }).lean() as any
+    expect([!!name, entries.filter(e => !e.entityName.startsWith(`${name}: `)).map(e => e.entityName)]).toEqual([true, []])
     const row = async (token: string) => (await call('GET', s.url, token)).json.nodes[0].wayBack
     expect((await row(s.second.token)).last.code).toBe('no_right')
     expect((await s.ask({}, s.second.token)).status).toBe(200)
