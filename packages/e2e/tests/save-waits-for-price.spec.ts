@@ -514,7 +514,8 @@ test('credit note: an invoice that was not read, another, then the first again a
 })
 
 test('credit note from an invoice that was not read, then picked by hand and read: Save goes at the first press', async ({ page }) => {
-  const { customers, invoice } = await world()
+  const { customers, invoiced } = await world()
+  const invoice = await invoiced(2)
   await loginForApp(page)
   const net = await wire(page, /\/invoices\/[0-9a-f]{24}$/)
   net.fail()
@@ -523,9 +524,9 @@ test('credit note from an invoice that was not read, then picked by hand and rea
   net.free()
   await choose(page, forms.invoice, customers[0].name)
   await pickInvoice(page, invoice.number)
-  await expect(price(page, forms.invoice)).toHaveText('5.5000')
+  await expect(forms.invoice.quantity(page)).toHaveValue('2')
   await save(page)
-  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 2, unitPrice: 5.5 }]])
   await expect(notRead(page)).toBeHidden()
 })
 
