@@ -435,6 +435,7 @@ never applied (`tryRestore` runs on mount).
 - It also found a refusal for an invoice picked again after another, and a kept note with no invoice and no lines: it is read again when opened.
 - The second review found that note with every line twice, 165.60 for an invoice of 82.80: its invoice picked, another by mistake, the first again, and
   left before that was read. Beside it: two invoices' lines on one note, a copy that could not be saved for an empty row, typed notes replaced.
+- The third found that a line changed on the wrong invoice stayed on the note of the right one: 29.40 issued where 16.20 was right. It goes with its invoice.
 - Tests: `e2e/save-waits-for-price.spec.ts` (38 more), `unit/kept-document.test.ts` (13 more), `unit/latest-only.test.ts`, `unit/pending-changes-guard.test.ts` (10 more).
 
 ## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)

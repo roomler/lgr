@@ -646,7 +646,7 @@ test('credit note: read, another by mistake, the first again, left before it was
   await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
 })
 
-test('credit note: its invoice replaced by another: a line the person changed stays, and it is said', async ({ page }) => {
+test('credit note: its invoice replaced by another: its lines go with it, a changed one too', async ({ page }) => {
   const { customers, articles, invoice, invoiced } = await world()
   const other = await invoiced(2)
   await loginForApp(page)
@@ -662,9 +662,10 @@ test('credit note: its invoice replaced by another: a line the person changed st
   await expect(stay).toBeHidden()
   await type(page, forms.invoice, '3')
   await pickInvoice(page, invoice.number)
-  await expect(stay).toBeVisible()
+  await expect(forms.invoice.quantity(page)).toHaveValue('1')
+  await expect(stay).toBeHidden()
   await save(page)
-  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }, { quantity: 3, unitPrice: 5.5 }]])
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
 })
 
 test('a copy left before its source was read, a line put on it meanwhile: opened, it is saved at the first press', async ({ page }) => {

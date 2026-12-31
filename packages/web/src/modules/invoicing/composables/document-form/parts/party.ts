@@ -137,13 +137,13 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   const says = (l: Line) => JSON.stringify([l.productId || '', l.description || '', l.unit, +l.quantity, docPriceKey.value ? l.chargedPrice : +l.unitPrice, +l.discount || 0])
   /**
    * The lines of the document `id`, each once, for the form to hold. What came from another document goes, and so does what
-   * came from this one before; a line the person typed or changed stays, a changed one of this document in its own place.
+   * came from this one before; a line the person typed stays, and one of this document they changed, in its own place.
    */
   function linesWithOwn(id: string, source: Line[], stays: (l: Line) => boolean = () => true): Line[] {
     const from = source.map((l, i) => ({ ...l, sourceLine: { of: `${id}#${i}`, was: says(l) } }) as Line)
     const all = [...from]
     const own = form.lines.filter((l) => (l.productId || l.description?.trim() || +l.unitPrice) && stays(l)
-      && (l.sourceLine ? l.sourceLine.was !== says(l) : l.chargedPrice === undefined))
+      && (l.sourceLine ? l.sourceLine.of.startsWith(`${id}#`) && l.sourceLine.was !== says(l) : l.chargedPrice === undefined))
     for (const l of own) {
       const at = from.findIndex((s) => s.sourceLine.of === l.sourceLine?.of)
       if (at < 0) all.push(l)

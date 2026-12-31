@@ -133,6 +133,17 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
       f.unmount()
     })
 
+    it(`${id}: two lines changed, the field emptied and the same invoice picked again: both changes stay, each in its place`, async () => {
+      const f = await open('credit_note', '')
+      await pick(f, id)
+      f.form.lines[0].quantity = 31
+      f.form.lines[1].quantity = 32
+      await pick(f, '', id)
+      const [one, two, ...rest] = rows(id)
+      expect(f.lines()).toEqual([[one[0], 31, one[2]], [two[0], 32, two[2]], ...rest])
+      f.unmount()
+    })
+
     it(`${id}: read, another by mistake, picked again and left before it was read: opened, each line is there once`, async () => {
       const f = await open('credit_note', '')
       await pick(f, id)
@@ -147,7 +158,7 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
     })
   }
 
-  it('the invoice replaced by another: what the person typed or changed stays under it, and it is said', async () => {
+  it('the invoice replaced by another: what the person typed stays under it, and it is said; a changed line goes with its invoice', async () => {
     const f = await open('credit_note', '')
     await pick(f, 'inv1')
     f.form.lines[1].quantity = 1
@@ -156,11 +167,10 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
     snackbar.queue.length = 0 // an error another file left there
     hideSnackbar()
     await pick(f, 'inv2')
-    expect(f.lines()).toEqual([['z', 7, 3], ['b', 1, 5], ['own', 4, 9]])
-    expect(f.said()).toBe('Lines you entered or changed stay on the document: 2. Check them.')
-    // The first one again: the changed line is that invoice's own, so it takes its place and is not there twice.
+    expect(f.lines()).toEqual([['z', 7, 3], ['own', 4, 9]])
+    expect(f.said()).toBe('Lines you entered or changed stay on the document: 1. Check them.')
     await pick(f, 'inv1')
-    expect(f.lines()).toEqual([['a', 10, 6], ['b', 1, 5], ['own', 4, 9]])
+    expect(f.lines()).toEqual([['a', 10, 6], ['b', 2, 5], ['own', 4, 9]])
     f.unmount()
   })
 
@@ -171,7 +181,7 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
     f.form.lines.push({ ...line('own', 4, 9) })
     const kept = [left(f, 'inv2'), left(f, 'inv1')]
     f.unmount()
-    for (const [k, first] of [[kept[0]!, [['z', 7, 3], ['b', 1, 5]]], [kept[1]!, [['a', 10, 6], ['b', 1, 5]]]] as const) {
+    for (const [k, first] of [[kept[0]!, [['z', 7, 3]]], [kept[1]!, [['a', 10, 6], ['b', 1, 5]]]] as const) {
       const again = await open('credit_note', '?restore=e1', k)
       expect(again.lines()).toEqual([...first, ['own', 4, 9]] as any)
       again.unmount()

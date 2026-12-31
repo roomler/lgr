@@ -312,8 +312,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - What fills a form goes through `party.ts#readSource`: a save waits for it, only the last one asked for may refuse, and a form kept before it came
   says `sourceUnread`, so opening it reads the source again. Set that flag false in the same turn as the lines, or they come twice.
 - ⚠ **Lines from another document go on a form through `party.ts#linesWithOwn`** (#1898), never beside what is there: a note held its invoice's lines
-  twice. Each says where it came from and what it said then (`sourceLine`, kept with the entry, never sent): unchanged it goes with its document,
-  changed it stays. A choice for all lines at once is no change of a line: a new one belongs out of `says`, or it keeps a replaced invoice's lines.
+  twice. Each says where it came from and what it said then (`sourceLine`, kept with the entry, never sent): it goes with its document,
+  a changed one too, and comes back changed only with that same document: left on another, it was issued with a line too many. A line typed by hand
+  stays. A choice for all lines at once is no change of a line: a new one belongs out of `says`.
 - ⚠ **What tells one new document from another is `useDocumentRouteKey#newDocumentKey`** (type, related invoice, copy,
   article): a move that changes it is a leave and asks (`opensAnother`). So the type buttons move the address first and the
   form follows (`pickType`): setting the type first unmounted the form before its guard was asked. A new thing a document
