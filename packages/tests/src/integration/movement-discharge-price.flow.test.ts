@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestProduct, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { createTestOrg, createTestProduct, createTestUser, createTestWarehouse, orgTodayNow } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
@@ -72,7 +72,7 @@ async function world() {
   /** A movement of the bolt, made and confirmed through the routes, as the form saves it. */
   async function booked(type: string, sides: Record<string, unknown>, quantity: number, unitCost: number, token: string = admin.token) {
     const made = await call('POST', '/warehouse/movement', {
-      type, date: new Date().toISOString().slice(0, 10), ...sides,
+      type, date: orgTodayNow(), ...sides,
       lines: [{ productId: String(bolt._id), quantity, unitCost, totalCost: quantity * unitCost }], totalAmount: quantity * unitCost,
     }, token)
     expect([made.status, made.json?.code]).toEqual([200, undefined])
@@ -141,7 +141,7 @@ describe('a picked discharge price prices the movement, never the stock', () => 
   it('a draft keeps the picked price through a save and a reload, as the form sends it', async () => {
     const w = await world()
     const made = await w.call('POST', '/warehouse/movement', {
-      type: 'dispatch', date: new Date().toISOString().slice(0, 10), fromWarehouseId: String(w.main._id),
+      type: 'dispatch', date: orgTodayNow(), fromWarehouseId: String(w.main._id),
       lines: [{ productId: String(w.bolt._id), quantity: 2, unitCost: 2.5, totalCost: 5 }], totalAmount: 5,
     })
     expect(made.status).toBe(200)

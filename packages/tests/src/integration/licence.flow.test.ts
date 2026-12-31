@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { createTestContact, createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse, orgTodayNow } from '../helpers/factories'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
@@ -261,7 +261,7 @@ describe('a master enforces it', () => {
   describe('a till under an expired licence (owner, 2026-11-01)', () => {
     /** Before the restriction began, by far: what was started then is what "existing" means. */
     const longAgo = () => new Date(Date.now() - 45 * DAY)
-    const today = () => new Date().toISOString().slice(0, 10)
+    const today = () => orgTodayNow()
     const lines = [{ description: 'Услуга', quantity: 2, unit: 'бр.', unitPrice: 10, taxRate: 20, taxAmount: 4, lineTotal: 24 }]
 
     /** A master with a till: its evaluation running, an Eltrade connected, an article in stock, a customer. */

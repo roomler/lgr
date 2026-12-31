@@ -4,7 +4,7 @@ import jwt from '@elysiajs/jwt'
 import { mongoose } from 'db/connection'
 import { Invoice } from 'db/models'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestContact, createTestInvoice } from '../helpers/factories'
+import { createTestOrg, createTestUser, createTestContact, createTestInvoice, orgTodayNow } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
@@ -95,7 +95,7 @@ describe('a document is issued only with its customer or supplier (#1263)', () =
     const { call } = await world()
     const lines = [{ description: 'Услуга', quantity: 1, unit: 'pcs', unitPrice: 100, discount: 0, taxRate: 20, taxAmount: 20, lineTotal: 120 }]
     const res = await call('POST', '', {
-      type: 'invoice', direction: 'outgoing', issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+      type: 'invoice', direction: 'outgoing', issueDate: orgTodayNow(), currency: 'EUR',
       lines, subtotal: 100, discountTotal: 0, taxTotal: 20, total: 120, paymentMethod: 'bank_transfer',
     })
     expect(res.status).toBe(200)

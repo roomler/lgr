@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import ExcelJS from 'exceljs'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
-import { gate, until } from '../helpers/receipt-world'
+import { dayOf, gate, TODAY, until } from '../helpers/receipt-world'
 import { orgYearNow, allowSalesWithoutPrinter, createTestAccount, createTestContact } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, JournalEntry, Org, OrgHome, POSSession, Product, Sequence, StockLevel, StockMovement } from 'db/models'
@@ -56,7 +56,6 @@ import { config } from 'config'
  */
 
 /** A document's date: today, as a receipt's is the moment it printed. Nothing here depends on the day it runs. */
-const TODAY = new Date().toISOString().slice(0, 10)
 
 let app: Elysia
 beforeAll(async () => {
@@ -89,7 +88,7 @@ async function draftOf(w: TillWorld, o: { method?: string; lines?: any[]; type?:
   const taxTotal = +lines.reduce((s: number, l: any) => s + l.taxAmount, 0).toFixed(2)
   const total = +lines.reduce((s: number, l: any) => s + l.lineTotal, 0).toFixed(2)
   const r = await w.call('POST', '/invoices', {
-    type: o.type ?? 'invoice', direction: 'outgoing', contactId: String(contact._id), issueDate: TODAY, currency: 'EUR', lines,
+    type: o.type ?? 'invoice', direction: 'outgoing', contactId: String(contact._id), issueDate: TODAY(), currency: 'EUR', lines,
     subtotal: +(total - taxTotal).toFixed(2), taxTotal, total, paymentMethod: o.method ?? 'cash', ...o.extra,
   })
   if (r.status !== 200) throw new Error(`draft: ${r.status} ${JSON.stringify(r.json)}`)
@@ -98,7 +97,7 @@ async function draftOf(w: TillWorld, o: { method?: string; lines?: any[]; type?:
 
 const send = (w: TillWorld, id: string, key?: string, as?: string) => w.call('POST', `/invoices/${id}/send`, {}, key, as)
 const pay = (w: TillWorld, id: string, amount: number, method = 'cash', key?: string, as?: string) =>
-  w.call('POST', `/invoices/${id}/payments`, { date: TODAY, amount, method }, key, as)
+  w.call('POST', `/invoices/${id}/payments`, { date: TODAY(), amount, method }, key, as)
 const printIt = (w: TillWorld, id: string, key?: string, as?: string) => w.call('POST', `/invoices/${id}/receipt`, {}, key, as)
 const shown = async (w: TillWorld, id: string) => (await w.call('GET', `/invoices/${id}`)).json.invoice
 const raw = (id: string) => Invoice.findById(id).lean().exec() as Promise<any>
@@ -497,7 +496,7 @@ describe('an invoice issued at the counter (§2.4)', () => {
     const w = await tillWorld(app)
     const cs = (await w.sessionlessSale(1)).json.invoice
     const contact = await createTestContact(w.oid, { companyName: 'Y', type: 'customer' } as any)
-    const draft = await w.call('POST', `/invoices/${cs.id}/to-invoice`, { contactId: String(contact._id), issueDate: TODAY, issue: false }, undefined, w.clerkToken)
+    const draft = await w.call('POST', `/invoices/${cs.id}/to-invoice`, { contactId: String(contact._id), issueDate: TODAY(), issue: false }, undefined, w.clerkToken)
     expect(draft.status).toBe(200)
     expect(draft.json.invoice.status).toBe('draft')
 
@@ -570,7 +569,7 @@ describe('the switch is off: LGR prints nothing (Q-4)', () => {
 
 describe('an imported document never prints (§2.2)', () => {
   const mapped = (w: TillWorld, method: string): any => ({
-    type: 'invoice', direction: 'outgoing', reference: '3000703974', currency: 'EUR', exchangeRate: 1, issueDate: TODAY,
+    type: 'invoice', direction: 'outgoing', reference: '3000703974', currency: 'EUR', exchangeRate: 1, issueDate: TODAY(),
     lines: [line(w)], subtotal: 20, taxTotal: 4, total: 24, paymentMethod: method, tags: ['ocr-import'],
     billingAddress: { street: '-', city: '-', postalCode: '-', country: '-' },
   })
@@ -1139,8 +1138,8 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
 
     expect((await paying).status).toBe(200)
     const [receipt] = await receiptsOf(d.id)
-    expect(new Date(receipt.issueDate).toISOString().slice(0, 10)).toBe(TODAY)
-    expect(new Date((await raw(d.id)).payments[0].date).toISOString().slice(0, 10)).toBe(TODAY)
+    expect(dayOf(receipt.issueDate)).toBe(TODAY())
+    expect(dayOf((await raw(d.id)).payments[0].date)).toBe(TODAY())
   })
 
   it('a retry with its key answers what it did: the slip prints once', async () => {
@@ -1198,7 +1197,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const d = await draftOf(w, { method: 'bank_transfer' })
       await send(w, d.id)
 
-      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY, amount: 24, method: 'cash', nonFiscal: true, mode: 'text', isFiscal: false })
+      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY(), amount: 24, method: 'cash', nonFiscal: true, mode: 'text', isFiscal: false })
 
       expect(r.status).toBe(200)
       expect(w.sim!.receipts).toHaveLength(1)
@@ -1293,7 +1292,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const d = await draftOf(w, { method: 'bank_transfer' })
       await send(w, d.id)
       const key = 'status-fails-0001'
-      const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
+      const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
       const body = receiptBody({ doc: await raw(d.id), amount: 24, whole: false, printsText: true, receipts: [] })!
       const document = paymentReceiptDocument({ baseCurrency: 'EUR',
         invoice: await raw(d.id), body, tender: { method: 'cash', amount: 24, date: new Date() },
@@ -1307,7 +1306,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
 
       // `printOnce` judges what it left: proved not printed, so it prints fiscally. The unit takes it, as the
       // owner's A3 took a fiscal receipt with no ЕИК (2026-11-08), whatever its status says.
-      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY, amount: 24, method: 'cash' }, key)
+      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY(), amount: 24, method: 'cash' }, key)
 
       expect(r.status).toBe(200)
       expect(closedTexts(w)).toBe(0)
@@ -1323,7 +1322,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const d = await draftOf(w, { method: 'bank_transfer' })
       await send(w, d.id)
       const key = 'fiscalized-since-0001'
-      const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
+      const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
       const body = receiptBody({ doc: await raw(d.id), amount: 24, whole: false, printsText: true, receipts: [] })!
       const document = paymentReceiptDocument({ baseCurrency: 'EUR',
         invoice: await raw(d.id), body, tender: { method: 'cash', amount: 24, date: new Date() },
@@ -1335,7 +1334,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       })
       await Invoice.updateOne({ _id: d.id }, { $push: { receiptHolds: { receiptId: dead._id, amount: 24 } } })
 
-      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY, amount: 24, method: 'cash' }, key)
+      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY(), amount: 24, method: 'cash' }, key)
 
       expect(r.status).toBe(409)
       expect(r.json.code).toBe('receipt_in_doubt')
@@ -1392,7 +1391,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const d = await draftOf(w, { method: 'bank_transfer' })
       await send(w, d.id)
       const key = 'decided-text-0001'
-      const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
+      const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
       const body = receiptBody({ doc: await raw(d.id), amount: 24, whole: false, printsText: true, receipts: [] })!
       const document = paymentReceiptDocument({ baseCurrency: 'EUR',
         invoice: await raw(d.id), body, tender: { method: 'cash', amount: 24, date: new Date() },
@@ -1405,7 +1404,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       await Invoice.updateOne({ _id: d.id }, { $push: { receiptHolds: { receiptId: dead._id, amount: 24 } } })
       w.sim!.unfiscalizedUnit = false
 
-      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY, amount: 24, method: 'cash' }, key)
+      const r = await w.call('POST', `/invoices/${d.id}/payments`, { date: TODAY(), amount: 24, method: 'cash' }, key)
 
       expect(r.status).toBe(200)
       const after: any = await Invoice.findById(dead._id).lean().exec()
@@ -1526,7 +1525,7 @@ describe('an edit does not settle silently where LGR prints', () => {
 
   async function imported(w: TillWorld) {
     const draft = await persistInvoiceDraft(w.orgId, String(w.user._id), {
-      type: 'invoice', direction: 'outgoing', reference: '3000703975', currency: 'EUR', exchangeRate: 1, issueDate: TODAY,
+      type: 'invoice', direction: 'outgoing', reference: '3000703975', currency: 'EUR', exchangeRate: 1, issueDate: TODAY(),
       lines: [line(w)], subtotal: 20, taxTotal: 4, total: 24, paymentMethod: 'cash', tags: ['ocr-import'],
       billingAddress: { street: '-', city: '-', postalCode: '-', country: '-' },
     } as any)
@@ -2058,7 +2057,7 @@ describe('a payment recorded later (§2.2)', () => {
     const w = await tillWorld(app)
     const cs = (await w.sessionlessSale(1)).json.invoice
     const contact = await createTestContact(w.oid, { companyName: 'Y', type: 'customer' } as any)
-    const inv = await w.call('POST', `/invoices/${cs.id}/to-invoice`, { contactId: String(contact._id), issueDate: TODAY })
+    const inv = await w.call('POST', `/invoices/${cs.id}/to-invoice`, { contactId: String(contact._id), issueDate: TODAY() })
     expect(inv.status).toBe(200)
     expect(w.sim!.receipts).toHaveLength(0)
   })
@@ -3022,7 +3021,7 @@ describe('§2.7 — once a receipt has printed, the total is the receipt\'s', ()
     async function attachable(w: TillWorld) {
       const d = await draftOf(w, { method: 'bank_transfer' })
       await send(w, d.id)
-      const cs = (await w.sessionlessSale(2, { issueDate: TODAY })).json.invoice
+      const cs = (await w.sessionlessSale(2, { issueDate: TODAY() })).json.invoice
       return { d, cashSaleId: String(cs.id) }
     }
     const attach = (w: TillWorld, id: string, cashSaleId: string) => w.call('POST', `/invoices/${id}/attach-to-cash-sale`, { cashSaleId })
@@ -4431,7 +4430,7 @@ describe('print-once, reused unchanged (#155)', () => {
     const w = await tillWorld(app)
     const d = await issuedOnBank(w)
     const { requestHash } = await import('services/biz/hot-path-key')
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     await interrupted(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber }, { key: 'retry-key-0001', hash })
 
     const r = await pay(w, d.id, 24, 'cash', 'retry-key-0001')
@@ -4445,7 +4444,7 @@ describe('print-once, reused unchanged (#155)', () => {
     const w = await tillWorld(app)
     const d = await issuedOnBank(w)
     const { requestHash } = await import('services/biz/hot-path-key')
-    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
+    const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY(), amount: 24, method: 'cash' })
     // Two documents past the note: not ours alone.
     await interrupted(w, d, { attemptedAt: new Date(), counterBefore: w.sim!.lastDocNumber - 2 }, { key: 'retry-key-0002', hash })
 

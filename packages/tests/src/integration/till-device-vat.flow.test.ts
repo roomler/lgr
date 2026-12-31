@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import type { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
-import { createTestContact, createTestProduct, createTestStockLevel } from '../helpers/factories'
+import { createTestContact, createTestProduct, createTestStockLevel, orgTodayNow } from '../helpers/factories'
 import type { SimReceipt } from '../helpers/eltrade-simulator'
 import { Invoice } from 'db/models'
 import { computePosTotals, roundCents, tillLineAmounts, tillTotals } from 'config/pos-totals'
@@ -177,7 +177,7 @@ describe('#554 — a sale stores the VAT its device took out', () => {
     expect(lines.map(l => [l.taxAmount, l.lineTotal])).toEqual([[0.03, 0.15], [0.03, 0.15]])
     const contact = await createTestContact(w.oid, { companyName: 'Клиент ООД', type: 'customer' } as any)
     const draft = await w.call('POST', '/invoices', {
-      type: 'invoice', direction: 'outgoing', contactId: String(contact._id), issueDate: new Date().toISOString().slice(0, 10),
+      type: 'invoice', direction: 'outgoing', contactId: String(contact._id), issueDate: orgTodayNow(),
       currency: 'EUR', lines, subtotal: 0.25, taxTotal: 0.06, total: 0.3, paymentMethod: 'cash',
     })
     expect(draft.status).toBe(200)
