@@ -36,6 +36,9 @@
  *   `mark_unreadable`) rather than resume below a floor it could not read.
  * - **Nor below the drive's, unasked** (FR-20.154, #1891): where a drive is set and gives no numbers, the unlock is
  *   refused, and a person goes on without them by a yes of its own (`recordLastNumbers`). The tick goes on as ever.
+ * - **The drive's copy says since when it is kept** (FR-20.155, #1907, `kept`): after a disk went back, the check at the start writes
+ *   the put-back numbers onto a drive that holds none, and that copy then agrees with them. The unlock takes the copy's word only
+ *   where it can know what the disk forgot (`knowsMore`); everywhere else it asks for the same yes.
  *
  * What it cannot see: a revert of the database AND of the backup drive, or a server with no backup
  * drive whose whole disk went back. The runbook's procedure covers that (lock numbering by hand
@@ -58,7 +61,13 @@ import { lockLegalSeries } from './series-lock.service.js'
 export type MarkSource = 'local' | 'drive'
 
 interface SeriesMark { last: number; at: string }
-interface MarkFile { v: 1; node: string; orgs: Record<string, Record<string, SeriesMark>> }
+/**
+ * FR-20.155: since when the drive's copy is kept for an org. `begun`: the first moment, and never moved. `until` and `again`: it was away
+ * after that (another drive in its place, no room on it): its last number is of `until`, and at `again` it was brought up from this
+ * server's own disk. ⚠ On the drive only, beside `orgs`: servers to 0.1.18 read the file without it, and leave it out when they write.
+ */
+interface Kept { begun: string; until?: string; again?: string }
+interface MarkFile { v: 1; node: string; orgs: Record<string, Record<string, SeriesMark>>; kept: Record<string, Kept> }
 type Merged = Record<string, Record<string, SeriesMark & { from: MarkSource }>>
 
 /**
@@ -86,6 +95,8 @@ export const driveLimits = {
   /** FR-20.154: how long it has to have been silent before a person may go on without it: the minute they are told to wait, less what the try itself takes. */
   stillMs: 50_000,
 }
+/** When this process started: a disk goes back while the server is stopped. An object, so that a test can start it again. */
+export const thisStart = { at: Date.now() }
 /** A call on this server's own disk, which takes no turn. */
 const here: AtFolder = call => call()
 
@@ -108,7 +119,7 @@ async function onDrive<T>(base: string, visit: (there: AtFolder) => Promise<T>):
  */
 type DriveLack = 'silent' | 'missing'
 /** What the page says of it, in the person's language. `no_answer`: also every error that is none of the others. */
-export type DriveReason = 'no_answer' | 'no_rights' | 'not_found' | 'no_numbers'
+export type DriveReason = 'no_answer' | 'no_rights' | 'not_found' | 'no_numbers' | 'no_org'
 const reasonOf = (e: any): DriveReason => (e?.code === 'EACCES' || e?.code === 'EPERM' ? 'no_rights' : 'no_answer')
 
 /** Where the backup drive's copy goes, or why it cannot. */
@@ -195,7 +206,9 @@ async function readMark(file: string, there: AtFolder = here): Promise<{ mark: M
       ;(orgs[org] ??= {})[key] = { last, at: typeof m?.at === 'string' ? m.at : new Date(0).toISOString() }
     }
   }
-  return { mark: { v: 1, node: typeof raw.node === 'string' ? raw.node : '', orgs } }
+  const kept: MarkFile['kept'] = {}
+  for (const org of Object.keys(orgs)) if (typeof raw.kept?.[org]?.begun === 'string') kept[org] = raw.kept[org]
+  return { mark: { v: 1, node: typeof raw.node === 'string' ? raw.node : '', orgs, kept } }
 }
 
 /** The higher of the two copies, series by series; on a tie, the one beside the database. */
@@ -212,14 +225,39 @@ function merge(local: MarkFile | null, drive: MarkFile | null): Merged {
   return out
 }
 
+/** Since when the drive's copy, as it was found, is kept for each org of `orgs`. `local`: the mark beside the database, as it was found. */
+function keptSince(orgs: Merged, drive: MarkFile | null, local: MarkFile | null, now: Date): MarkFile['kept'] {
+  const at = now.toISOString()
+  const kept: MarkFile['kept'] = {}
+  for (const org of Object.keys(orgs).sort()) {
+    const was = drive?.kept[org]
+    const there = drive?.orgs[org] ?? {}
+    const missed = Object.entries(local?.orgs[org] ?? {}).some(([key, m]) => m.last > (there[key]?.last ?? -1))
+    kept[org] = !was ? { begun: at } : !missed ? was : { begun: was.begun, until: Object.values(there).map(m => m.at).sort().at(-1), again: at }
+  }
+  return kept
+}
+
+/**
+ * Whether the drive's copy knows what this server's own disk may have forgotten: it is higher than the database, and it was there, whole,
+ * before this start, since a disk goes back while the server is stopped. ⚠ A copy that agrees with the database shows nothing, however old:
+ * it may have been begun at an earlier start, from the numbers of the disk that had gone back.
+ */
+async function knowsMore(orgId: string, { orgs, kept }: MarkFile): Promise<boolean> {
+  const held = new Map((await legalCounters([orgId])).map(c => [`${c.prefix}|${c.year}`, c.last]))
+  const { begun, again } = kept[orgId] ?? {}
+  return Math.max(Date.parse(begun ?? ''), again ? Date.parse(again) : 0) < thisStart.at
+    && Object.entries(orgs[orgId] ?? {}).some(([key, m]) => m.last > (held.get(key) ?? 0))
+}
+
 /** The file as written: keys sorted, so two marks holding the same compare equal as text. */
-function canonical(node: string, orgs: Record<string, Record<string, SeriesMark>>): string {
+function canonical(node: string, orgs: Record<string, Record<string, SeriesMark>>, kept?: MarkFile['kept']): string {
   const sorted: MarkFile['orgs'] = {}
   for (const org of Object.keys(orgs).sort()) {
     sorted[org] = {}
     for (const key of Object.keys(orgs[org]).sort()) sorted[org][key] = { last: orgs[org][key].last, at: orgs[org][key].at }
   }
-  return JSON.stringify({ v: 1, node, orgs: sorted })
+  return JSON.stringify({ v: 1, node, orgs: sorted, ...(kept ? { kept } : {}) })
 }
 
 async function writeAtomic(file: string, text: string, there: AtFolder = here): Promise<void> {
@@ -271,7 +309,13 @@ async function tick(now: Date): Promise<number> {
     // Bounded: a share that does not answer is a drive not there, and the rest of the check goes on.
     const drive = await readDrive()
     condition('drive', drive.why ?? null, why => logger.warn({ why }, 'Legal mark: no copy on the backup drive, so a restore of the whole system disk would go unseen'), 'Legal mark: the copy on the backup drive is kept again')
-    condition('drive-damaged', drive.damaged ?? null, err => logger.warn({ file: drive.file, err }, 'Legal mark: the backup drive\'s copy is damaged; it is written again'))
+    condition('drive-damaged', drive.damaged ?? null, err => logger.error({ file: drive.file, err }, 'Legal mark: the backup drive\'s copy is damaged; it is kept aside and written again'))
+    if (drive.damaged) {
+      const damaged = drive.file!
+      const aside = await onDrive(config.backup.localPath, there => there(() => rename(damaged, `${damaged}.unreadable-${now.toISOString().replace(/[:.]/g, '-')}`)))
+      // Never written over: the next minute tries again.
+      if ('why' in aside) drive.file = null
+    }
     const driveMark = drive.mark
     const merged = merge(local.mark, driveMark)
 
@@ -309,8 +353,9 @@ async function tick(now: Date): Promise<number> {
       )
     }
     const driveFile = drive.file
-    if (driveFile && (!driveMark || text !== canonical(node, driveMark.orgs))) {
-      const wrote = await onDrive(config.backup.localPath, there => writeAtomic(driveFile, text, there))
+    const driveText = canonical(node, merged, keptSince(merged, driveMark, local.mark, now))
+    if (driveFile && (!driveMark || driveText !== canonical(node, driveMark.orgs, driveMark.kept))) {
+      const wrote = await onDrive(config.backup.localPath, there => writeAtomic(driveFile, driveText, there))
       if ('why' in wrote) condition('drive-write', wrote.why, err => logger.warn({ file: driveFile, err }, 'Legal mark: the copy on the backup drive could not be written'))
       else condition('drive-write', null, () => {}, 'Legal mark: the copy on the backup drive is written again')
     }
@@ -333,9 +378,13 @@ export function legalMarkTick(now = new Date()): Promise<number> {
   return run
 }
 
-export interface LegalMarkSeries { prefix: string; year: number; last: number; from: MarkSource }
-/** FR-20.154: a backup drive is set and its numbers are not in the mark. `goOn`: a person may go on without them. */
-export interface WithoutDrive { lack: DriveLack; reason: DriveReason; goOn: boolean; folder: string; why: string }
+/** `at`: when `last` was noted. An older copy on the drive that is still above the database shows by it alone (FR-20.155). */
+export interface LegalMarkSeries { prefix: string; year: number; last: number; at: string; from: MarkSource }
+/**
+ * FR-20.154: a backup drive is set and its numbers are not in the mark. `goOn`: a person may go on without them.
+ * FR-20.155, `unsure`: they are in it, and may not be the last ones; `kept` says since when they are kept there.
+ */
+export interface WithoutDrive { lack: DriveLack | 'unsure'; reason?: DriveReason; kept?: Partial<Kept>; goOn: boolean; folder: string; why: string }
 export interface LegalMarkFloor { series: LegalMarkSeries[]; unreadable?: string; withoutDrive?: WithoutDrive }
 
 /**
@@ -365,13 +414,19 @@ async function readFloor(orgId: string): Promise<LegalMarkFloor> {
     const drive = await readDrive()
     const merged = merge(local.mark, drive.mark)
     const series = Object.entries(merged[String(orgId)] ?? {})
-      .map(([key, m]) => ({ prefix: key.slice(0, key.lastIndexOf('|')), year: Number(key.slice(key.lastIndexOf('|') + 1)), last: m.last, from: m.from }))
+      .map(([key, m]) => ({ prefix: key.slice(0, key.lastIndexOf('|')), year: Number(key.slice(key.lastIndexOf('|') + 1)), last: m.last, at: m.at, from: m.from }))
       .sort((a, b) => a.prefix.localeCompare(b.prefix) || a.year - b.year)
     if (local.ioError) return { series, unreadable: local.ioError }
-    if (!drive.lack) return { series }
+    const folder = config.backup.localPath
+    if (!drive.lack) {
+      if (!drive.mark || await knowsMore(orgId, drive.mark)) return { series }
+      if (!drive.mark.orgs[orgId]) return { series, withoutDrive: { lack: 'missing', reason: 'no_org', goOn: true, folder, why: 'the copy on it holds nothing of this organization' } }
+      const { begun, until, again } = drive.mark.kept[orgId] ?? {}
+      return { series, withoutDrive: { lack: 'unsure', kept: { begun, until, again }, goOn: true, folder, why: `its copy is kept since ${begun ?? 'a time it does not say'}${again ? `, was away after ${until} and was brought up at ${again}` : ''}` } }
+    }
     // One that is silent may answer in a minute; one that has been for longer does not keep the shop from its numbers.
     const goOn = drive.lack === 'missing' || (!!silentSince && performance.now() - silentSince.at >= driveLimits.stillMs)
-    return { series, withoutDrive: { lack: drive.lack, reason: drive.reason ?? 'no_numbers', goOn, folder: config.backup.localPath, why: drive.why ?? 'there are no numbers of this server on it' } }
+    return { series, withoutDrive: { lack: drive.lack, reason: drive.reason ?? 'no_numbers', goOn, folder, why: drive.why ?? 'there are no numbers of this server on it' } }
   } catch (e: any) {
     logger.warn({ orgId, err: e?.message ?? String(e) }, 'Legal mark: the mark could not be read')
     return { series: [], unreadable: e?.message ?? String(e) }

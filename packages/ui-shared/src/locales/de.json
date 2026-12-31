@@ -6856,6 +6856,7 @@
       },
       "mirror": "Die Kopie auf lgrai.app hat {n}",
       "mark": "Laut der Marke dieses Servers wurden Nummern bis {n} vergeben",
+      "markAt": "(vermerkt am {at})",
       "devices": {
         "title": "Was die Fiskalgeräte sagen",
         "intro": "Ein Gerät zählt jedes Dokument, das es druckt: Bons, Stornos, nicht-fiskalische Bons und Berichte, auch die über seine Tastatur gedruckten. Dieser Zähler ist keine der Nummern oben. Er zeigt, welche Dokumente zu lesen sind: die УНП des letzten Bons ergibt die Serie des Geräts.",
@@ -6873,15 +6874,18 @@
         "silent": "Das Sicherungslaufwerk ({folder}) hat nicht geantwortet. Vielleicht wird gerade eine Sicherung darauf geschrieben, oder die Verbindung ist unterbrochen. Es wurde nichts geändert. Versuchen Sie es in einer Minute erneut.",
         "stillSilent": "Das Sicherungslaufwerk ({folder}) antwortet immer noch nicht. Vielleicht wird gerade eine Sicherung darauf geschrieben: Warten Sie dann, bis sie fertig ist, und versuchen Sie es erneut. Prüfen Sie sonst, ob das Laufwerk eingeschaltet und verbunden ist. Es wurde nichts geändert.",
         "missing": "Das Sicherungslaufwerk ({folder}) ist nicht verbunden, oder die letzten Nummern dieses Servers sind nicht darauf. Es wurde nichts geändert. Verbinden Sie das Laufwerk und versuchen Sie es erneut.",
+        "unsure": "Die Nummern auf dem Sicherungslaufwerk ({folder}) sind vielleicht nicht die zuletzt vergebenen: Das Laufwerk hat sie seit {begun} und weiß nicht, was davor vergeben wurde. Es wurde nichts geändert.",
         "reason": {
           "no_answer": "Grund: Das Laufwerk hat nicht geantwortet.",
           "no_rights": "Grund: Dieser Server darf das Laufwerk nicht lesen. Prüfen Sie die Rechte am Ordner oder Benutzer und Passwort der Netzwerkfreigabe.",
           "not_found": "Grund: An dieser Stelle ist kein Sicherungslaufwerk.",
-          "no_numbers": "Grund: Das Laufwerk ist da, enthält aber keine Nummern dieses Servers."
+          "no_numbers": "Grund: Das Laufwerk ist da, enthält aber keine Nummern dieses Servers.",
+          "no_org": "Grund: Auf dem Laufwerk sind Nummern dieses Servers, aber keine dieser Organisation.",
+          "away": "Eine Zeit lang konnte dieser Server nicht auf das Laufwerk schreiben. Die letzte Nummer, die es selbst erhalten hat, ist vom {until}; die übrigen wurden am {again} von diesem Server kopiert."
         },
-        "risk": "Die letzten Nummern, die auf dem Sicherungslaufwerk liegen, fehlen. Wurde die eigene Festplatte dieses Servers auf einen früheren Stand zurückgesetzt, kann eine Nummer, die schon ein Kunde hat, ein zweites Mal vergeben werden. Vergleichen Sie die Nummern oben mit den zuletzt gedruckten Belegen.",
-        "yes": "Ich weiß das und mache ohne die Nummern vom Sicherungslaufwerk weiter",
-        "goOn": "Ohne das Sicherungslaufwerk fortsetzen"
+        "risk": "Wurde die eigene Festplatte dieses Servers auf einen früheren Stand zurückgesetzt, kann eine Nummer, die schon ein Kunde hat, ein zweites Mal vergeben werden. Vergleichen Sie die Nummern oben mit den zuletzt gedruckten Belegen.",
+        "yes": "Ich weiß das und mache trotzdem weiter",
+        "goOn": "Trotzdem fortsetzen"
       },
       "lock": {
         "title": "Gesetzliche Nummerierung",

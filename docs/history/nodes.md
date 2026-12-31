@@ -7,6 +7,27 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The backup drive's copy of the numbers says since when it is kept (2026-12-31, FR-20.155, #1907)
+
+**The requirement (FR-20.155):** while the numbering is locked, the numbers on the backup drive are taken as the last ones only where the copy can know
+what this server's own disk may have forgotten. Everywhere else the unlock asks for the yes of FR-20.154, and says since when the copy is kept and
+whether it was away meanwhile. The yes is always offered, and the drive's numbers count with it too. A server whose numbering is not locked is asked nothing.
+
+- **Before**, the check at every start wrote the put-back numbers onto a drive that held none (new, damaged, another server's, an older copy, one without
+  the organization), and the unlock then found a drive that answered: 200, and number 121 a second time, where the drive had once known 125.
+- **What is taken as known:** the copy is higher than the database, and it was there, whole, before this start. A disk goes back while the server is
+  stopped, so only such a copy can have seen what came after. A copy that agrees with the database shows nothing, however old it is: after two starts in
+  a row it cannot be told from one that the first of them began. So a lock by hand, or a clone's, on a healthy server with a drive asks for the yes as well.
+- `kept` on the drive's file, per organization: `begun`, the first moment, moved by no start, minute or day without the drive; `until` and `again`, where
+  the drive missed numbers: its last write before, and when it was brought up. ⚠ Only on the drive: beside the database it would go back with the disk.
+- Servers to 0.1.18 read the file as before (their own code was run against it) and leave `kept` out when they next write it. A copy without it is begun
+  anew as this version first sees it, which can only ask once more.
+- A damaged copy on the drive is kept aside under a dated name, as the one beside the database is. Where that fails it is not written over.
+- The page shows when each number of the server's mark was noted.
+- **What cannot be told:** an older copy (a rotated drive, one that was full for days) that is still above the database that went back. It cannot know that
+  more was issued after it, nor can the server; nothing is asked, and only the date beside the number shows it. The runbook's step stays: read the last
+  printed documents.
+
 ## The numbering is not unlocked without the backup drive's numbers unasked (2026-12-31, FR-20.154, #1891)
 
 **The requirement (FR-20.154):** an administrator who records the last numbers on a server whose backup drive (`BACKUP_LOCAL_PATH`) is set, and
@@ -32,8 +53,7 @@ then counts, whatever was said. A server with no backup drive is asked nothing.
 - Two administrators at once: the second is told that nothing waits. Before, both went through or one got a 500.
 - Only the unlock changed. The start's and the minute's check count a silent drive as not there and lock by the mark beside the database; the page's
   numbers are shown without the drive's; a restore and the lock by hand read no mark; the console and the tray unlock nothing.
-- **Not seen:** a new drive at the same place, once the minute's check has written this server's numbers on it: they are then the ones of the disk
-  that was put back. The runbook's step stays: read the last printed documents.
+- **Not seen by this:** a new drive at the same place, once the minute's check has written this server's numbers on it: the next section (FR-20.155).
 
 ## A process told from the next one that is given its id (2026-12-31, FR-20.156, #1911)
 

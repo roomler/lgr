@@ -103,7 +103,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     the bound, or while an earlier request still hangs, the drive is "not there". The local mark
     and the counters are checked regardless, and no blocked thread piles up each minute.
   - A copy naming another node is ignored.
-  - **Damage ≠ an I/O error.** No JSON or no mark: renamed `.unreadable-<date>`, never
+  - **Damage ≠ an I/O error**, in both copies. No JSON or no mark: renamed `.unreadable-<date>`, never
     overwritten, and a new mark starts. Not READ (an AV or a backup tool holding it, a
     permission): left as it is and not written that minute, with the drive's copy still compared.
     The unlock refuses 503 `mark_unreadable` meanwhile, before it writes anything.
@@ -113,6 +113,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     `ENOTDIR`, the data's own disk or no mark of this server there; any other error is `silent`: a share that is down answers
     `EUNKNOWN` on Windows. A copy there that is damaged is no answer either. ⚠ The card asks `quietly()`: a 503 is otherwise said over
     its own words by the client, in English, and stays. ⚠ A new reader of `legalMarkFloor` that lets numbers be issued has to look at `withoutDrive`.
+  - **The drive's copy is believed only where it can know more** (FR-20.155, #1907, `knowsMore`): higher than the database, and kept whole since before
+    this start. Else 409 `drive_unsure`, with the same yes. ⚠ Never believe a copy for agreeing with the database, nor for its age: the start's check writes
+    the put-back numbers onto a drive that holds none, and a second start then finds them "from before". ⚠ `kept` (`begun`, `until`, `again`) is on the
+    drive's file only, and `begun` is never moved. ⚠ Only while the numbering is locked is anybody asked. ⚠ Servers to 0.1.18 read this file: add beside
+    `orgs`, never change it or `v`. A damaged copy on the drive is kept aside, and not written over where that fails.
   - Entries past a real counter's range (УНП > 9 999 999) are damage, dropped, never a floor;
 - the journal below **lgrai.app's watermark** (`linkAlarmsTick`; `/self`'s `mirrors`): the other
   mark kept outside, by global. A healthy master is never behind the pages it sent. ⚠ This is the

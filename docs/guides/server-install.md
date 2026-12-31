@@ -749,6 +749,11 @@ without its numbers by a second confirmation. Before you do, check the numbers a
 documents: after a system disk that was put back, the drive may be the only place that knows the last
 ones. The confirmation is kept in the audit trail.
 
+The page asks for the same confirmation when the drive answers but cannot know more than this server: a new
+drive, one that was away or full for a time, or one whose copy was damaged. It says since when the drive has kept
+the numbers. Beside each number you see when it was noted: if you change backup drives in turn, and that date is
+older than your last sales, the numbers after it are only on paper.
+
 ## After a crash or a power cut
 
 A server that stops cleanly (`lgr-server stop`, an update, a shutdown) hands its background jobs to
