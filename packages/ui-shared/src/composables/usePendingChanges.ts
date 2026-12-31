@@ -448,27 +448,22 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // #1898: a new record whose Save waits is asked about and kept too, though nobody typed in it (one opened from an article).
   let asking = 0
   /**
-   * The move the form was let go for (its first address: a guard may send it on), until it ends with the form still here.
+   * The move the form was let go for (its first address: a guard may send it on), until it fails and the form is still here.
    * ⚠ Only that move's end counts, and each has one: `afterEach`, or `onError` when its page did not load or a guard broke.
-   * Any later move takes its place. Left true, every Save was refused for good.
+   * Any later move takes its place, one that stays on the form too (`moveGuard`). Left set, every Save was refused for good.
    */
   let left: RouteLocation | null = null
-  let shown = true
-  onUnmounted(() => { shown = false })
   const firstOf = (to: RouteLocationNormalized): RouteLocation => to.redirectedFrom ?? to
   function letGo(to: RouteLocationNormalized) {
     const mine = left = firstOf(to)
-    const over = (of: RouteLocationNormalized, stays: () => boolean) => {
+    const over = (of: RouteLocationNormalized, failed: boolean) => {
       if (firstOf(of) !== mine) return
       ended()
       broke()
-      if (left === mine && stays()) left = null
+      if (failed && left === mine) left = null
     }
-    const ended = router.afterEach((of, _from, failure) => {
-      if (failure) over(of, () => true)
-      else void nextTick(() => over(of, () => shown && active)) // sent back to the form itself
-    })
-    const broke = router.onError((_e, of) => over(of, () => true))
+    const ended = router.afterEach((of, _from, failure) => over(of, !!failure))
+    const broke = router.onError((_e, of) => over(of, true))
   }
   const unstored = () => isDirty() || (!config.isEdit() && pressWaits())
   async function askOrKeep(to: RouteLocationNormalized): Promise<false | undefined> {
