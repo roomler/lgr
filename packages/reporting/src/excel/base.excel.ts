@@ -172,15 +172,15 @@ export function styleDataCells(row: any, types: (CellType | undefined)[], zebra:
 }
 
 /**
- * ExcelJS serialises a Date by its UTC instant, so a local-midnight date lands on the previous
- * day for any positive UTC offset (2026-03-01 00:00 CET → 28.02.2026 in the sheet). Re-anchor
- * the calendar day at UTC midnight so the exported day matches the document's date.
+ * A calendar day (`YYYY-MM-DD`, or 00:00 UTC of it) as a sheet's date: ExcelJS writes a Date by its UTC instant, so the
+ * cell is 00:00 UTC of the day. A moment is the caller's to turn into the organisation's day, as for a PDF
+ * (`pdf/base.pdf.ts#fmtDate`, #1919).
  */
 export function toExcelDate(d: Date | string | undefined | null): Date | null {
   if (!d) return null
-  const date = d instanceof Date ? d : new Date(d)
+  const date = new Date(d)
   if (Number.isNaN(date.getTime())) return null
-  return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
 }
 
 /** An amount to the cent, a half away from zero, of its decimal value and never its float noise (`formatFixed`, #1420). */

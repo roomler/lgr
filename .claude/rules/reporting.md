@@ -468,8 +468,16 @@ sale (`cashSaleRef`), so the column read only the latter and stood empty.
   its `issueDate`, a till sale's the moment it was rung, a payment's its time, a session's close `new Date()`:
   `auto-journal.service.ts`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`).
 - ⚠ **A row's day goes out as the org's day, `YYYY-MM-DD` (`dayIn`, `$dateToString` with `timezone`), never as a
-  raw moment**: the PDF (`report.pdf.ts#day`) and the sheet (`toExcelDate`) format a moment on the server's clock, so
-  a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
+  raw moment**: the PDF (`base.pdf.ts#fmtDate`) and the sheet (`toExcelDate`) print a calendar day and name a moment's
+  UTC day, so a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
 - **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
   or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
   as its own day.
+
+## A printed date is the organisation's day (2026-12-31, #1919)
+
+- ⚠ **A printer prints calendar days and knows no zone** (`packages/reporting`: `fmtDate`, `toExcelDate`): whoever builds
+  what it prints finds the org's day first (`documentDay`, or `localDayOf` for what is always a moment) and hands over
+  `YYYY-MM-DD`. A document's own dates, the sale and the invoice it names, a movement's date and its prices', a list's
+  rows and „generated" all go so; „generated" is a required option of the four list and report PDFs. A new printer that
+  reads the server's clock (`getDate()`) fails `unit/printed-days.test.ts`.

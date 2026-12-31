@@ -1,5 +1,6 @@
 import { Contact, InternalOrder, Invoice, Org, Product, Reservation, Warehouse } from 'db/models'
 import type { OrderSheetCtx } from 'reporting/order-sheet.i18n'
+import { documentDay, localDayOf, zoneOrBulgarian } from 'services/biz/local-day'
 
 /**
  * What a supplier order's sheet is printed from, for every caller that prints one: the export route
@@ -113,8 +114,11 @@ export async function buildOrderSheetCtx(input: {
     resByAlloc[k].push({ contactId: (r as any).contactId, quantity: (r as any).quantity })
   }
 
+  const zone = zoneOrBulgarian(org?.settings?.timezone)
   return {
-    order,
+    generated: localDayOf(new Date(), zone),
+    // An order made from products before #1355 keeps the moment it was made: its day is the org's, as its e-mail says it.
+    order: { ...order, issueDate: documentDay(order.issueDate, zone) },
     group,
     org: {
       name: (org as any)?.name || 'Organization',

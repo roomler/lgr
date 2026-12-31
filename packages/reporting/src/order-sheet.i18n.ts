@@ -181,6 +181,8 @@ export function orderSheetI18n(locale?: string): OrderSheetI18n {
 
 /** Shared render context for both variants and both formats. */
 export interface OrderSheetCtx {
+  /** The organisation's today, `YYYY-MM-DD` (`org-day.ts#orgDayName`): what the PDF's foot says it was made on. */
+  generated: string
   order: any
   group: any
   org: { name: string; taxNumber?: string; vatNumber?: string; email?: string; phone?: string }

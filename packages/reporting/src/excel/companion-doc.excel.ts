@@ -4,15 +4,8 @@ import {
 } from './base.excel.js'
 import { companionDocI18n } from '../companion-doc.i18n.js'
 import { unitLabel } from '../unit.i18n.js'
+import { fmtDate } from '../pdf/base.pdf.js'
 import type { CompanionDocData } from '../pdf/companion-doc.pdf.js'
-
-function fmtDate(d: Date | string): string {
-  const date = d instanceof Date ? d : new Date(d)
-  if (Number.isNaN(date.getTime())) return ''
-  const dd = String(date.getDate()).padStart(2, '0')
-  const mm = String(date.getMonth() + 1).padStart(2, '0')
-  return `${dd}.${mm}.${date.getFullYear()}`
-}
 
 /** No / Name / Unit / Quantity / Certificate-Remark — the printed form's five columns. */
 const WIDTHS = [7, 46, 11, 13, 24]

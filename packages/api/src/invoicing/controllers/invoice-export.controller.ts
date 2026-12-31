@@ -252,7 +252,8 @@ async function cashAggResponse(
   const format = (b.format as 'xlsx' | 'pdf') || 'xlsx'
   // Empty result → header-only file (matching /kind semantics): an empty period is an
   // answer, not an error.
-  const filename = `cash-register-aggregated-${await orgDayName(orgId)}.${format}`
+  const generated = await orgDayName(orgId)
+  const filename = `cash-register-aggregated-${generated}.${format}`
 
   if (format === 'xlsx') {
     const buffer = await generateCashAggXLSX({ title, sections, columns, locale })
@@ -269,6 +270,7 @@ async function cashAggResponse(
       locale,
       orgName: (org as any)?.name || 'Organization',
       period: { from: b.startDate, to: b.endDate },
+      generated,
       footerText: orgFooterLine(org),
       logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
     })
@@ -393,7 +395,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       const lineSpec = mode === 'detailed' ? await listLineSpec(orgId, invoices, lineColumns.keys, grantOf(user)) : undefined
       // #1357: the summary splits a sales document's whole total by method, as the sales register does.
       const rows = await toExportRows(invoices, { wholeLines: !!lineSpec, salesSplit: { prints: await printsHere(orgId) } })
-      const filename = `${docType}-${mode}-${await orgDayName(orgId)}.${format}`
+      const generated = await orgDayName(orgId)
+      const filename = `${docType}-${mode}-${generated}.${format}`
 
       if (format === 'xlsx') {
         const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale, lineSpec })
@@ -412,6 +415,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
             locale,
             lineSpec,
             period: { from: (body as any).startDate, to: (body as any).endDate },
+            generated,
             footerText: orgFooterLine(org),
             logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
           })
@@ -624,7 +628,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       } catch (e: any) {
         return status(400, { message: e.message })
       }
-      const filename = `reporting-${kind}-${mode}-${await orgDayName(orgId)}.${format}`
+      const generated = await orgDayName(orgId)
+      const filename = `reporting-${kind}-${mode}-${generated}.${format}`
 
       if (format === 'xlsx') {
         const buffer = await generateInvoicingListXLSX({ title, mode, rows, columns, locale })
@@ -642,6 +647,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
             columns,
             locale,
             period: { from: b.startDate, to: b.endDate },
+            generated,
             footerText: orgFooterLine(org),
             logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
           })

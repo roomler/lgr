@@ -1,7 +1,9 @@
 import { Contact } from 'db/models'
 import { documentLineFigures } from 'config/line-amounts'
 import type { InvoiceExportRow } from 'reporting/excel/invoicing-list.excel'
+import { documentDay } from 'services/biz/local-day'
 import { moneySign } from 'services/biz/money-sign'
+import { orgTimeZone } from 'services/biz/org-day'
 import { splitTotal } from 'services/biz/reports/documents.report'
 
 /**
@@ -71,6 +73,10 @@ export async function toExportRows(invoices: any[], opts: ExportRowOptions = {})
     : []
   const cmap = new Map<string, ExportContact>(contacts.map((c) => [String(c._id), c as ExportContact]))
 
+  // A row's dates are the org's days, `YYYY-MM-DD` (#1919): a till document keeps the moment it was rung, any other a
+  // stored day. One export is of one org.
+  const zone = await orgTimeZone(invoices[0]?.orgId)
+
   return invoices.map((raw: any) => {
     // A cash-sale storno is stored positive and gives its sale back: it exports negative (FR-21.9).
     // So does a credit note in a list (#447).
@@ -105,8 +111,8 @@ export async function toExportRows(invoices: any[], opts: ExportRowOptions = {})
       type: inv.type,
       direction: inv.direction,
       status: inv.status,
-      issueDate: inv.issueDate,
-      dueDate: inv.dueDate,
+      issueDate: documentDay(inv.issueDate, zone),
+      dueDate: documentDay(inv.dueDate, zone),
       contactName,
       contactTaxId: c?.taxNumber || '',
       contactVatNumber: c?.vatNumber || '',

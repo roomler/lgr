@@ -1760,3 +1760,14 @@ A shop entered 3,200 pieces at a price below zero, a slip of a sign, and sold 1,
   UTC day, and a save moved them to it. They load through `useOrgDay().dayOf`.
 - Nothing stored changes. Tests: `integration/shop-day.flow.test.ts`, `unit/org-day-forms.test.ts`,
   `unit/local-day.test.ts`, `unit/kept-movement.test.ts`.
+
+## A draft invoice's date, and the attach to a sale, by the shop's day (2026-12-31, #1919)
+
+- **An edit of a draft made from a till sale** could move it before the sale: only the making checked the date. The edit
+  asks the same (`checkInvoiceForCashSaleEdit`) and refuses in the same words, before anything is saved. A draft that
+  already stood before its sale is refused too when the page sends its date again, until the date is put right.
+- **The attach to a sale** (`cashSaleCandidates`, `attachInvoiceToCashSale`) took the day in Bulgarian time for every
+  org: it takes the org's zone. A sale that keeps a stored day is of that day in every zone (`documentDaySpan`).
+- **A stored document's due date** had no test of its own: a form that loaded it from the issue date passed them all.
+- Nothing stored changes. Tests: `integration/shop-day.flow.test.ts`, `unit/open-document-dates.test.ts`. The prints:
+  [reporting](reporting.md).

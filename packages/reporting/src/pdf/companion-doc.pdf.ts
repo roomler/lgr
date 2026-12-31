@@ -1,5 +1,5 @@
 import { QTY_DECIMALS, formatUpTo } from 'config/price-precision'
-import { markdownToPdf } from './base.pdf.js'
+import { fmtDate, markdownToPdf } from './base.pdf.js'
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_EDGE_PADDING_X, GRID_FIT_CLASS, GRID_GUTTER_PX, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
@@ -31,6 +31,7 @@ export interface CompanionSourceDoc {
 export interface CompanionDocData {
   kind: CompanionDocKind
   number: string
+  /** Its day, and a source document's: a calendar day (`base.pdf.ts#fmtDate`), never a moment. */
   date: Date | string
   recipient: CompanionParty
   supplier: CompanionParty
@@ -47,15 +48,6 @@ export interface CompanionDocData {
    * forms printed the ПЛЮС МИНУС product line, LGR prints who actually issued the document. */
   footerText?: string
   locale?: string
-}
-
-/** Bulgarian short date, matching the legacy forms: 07.08.2026. */
-function fmtDate(d: Date | string): string {
-  const date = d instanceof Date ? d : new Date(d)
-  if (Number.isNaN(date.getTime())) return ''
-  const dd = String(date.getDate()).padStart(2, '0')
-  const mm = String(date.getMonth() + 1).padStart(2, '0')
-  return `${dd}.${mm}.${date.getFullYear()}`
 }
 
 /**

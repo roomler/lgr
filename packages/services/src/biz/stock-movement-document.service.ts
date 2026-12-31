@@ -8,6 +8,7 @@ import { orgFooterLine } from './org-footer-line.js'
 import { sideIsExternal } from 'config/external-warehouse'
 import { isSupplierBill, RELEASED_BILL_STATUSES } from './bill-stock-receipt.service.js'
 import { personNameOf } from './creator-name.js'
+import { documentDay, localDayOf, zoneOrBulgarian } from './local-day.js'
 import { catalogueFields, linePrices, movementKeepsPrices, sheetPricesOf, stockReceiptCurrency } from './stock-movement-prices.js'
 
 /**
@@ -107,6 +108,8 @@ export async function stockMovementDocumentData(orgId: string, movement: any, op
     ? await personNameOf(orgId, shown && isSupplierBill(doc) ? doc.createdBy : movement.createdBy)
     : ''
   const base = org?.settings?.baseCurrency
+  // Each date as the org's day (#1919): a movement keeps the day a form gave it, or the moment a document booked it.
+  const zone = zoneOrBulgarian(org?.settings?.timezone)
 
   const side = (id: string, stockId: unknown, externalId: unknown) => {
     const w: any = id ? warehouseOf.get(id) : null
@@ -115,14 +118,14 @@ export async function stockMovementDocumentData(orgId: string, movement: any, op
 
   return {
     number: movement.movementNumber || '',
-    date: movement.date,
+    date: documentDay(movement.date, zone),
     type: movement.type,
     draft: movement.status === 'draft',
     from: side(fromId, movement.fromWarehouseId, movement.externalFromWarehouseId),
     to: side(toId, movement.toWarehouseId, movement.externalToWarehouseId),
     partner: partnerName(contact),
     ...(shown
-      ? { document: { kind: stockMovementDocumentKind(doc), number: String(doc.invoiceNumber || ''), date: doc.issueDate, draft: doc.status === 'draft' } }
+      ? { document: { kind: stockMovementDocumentKind(doc), number: String(doc.invoiceNumber || ''), date: documentDay(doc.issueDate, zone), draft: doc.status === 'draft' } }
       : {}),
     reference: movement.reference || '',
     note: movement.notes || '',
@@ -140,7 +143,7 @@ export async function stockMovementDocumentData(orgId: string, movement: any, op
       ? {
           prices: sheetPricesOf(levels, movement),
           currencies: levels.map((level) => stockReceiptCurrency(doc, base, level)),
-          pricesTaken: kept ? { at: movement.pricesAt } : { at: new Date(), live: true },
+          pricesTaken: kept ? { at: localDayOf(movement.pricesAt, zone) } : { at: localDayOf(new Date(), zone), live: true },
         }
       : {}),
     ...(receivedBy ? { receivedBy } : {}),

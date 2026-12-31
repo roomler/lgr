@@ -1,7 +1,7 @@
 import { InternalOrder, Contact, Org, Product } from 'db/models'
 import { generateCustomerOrderPDF } from 'reporting/pdf/customer-order.pdf'
 import type { CustomerOrderCtx } from 'reporting/customer-order.i18n'
-import { orgLocalParts } from 'services/biz/digest/digest-time'
+import { documentDay, localDayOf, zoneOrBulgarian } from 'services/biz/local-day'
 import { logger } from 'services/logger'
 
 /**
@@ -48,10 +48,11 @@ export async function customerOrderCtx(orgId: string, order: any, locale: string
   ])
   const o = org as any
   const c = contact as any
-  // The foot's day is the org's own: at night the server's (UTC) is still yesterday's. No zone set: UTC.
-  const today = orgLocalParts(new Date(), o?.settings?.timezone).date
+  // The foot's day is the org's own: at night the server's (UTC) is still yesterday's. No zone set: Bulgarian time.
+  const zone = zoneOrBulgarian(o?.settings?.timezone)
+  const today = localDayOf(new Date(), zone)
   return {
-    order,
+    order: { ...order, issueDate: documentDay(order.issueDate, zone) },
     org: { name: o?.name || '', taxId: o?.taxNumber, vatId: o?.vatNumber, email: o?.email, phone: o?.phone },
     customer: { name: contactName(c), taxId: c?.taxNumber, vatId: c?.vatNumber, email: c?.email, phone: c?.phone || c?.mobile },
     productInfo: Object.fromEntries((products as any[]).map((p) => [String(p._id), { name: p.name, sku: p.sku, unit: p.unit, ...(codes ? { code: p.code, tariffCode: p.tariffCode } : {}) }])),

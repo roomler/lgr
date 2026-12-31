@@ -4,6 +4,8 @@ import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
 import { paidByReceipts } from 'services/biz/cash-register/payment-receipt.service'
 import { orgFooterLine } from 'services/biz/org-footer-line'
 import { personNameOf } from 'services/biz/creator-name'
+import { documentDay } from 'services/biz/local-day'
+import { orgTimeZone } from 'services/biz/org-day'
 import { documentSigners } from 'config/document-signers'
 import type { Grant } from 'config/access'
 import { logger } from 'services/logger'
@@ -90,6 +92,10 @@ async function relatedInvoiceRefOf(orgId: string, doc: any) {
  * And who signs it (owner, 2026-12-07, `config/document-signers`): „Съставил" is the person who created it, by the
  * name they carry now, unless an import carried in the name it was made under elsewhere; on a supplier's bill,
  * „Получател" is the person who entered it. Print and e-mail read it here, so both carry the same names.
+ *
+ * ⚠ Every date leaves here as the org's day, `YYYY-MM-DD` (#1919), and the form prints it as it is. An invoice's date is a
+ * stored day (00:00 UTC of it); a till sale's, a storno's and a payment receipt's is the moment it was rung; and the tax
+ * event and the sale an invoice names are its sale's, either of the two. `documentDay` reads both.
  */
 export async function printableDocument(orgId: string, invoice: any): Promise<any> {
   const stornoRef = invoice.type === 'cash_storno' || invoice.type === 'payment_storno' ? await stornoRefOf(orgId, invoice) : undefined
@@ -100,12 +106,16 @@ export async function printableDocument(orgId: string, invoice: any): Promise<an
   // device recorded one, as an invoice for a text sale names no receipt either.
   const paidBy = receipts.filter(r => !r.text && (r.method !== 'cash_on_delivery' || invoice.status === 'paid'))
   const signers = documentSigners(invoice, await personNameOf(orgId, invoice.createdBy))
+  const zone = await orgTimeZone(orgId)
+  const dated = <T extends { issueDate?: unknown }>(ref: T) => ({ ...ref, issueDate: documentDay(ref.issueDate as Date, zone) })
   return {
-    ...invoice,
+    ...dated(invoice),
+    ...(invoice.taxEventDate ? { taxEventDate: documentDay(invoice.taxEventDate, zone) } : {}),
+    ...(invoice.cashSaleRef ? { cashSaleRef: dated(invoice.cashSaleRef) } : {}),
     preparedBy: signers.preparedBy,
     ...(signers.receivedBy ? { receivedBy: signers.receivedBy } : {}),
-    ...(stornoRef ? { stornoRef } : {}),
-    ...(relatedInvoiceRef ? { relatedInvoiceRef } : {}),
+    ...(stornoRef ? { stornoRef: dated(stornoRef) } : {}),
+    ...(relatedInvoiceRef ? { relatedInvoiceRef: dated(relatedInvoiceRef) } : {}),
     ...(paidBy.length ? { paymentReceipts: paidBy } : {}),
   }
 }

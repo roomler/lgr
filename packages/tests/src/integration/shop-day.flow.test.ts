@@ -166,6 +166,91 @@ describe("an invoice from a till sale is not dated before the sale's day in the 
   }, 60_000)
 })
 
+describe('a draft invoice for a till sale is not moved before the sale by an edit (#1919)', () => {
+  // The org's zone, the moment the sale is rung (UTC), its day in the shop, the day before.
+  const cases: Array<[string | null, string, string, string]> = [
+    ['Europe/Sofia', '2026-12-30T22:30:00.000Z', '2026-12-31', '2026-12-30'],
+    ['Europe/Sofia', '2026-07-14T21:30:00.000Z', '2026-07-15', '2026-07-14'],
+    ['Europe/Berlin', '2026-12-30T22:30:00.000Z', '2026-12-30', '2026-12-29'],
+    ['America/New_York', '2026-12-31T03:30:00.000Z', '2026-12-30', '2026-12-29'],
+    [null, '2026-12-30T22:30:00.000Z', '2026-12-31', '2026-12-30'],
+  ]
+  for (const [zone, moment, today, before] of cases) {
+    it(`${zone ?? 'no zone (Bulgarian time)'} at ${moment}: the day before is refused in the words of the making and nothing is saved; the sale's day and a later one are taken`, async () => {
+      at(moment)
+      const w = await world(zone)
+      const cs = await w.sale()
+      const made = await w.call('POST', `/invoices/${cs._id}/to-invoice`, { contactId: String(w.customer._id), issue: false })
+      expect(made.status).toBe(200)
+      const id = made.json.invoice.id
+      const read = async () => { const d: any = await Invoice.findById(id).lean().exec(); return [d.status, day(d.issueDate), d.notes, d.lines[0].quantity] }
+      const [status, dated, notes, quantity] = await read()
+      expect([status, dated, quantity]).toEqual(['draft', midnight(today), 2])
+      const edit = async (body: Record<string, unknown>) => {
+        const res = await w.call('PUT', `/invoices/${id}`, body)
+        return res.status === 200 ? 200 : { status: res.status, code: res.json.code, message: res.json.message }
+      }
+      const doc: any = await Invoice.findById(id).lean().exec()
+      // With its lines, as the form sends it, and the date alone.
+      const lines = doc.lines.map((l: any) => ({ ...l, _id: undefined, quantity: 1, productId: String(l.productId), warehouseId: String(l.warehouseId), cashSaleLineId: String(l.cashSaleLineId) }))
+      expect(await edit({ issueDate: before, notes: 'x' })).toEqual(refused(today))
+      expect(await edit({ issueDate: before, lines })).toEqual(refused(today))
+      expect(await read()).toEqual(['draft', midnight(today), notes, 2])
+      expect(await edit({ issueDate: today })).toBe(200)
+      expect(await edit({ notes: 'y' })).toBe(200)
+      const later = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10)
+      expect(await edit({ issueDate: later, lines })).toBe(200)
+      expect(await read()).toEqual(['draft', midnight(later), 'y', 1])
+    }, 60_000)
+  }
+})
+
+describe("an invoice attaches to the till's sale of its day in the organisation's zone (#1919)", () => {
+  // The org's zone, the moment the sale is rung (UTC), its day in the shop, the day before and the day after.
+  const cases: Array<[string | null, string, string, string, string]> = [
+    ['Europe/Sofia', '2026-12-30T22:30:00.000Z', '2026-12-31', '2026-12-30', '2027-01-01'],
+    // 23:30 on the 30th in Berlin, 00:30 on the 31st in Sofia.
+    ['Europe/Berlin', '2026-12-30T22:30:00.000Z', '2026-12-30', '2026-12-29', '2026-12-31'],
+    // 22:30 on the 30th in New York.
+    ['America/New_York', '2026-12-31T03:30:00.000Z', '2026-12-30', '2026-12-29', '2026-12-31'],
+    [null, '2026-12-30T22:30:00.000Z', '2026-12-31', '2026-12-30', '2027-01-01'],
+  ]
+  for (const [zone, moment, today, before, after] of cases) {
+    it(`${zone ?? 'no zone (Bulgarian time)'}: the sale is offered to an invoice of its day and to no other, with the sale that keeps a stored day`, async () => {
+      at(moment)
+      const w = await world(zone)
+      const [rung, typed] = [await w.sale(), await w.sale(today)]
+      const issued = async (issueDate: string) => {
+        const res = await w.call('POST', '/invoices', {
+          type: 'invoice', direction: 'outgoing', contactId: String(w.customer._id), issueDate, currency: 'EUR', paymentMethod: 'bank_transfer', subtotal: 10, taxTotal: 2, total: 12,
+          lines: [{ productId: String(w.bolt._id), warehouseId: String(w.warehouse._id), description: 'Болт М8', quantity: 1, unitPrice: 10, taxRate: 20, taxAmount: 2, lineTotal: 12 }],
+        })
+        expect(res.status).toBe(200)
+        expect((await w.call('POST', `/invoices/${res.json.invoice.id}/send`, {})).status).toBe(200)
+        return res.json.invoice.id as string
+      }
+      const offered = async (id: string) => {
+        const { json } = await w.call('GET', `/invoices/${id}/cash-sale-candidates`)
+        return { day: json.day, considered: json.considered, numbers: json.candidates.map((c: any) => c.number).sort() }
+      }
+      const attach = (id: string, cs: any) => w.call('POST', `/invoices/${id}/attach-to-cash-sale`, { cashSaleId: String(cs._id) })
+      const [mine, other] = [await issued(today), await issued(today)]
+      expect(await offered(mine)).toEqual({ day: today, considered: 2, numbers: [rung.invoiceNumber, typed.invoiceNumber].sort() })
+      for (const wrong of [before, after]) {
+        const id = await issued(wrong)
+        expect(await offered(id)).toEqual({ day: wrong, considered: 0, numbers: [] })
+        for (const cs of [rung, typed]) {
+          const res = await attach(id, cs)
+          expect([res.status, res.json.code]).toEqual([422, 'different_day'])
+          expect(res.json.message).toContain(`is dated ${wrong} and ${cs.invoiceNumber} ${today} `)
+        }
+      }
+      expect((await attach(mine, rung)).status).toBe(200)
+      expect((await attach(other, typed)).status).toBe(200)
+    }, 60_000)
+  }
+})
+
 describe("the date in a document's e-mail is the organisation's day (#1910)", () => {
   function fakeSendGrid() {
     ;(config.email as any).sendgridApiKey = 'SG.test-key'
