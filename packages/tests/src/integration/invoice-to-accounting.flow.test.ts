@@ -10,7 +10,7 @@ import {
   createTestFiscalYear,
   createTestFiscalPeriod,
 } from '../helpers/factories'
-import { sendInvoice, recordPayment, checkOverdueInvoices, calculateInvoiceTotals } from 'services/biz/invoicing.service'
+import { sendInvoice, recordPayment, calculateInvoiceTotals } from 'services/biz/invoicing.service'
 import { postJournalEntry } from 'services/biz/accounting.service'
 
 beforeAll(async () => {
@@ -396,40 +396,6 @@ describe('Invoice to Accounting Flow', () => {
     const finalAR = await Account.findById(arAccount._id)
     expect(finalCash!.balance).toBe(2000) // 800 + 1200
     expect(finalAR!.balance).toBe(-2000) // credited 800 + 1200
-  })
-
-  it('should mark invoices as overdue after past-due date', async () => {
-    const { org, user, contact } = await setupInvoiceAccounting()
-
-    // Invoice with due date in the past
-    const pastDue = new Date()
-    pastDue.setDate(pastDue.getDate() - 10)
-
-    const invoice = await createTestInvoice(org._id, contact._id, {
-      invoiceNumber: 'INV-OVERDUE-001',
-      createdBy: user._id,
-      dueDate: pastDue,
-    })
-
-    // Must be sent before it can go overdue
-    await sendInvoice(String(invoice._id))
-
-    // Also create a non-overdue invoice (due in the future)
-    const futureInvoice = await createTestInvoice(org._id, contact._id, {
-      invoiceNumber: 'INV-FUTURE-001',
-      createdBy: user._id,
-      dueDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-    })
-    await sendInvoice(String(futureInvoice._id))
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(1)
-
-    const overdueInv = await Invoice.findById(invoice._id)
-    expect(overdueInv!.status).toBe('overdue')
-
-    const futureInv = await Invoice.findById(futureInvoice._id)
-    expect(futureInv!.status).toBe('sent')
   })
 
   it('should handle multi-currency invoice with exchange rate applied to base amounts', async () => {

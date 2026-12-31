@@ -25,7 +25,7 @@ import { tokenize } from 'services/biz/auth.service'
  * in every zone, also in New York, where 00:00 UTC is still the evening before.
  *
  * Every print here goes through its route; the page is read as it is handed to the renderer, and no Chromium starts.
- * The process runs in UTC as the container does.
+ * The process runs in UTC as the container does; `SERVER_TZ=Europe/Sofia` runs it as a shop's own server does, on the PC's zone.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -38,7 +38,7 @@ let renderer: { mockRestore(): void }
 
 beforeAll(async () => {
   tzBefore = process.env.TZ
-  process.env.TZ = 'UTC'
+  process.env.TZ = process.env.SERVER_TZ || 'UTC'
   await setupTestDB()
   app = new Elysia().onError(spaErrorHandler({}) as any).use(createApiApp()) as any
   renderer = spyOn(page, 'markdownToPdf').mockImplementation(async (content: string) => { printed = content; return Buffer.from('%PDF-') as any })
@@ -133,6 +133,23 @@ for (const [zone, moment, day, next] of NIGHTS) {
       // The original and the copy: the invoice's own date, the sale's, the tax event's.
       const one = [dotted(next), today, today]
       expect(await w.pdf(inv.id)).toEqual([...one, ...one])
+    }, 60_000)
+
+    it("the articles' sheet dates a last purchase by the shop's day where only a movement names the supplier, and a bill by its own", async () => {
+      setSystemTime(new Date(moment))
+      const w = await world(zone)
+      const supplier: any = await createTestContact(w.org._id, { companyName: 'Доставчик ООД', type: 'supplier' } as any)
+      await createTestStockMovement(w.org._id, {
+        type: 'receipt', status: 'completed', date: new Date(moment), contactId: supplier._id, toWarehouseId: w.warehouse._id, createdBy: w.user._id,
+        lines: [{ productId: w.bolt._id, quantity: 5, unitCost: 1, totalCost: 5 }],
+      } as any)
+      const nut: any = await createTestProduct(w.org._id, { name: 'Гайка М8' } as any)
+      await createTestInvoice(w.org._id, supplier._id, {
+        direction: 'incoming', status: 'received', issueDate: stored(next),
+        lines: [{ productId: nut._id, description: 'Гайка М8', quantity: 1, unit: 'бр', unitPrice: 1, discount: 0, taxRate: 20, taxAmount: 0.2, lineTotal: 1.2 }],
+      } as any)
+      const dated = (p: any) => w.cells('POST', '/warehouse/product/export', { format: 'xlsx', scope: 'selected', productIds: [String(p._id)], columns: ['name', 'lastPurchase'], labels: {}, locale: 'bg' })
+      expect([await dated(w.bolt), await dated(nut)]).toEqual([[stored(day).toISOString()], [stored(next).toISOString()]])
     }, 60_000)
 
     it('a storno names its sale by the day, a receipt the invoice it paid, and its handover protocol the sale', async () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { calendarDate, documentDay, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart, shopClock } from 'services/biz/local-day'
+import { calendarDate, documentDay, documentDayWindow, endOfDate, isDateOnly, localDayEnd, localDayOf, localDayStart, shopClock } from 'services/biz/local-day'
 import { suptoPeriod } from 'services/biz/supto-export.service'
 
 /**
@@ -119,5 +119,41 @@ describe('a list\'s to bound and a document\'s day (#1355)', () => {
     // 00:30 in Sofia on the 16th.
     expect(calendarDate('2026-12-15T22:30:00.000Z').toISOString()).toBe('2026-12-16T00:00:00.000Z')
     expect(calendarDate('2026-12-15T22:30:00.000Z', 'UTC').toISOString()).toBe('2026-12-15T00:00:00.000Z')
+  })
+})
+
+describe('documentDayWindow holds exactly the documents whose day lies within it, whichever way they keep it (#1919, #1457)', () => {
+  const DAY = 86_400_000
+  const holds = (w: ReturnType<typeof documentDayWindow>, at: number) => !w || (
+    (!w.$gte || at >= +w.$gte) && (!w.$lte || at <= +w.$lte) && (!w.$ne || at !== +w.$ne) && (!w.$not || !(at > +w.$not.$gt && at < +w.$not.$lt)))
+  // One day, a month, a year, and periods that begin or end on the days the clocks of Sofia and New York change.
+  const PERIODS = [['2026-12-31', '2026-12-31'], ['2026-07-01', '2026-07-31'], ['2026-01-01', '2026-12-31'], ['2026-03-08', '2026-03-29'], ['2026-10-25', '2026-11-01']]
+  for (const zone of ['Europe/Sofia', 'Europe/Berlin', 'UTC', 'America/New_York', 'Pacific/Kiritimati', 'Etc/GMT+12']) {
+    it(zone, () => {
+      const wrong: unknown[] = []
+      for (const [from, to] of PERIODS) {
+        for (const end of [from, to]) {
+          const midnight = Date.parse(`${end}T00:00:00.000Z`)
+          // Stored days, and a moment on, just before and just after every quarter of an hour of the four days around the end.
+          const quarters = Array.from({ length: 4 * 24 * 4 }, (_, i) => midnight - 2 * DAY + i * 900_000)
+          for (const at of quarters.flatMap(q => [q, q - 1, q + 1])) {
+            const day = documentDay(at, zone)
+            for (const [f, t] of [[from, to], [from, undefined], [undefined, to]]) {
+              const wanted = (!f || day >= f) && (!t || day <= t)
+              if (holds(documentDayWindow(f, t, zone), at) !== wanted) wrong.push([f, t, new Date(at).toISOString(), wanted])
+            }
+          }
+        }
+      }
+      expect(wrong).toEqual([])
+    })
+  }
+
+  it('is a plain range at and east of UTC; no end is no window; a full timestamp bounds where it says', () => {
+    expect(documentDayWindow('2026-07-01', '2026-07-31', 'Europe/Sofia'))
+      .toEqual({ $gte: new Date('2026-06-30T21:00:00.000Z'), $lte: new Date('2026-07-31T20:59:59.999Z') })
+    expect([documentDayWindow(undefined, '', 'Europe/Sofia'), documentDayWindow(null, undefined, 'America/New_York')]).toEqual([null, null])
+    expect(documentDayWindow('2026-07-01T10:00:00.000Z', '2026-07-31T11:00:00.000Z', 'America/New_York'))
+      .toEqual({ $gte: new Date('2026-07-01T10:00:00.000Z'), $lte: new Date('2026-07-31T11:00:00.000Z') })
   })
 })

@@ -33,8 +33,8 @@ import { sendEmail } from 'services/biz/email.service'
 import { buildEmailHtml } from 'services/biz/doc-email/body'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { EmailLog } from 'db/models'
-import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow, zoneOrBulgarian } from 'services/biz/local-day'
-import { orgDayName } from 'services/biz/org-day'
+import { documentDayWindow, zoneOrBulgarian } from 'services/biz/local-day'
+import { orgDayName, orgTimeZone } from 'services/biz/org-day'
 import { NOT_UNPROVED_STORNO, printsHere } from 'services/biz/sale-counting'
 
 const MAX_ROWS = 1000
@@ -93,7 +93,7 @@ function titleFor(docType: string, direction: string | undefined, locale?: strin
 // Doc types that share the merged sales/purchase grids (FR-01) and may be exported together.
 const MERGEABLE_TYPES = new Set(['invoice', 'credit_note', 'debit_note'])
 
-function buildFilter(orgId: string, q: Record<string, any>): Record<string, any> {
+async function buildFilter(orgId: string, q: Record<string, any>): Promise<Record<string, any>> {
   const f: Record<string, any> = { orgId }
   const docType = q.docType || 'invoice'
   if (docType === 'bill') {
@@ -128,9 +128,7 @@ function buildFilter(orgId: string, q: Record<string, any>): Record<string, any>
     f.tags = { $in: tagList }
   }
   if (q.startDate || q.endDate) {
-    f.issueDate = {} as any
-    if (q.startDate) f.issueDate.$gte = new Date(q.startDate)
-    if (q.endDate) f.issueDate.$lte = endOfDate(String(q.endDate))
+    f.issueDate = documentDayWindow(q.startDate, q.endDate, await orgTimeZone(orgId))
   }
   return f
 }
@@ -348,7 +346,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
 
       let filter: Record<string, any>
       try {
-        filter = buildFilter(orgId, body as any)
+        filter = await buildFilter(orgId, body as any)
       } catch (e: any) {
         if (e instanceof ColumnValidationError) return status(400, { message: e.message })
         throw e
@@ -478,7 +476,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       if (!canExport(user)) return status(403, { message: 'Forbidden' })
       let filter: Record<string, any>
       try {
-        filter = buildFilter(orgId, body)
+        filter = await buildFilter(orgId, body)
       } catch (e: any) {
         if (e instanceof ColumnValidationError) return status(400, { message: e.message })
         throw e
@@ -575,16 +573,8 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       }
 
       if (b.startDate || b.endDate) {
-        // Till documents carry the moment of sale: their days are the org's, as on the grid.
-        const window = kind === 'cash_register'
-          ? localDayWindow(b.startDate, b.endDate, ((await Org.findById(orgId).lean()) as any)?.settings?.timezone || BULGARIAN_TIME_ZONE)
-          : null
-        if (window) filter.issueDate = window
-        else {
-          filter.issueDate = {} as any
-          if (b.startDate) filter.issueDate.$gte = new Date(b.startDate)
-          if (b.endDate) filter.issueDate.$lte = endOfDate(String(b.endDate))
-        }
+        // The org's days, as on the grid and in the reports.
+        filter.issueDate = documentDayWindow(b.startDate, b.endDate, await orgTimeZone(orgId))
       }
       if (b.status) {
         const list = String(b.status).split(',').map(s => s.trim()).filter(Boolean)

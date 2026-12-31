@@ -6,7 +6,6 @@ import {
   calculateInvoiceTotals,
   recordPayment,
   sendInvoice,
-  checkOverdueInvoices,
 } from 'services/biz/invoicing.service'
 import { Invoice } from 'db/models'
 
@@ -293,109 +292,5 @@ describe('sendInvoice', () => {
     const invoice = await createTestInvoice(org._id, contact._id, { status: 'sent' })
 
     expectRejection(await captureRejection(sendInvoice(String(invoice._id))), 'Only draft invoices can be sent')
-  })
-})
-
-// ---------------------------------------------------------------------------
-// checkOverdueInvoices
-// ---------------------------------------------------------------------------
-describe('checkOverdueInvoices', () => {
-  const pastDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) // 7 days ago
-  const futureDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days ahead
-
-  it('marks past-due sent invoices as overdue', async () => {
-    const org = await createTestOrg({ slug: 'overdue-sent' })
-    const contact = await createTestContact(org._id)
-    await createTestInvoice(org._id, contact._id, {
-      status: 'sent',
-      dueDate: pastDate,
-    })
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(1)
-
-    const invoices = await Invoice.find({ orgId: org._id })
-    expect(invoices[0].status).toBe('overdue')
-  })
-
-  it('marks past-due partially_paid invoices as overdue', async () => {
-    const org = await createTestOrg({ slug: 'overdue-partial' })
-    const contact = await createTestContact(org._id)
-    await createTestInvoice(org._id, contact._id, {
-      status: 'partially_paid',
-      dueDate: pastDate,
-      amountPaid: 200,
-      amountDue: 800,
-    })
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(1)
-
-    const invoices = await Invoice.find({ orgId: org._id })
-    expect(invoices[0].status).toBe('overdue')
-  })
-
-  it('skips paid invoices', async () => {
-    const org = await createTestOrg({ slug: 'overdue-skip-paid' })
-    const contact = await createTestContact(org._id)
-    await createTestInvoice(org._id, contact._id, {
-      status: 'paid',
-      dueDate: pastDate,
-      amountPaid: 1000,
-      amountDue: 0,
-    })
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(0)
-  })
-
-  it('skips invoices with future due dates', async () => {
-    const org = await createTestOrg({ slug: 'overdue-skip-future' })
-    const contact = await createTestContact(org._id)
-    await createTestInvoice(org._id, contact._id, {
-      status: 'sent',
-      dueDate: futureDate,
-    })
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(0)
-  })
-
-  it('returns modifiedCount', async () => {
-    const org = await createTestOrg({ slug: 'overdue-count' })
-    const contact = await createTestContact(org._id)
-
-    // 2 overdue-eligible invoices
-    await createTestInvoice(org._id, contact._id, {
-      invoiceNumber: `INV-OD-1`,
-      status: 'sent',
-      dueDate: pastDate,
-    })
-    await createTestInvoice(org._id, contact._id, {
-      invoiceNumber: `INV-OD-2`,
-      status: 'partially_paid',
-      dueDate: pastDate,
-      amountPaid: 100,
-      amountDue: 900,
-    })
-
-    // 1 not eligible (paid)
-    await createTestInvoice(org._id, contact._id, {
-      invoiceNumber: `INV-OD-3`,
-      status: 'paid',
-      dueDate: pastDate,
-      amountPaid: 1000,
-      amountDue: 0,
-    })
-
-    // 1 not eligible (future due date)
-    await createTestInvoice(org._id, contact._id, {
-      invoiceNumber: `INV-OD-4`,
-      status: 'sent',
-      dueDate: futureDate,
-    })
-
-    const count = await checkOverdueInvoices(String(org._id))
-    expect(count).toBe(2)
   })
 })

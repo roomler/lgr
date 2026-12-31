@@ -1,7 +1,7 @@
 import type { RepositoryRegistry } from 'dal'
 import type { IInvoice, IInvoiceLine, IStockMovement } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
-import { QUOTE_TYPES, isQuoteType } from 'config/constants'
+import { isQuoteType } from 'config/constants'
 import { roundPrice } from 'config/price-precision'
 import { Org, Reservation, Product, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
@@ -80,20 +80,6 @@ export async function sendInvoice(invoiceId: string, repos?: RepositoryRegistry)
 
   logger.info({ invoiceId, invoiceNumber: invoice.invoiceNumber }, 'Invoice sent')
   return updated
-}
-
-export async function checkOverdueInvoices(orgId: string, repos?: RepositoryRegistry): Promise<number> {
-  const r = repos ?? getRepos()
-  return r.invoices.updateMany(
-    {
-      orgId,
-      status: { $in: ['sent', 'partially_paid'] },
-      // A quote's dueDate is its validity: past it, the offer lapsed, nobody owes it.
-      type: { $nin: [...QUOTE_TYPES] },
-      dueDate: { $lt: new Date() },
-    } as any,
-    { status: 'overdue' } as any,
-  )
 }
 
 export function calculateInvoiceTotals(

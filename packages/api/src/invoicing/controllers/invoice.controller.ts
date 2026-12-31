@@ -69,7 +69,7 @@ import { convertQuote } from 'services/biz/document/convert-quote.service'
 // The checks a document is made against, and the list's payment-method filter, live in services; these names are
 // still imported from here.
 export { validateRelatedInvoiceRef, validateReservationLineRefs } from 'services/biz/document/document-checks'
-export { buildPaymentMethodFilter, onlyRegisterTypes } from 'services/biz/document/document-list'
+export { buildPaymentMethodFilter } from 'services/biz/document/document-list'
 
 const reused = (status: Status, e: IdempotencyError) => status(e.statusCode, { code: e.code, message: e.message })
 /** A refusal of the invoice-for-a-cash-sale rules (#171), as a route answers it. */

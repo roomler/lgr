@@ -43,6 +43,7 @@
 import { NOT_UNPROVED_STORNO, headerIsNoMoney, printsHere } from '../sale-counting.js'
 import { paidByReceiptsOf } from '../cash-register/receipts-of-run.js'
 import { Invoice } from 'db/models'
+import { documentDayExpr } from '../local-day.js'
 import { periodRange, reportZone } from './report-zone.js'
 import {
   rowCapFor,
@@ -309,7 +310,7 @@ export function makeDocumentsReport(kind: DocumentKind) {
         $project: {
           _id: 0,
           invoiceId: { $toString: '$_id' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate', timezone: zone } },
+          date: documentDayExpr('$issueDate', zone),
           number: '$invoiceNumber',
           docType: '$type',
           // #171: the cash sale an invoice was issued for. The „Cash sale" cell adds the till receipts that paid it (below).
