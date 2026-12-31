@@ -2,8 +2,8 @@
   <!--
     FR-29.17 (D-5): the journal entries this organization's documents still owe. A banner with the counts, shown only
     when there are any; "Show" lists them with the document each is for and "Try again". #1459: and the automatic
-    postings held as drafts, each with why (its period closed, its sides not equal, corrected since and to be posted, or it reverses an entry held
-    itself), in the order they are posted, each with "Post": a reversal comes after its original.
+    postings held as drafts, each with why (its period closed, its sides not equal, corrected since and to be posted, it reverses an entry held
+    itself, or made anew after a person deleted it, #1885), in the order they are posted, each with "Post": a reversal comes after its original.
   -->
   <div v-if="owed || failed || held" class="mb-4" data-testid="owed-postings">
     <v-alert
@@ -141,7 +141,7 @@ const failed = ref(0)
 const postings = ref<OwedPosting[]>([])
 const held = ref(0)
 const heldEntries = ref<HeldEntry[]>([])
-const HELD_CODES = ['unbalanced', 'ready', 'period_closed', 'original_held'] as const
+const HELD_CODES = ['unbalanced', 'ready', 'period_closed', 'original_held', 'made_again'] as const
 const heldFor = ref<Partial<Record<string, number>>>({})
 const heldCodes = computed(() => HELD_CODES.filter(code => heldFor.value[code]))
 const open = ref(false)

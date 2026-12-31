@@ -309,7 +309,7 @@ describe('an automatic draft, posted by hand', () => {
       const contact = new mongoose.Types.ObjectId()
       await JournalEntry.updateOne({ _id: entry._id }, { $set: { 'lines.0.contactId': contact } })
       const banner = (await w.call('GET', '/journal/postings')).json
-      expect([banner.heldFor, banner.heldEntries[0].sums]).toEqual([{ period_closed: 0, original_held: 0, unbalanced: 1, ready: 0 }, { debit: 111.18, credit: 120, currency, base: false }])
+      expect([banner.heldFor, banner.heldEntries[0].sums]).toEqual([{ period_closed: 0, original_held: 0, unbalanced: 1, ready: 0, made_again: 0 }, { debit: 111.18, credit: 120, currency, base: false }])
 
       // As the form does it: the entry read, one amount typed, every line sent back.
       const lines = (await w.call('GET', `/journal/${entry._id}`)).json.journalEntry.lines.map(formLineOf)
@@ -321,7 +321,7 @@ describe('an automatic draft, posted by hand', () => {
       expect([saved.json.journalEntry.totalDebit, saved.json.journalEntry.totalCredit]).toEqual([total, total])
       const after = (await w.call('GET', '/journal/postings')).json
       expect([after.held, after.heldFor, after.heldEntries.map((e: any) => [e.id, e.code, e.sums])])
-        .toEqual([1, { period_closed: 0, original_held: 0, unbalanced: 0, ready: 1 }, [[String(entry._id), 'ready', undefined]]])
+        .toEqual([1, { period_closed: 0, original_held: 0, unbalanced: 0, ready: 1, made_again: 0 }, [[String(entry._id), 'ready', undefined]]])
       const posted = (await w.call('POST', `/journal/${entry._id}/post`)).json.journalEntry
       expect([posted.status, posted.heldBack ?? null, (await w.call('GET', '/journal/postings')).json.held]).toEqual(['posted', null, 0])
       expect(posted.lines.map((l: any) => [l.currency, l.exchangeRate])).toEqual(Array(3).fill([currency, exchange_rate]))

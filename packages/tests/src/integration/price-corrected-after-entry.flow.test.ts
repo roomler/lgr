@@ -291,7 +291,7 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
     expect(JSON.stringify((await w.call('GET', `/warehouse/movement/${r.id}`)).json)).not.toContain('correctedBeyond')
   })
 
-  it('⚠ a draft entry deleted by hand: corrected, the goods get it anew, a draft for what they are worth now, and a void takes it back', async () => {
+  it('⚠ a draft entry deleted by hand: corrected, the goods get it anew once, a draft for what they are worth now, and a void takes it back', async () => {
     const drop = async (w: Shop, at = 0) => expect(await deleteDraftEntry(w.orgId, String((await entries(w))[at]._id))).toBe(true)
     const seen = async (w: Shop) => [await account(w), await shelf(w), (await entries(w)).map(e => e.status[0] + e.totalDebit).join(' ')]
     for (const kind of KINDS) {
@@ -305,11 +305,12 @@ describe('a price corrected after the stock entry was made (#1841)', () => {
       ok(await r.correct([10, 4]))
       expect(await seen(w)).toEqual([240, 240, 'd30 d10'])
       await drop(w)
+      // #1885: a second time it stays out, and the goods with it.
       ok(await r.correct([10, 5]))
-      expect(await seen(w)).toEqual([250, 250, 'd50'])
+      expect(await seen(w)).toEqual([200, 250, ''])
       ok(await r.undo())
       await settle(w)
-      expect(await seen(w)).toEqual([200, 200, 'd50 d50'])
+      expect(await seen(w)).toEqual([200, 200, ''])
       await clean()
 
       // Part sold, corrected, deleted, corrected: what was sold at the old cost is in it.

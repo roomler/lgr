@@ -1171,7 +1171,8 @@
           "period_closed": "{count} automatischer Buchungssatz wartet als Entwurf: seine Buchungsperiode ist abgeschlossen. Buchen Sie ihn, sobald sie wieder offen ist, oder datieren Sie ihn in eine offene. | {count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
           "unbalanced": "{count} automatischer Buchungssatz wartet als Entwurf: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn. | {count} automatische Buchungssätze warten als Entwürfe: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn.",
           "ready": "{count} automatischer Buchungssatz wurde berichtigt und kann gebucht werden. | {count} automatische Buchungssätze wurden berichtigt und können gebucht werden.",
-          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert oder berichtigt einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert oder berichtigt einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
+          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert oder berichtigt einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert oder berichtigt einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen.",
+          "made_again": "{count} Buchungssatz über erhaltene Ware ist als Entwurf zurück: er wurde von Hand gelöscht und die Ware seither berichtigt. Buchen Sie ihn, oder löschen Sie ihn erneut, dann kommt er nicht wieder. | {count} Buchungssätze über erhaltene Ware sind als Entwürfe zurück: sie wurden von Hand gelöscht und die Ware seither berichtigt. Buchen Sie sie, oder löschen Sie sie erneut, dann kommen sie nicht wieder."
         },
         "show": "Anzeigen",
         "hide": "Ausblenden",
@@ -1210,7 +1211,8 @@
           "ready": "Berichtigt und bereit zum Buchen.",
           "correctLines": "Die Zeilen des Belegs ergeben nicht seinen Gesamtbetrag: prüfen Sie den Beleg, berichtigen Sie die Zeilen dieses Buchungssatzes und buchen Sie ihn.",
           "voidOriginal": "Er storniert {entry}, der auch nicht ausgeglichen ist: stornieren Sie stattdessen diesen.",
-          "original_held": "Er storniert oder berichtigt {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen."
+          "original_held": "Er storniert oder berichtigt {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen.",
+          "made_again": "Er wurde von Hand gelöscht und die Ware seither berichtigt: einmalig neu erstellt, mit ihrem jetzigen Wert. Buchen Sie ihn. Erneut gelöscht, bleibt er aus den Büchern, und die Ware mit ihm."
         }
       }
     },
