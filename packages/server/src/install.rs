@@ -1125,6 +1125,10 @@ pub struct SupervisorRun {
     pub pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started: Option<i64>,
+    /// FR-20.156: when that process began, in the system's own count (`birth.rs`). None: it cannot be read, or a helper from before it wrote
+    /// this, or wrote the state again. ⚠ Never put into `started`: a supervisor that starts anew in its own process (Linux) is a later run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub born: Option<u64>,
 }
 
 /// B47 mend 5 (F1): how far apart two accounts of one supervisor's start may be (whole seconds, and
@@ -1135,7 +1139,8 @@ pub const SAME_RUN_SECS: i64 = 120;
 impl SupervisorRun {
     /// Whether `other` is this same run of the supervisor.
     pub fn is(&self, other: &SupervisorRun) -> bool {
-        self.pid == other.pid && self.started.zip(other.started).is_none_or(|(a, b)| (a - b).abs() <= SAME_RUN_SECS)
+        let process = |r: &SupervisorRun| crate::birth::Process { pid: r.pid, born: r.born };
+        process(self).is(&process(other)) && self.started.zip(other.started).is_none_or(|(a, b)| (a - b).abs() <= SAME_RUN_SECS)
     }
 }
 

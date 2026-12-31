@@ -74,6 +74,22 @@ pub fn wait_for_stop(clock: &mut dyn crate::helper::Clock, stopped: &mut dyn FnM
     Ok(false)
 }
 
+/// FR-20.156: the process of a service that did not stop, to be ended: its id and a handle of it. `held`: the one that ran when the stop
+/// was asked; `named`: the id the service manager says now; `hold`: opens the process that has an id.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn to_end<H>(mut held: Option<(u32, H)>, named: &mut dyn FnMut() -> Result<Option<u32>>, hold: &mut dyn FnMut(u32) -> Option<H>) -> Result<Option<(u32, H)>> {
+    // The first is held already, as a rule. Started again meanwhile, or not to be opened then: the one named now is opened, and is the
+    // service's while it is named still.
+    for _ in 0..4 {
+        let Some(pid) = named()? else { return Ok(None) };
+        if held.as_ref().is_some_and(|h| h.0 == pid) {
+            return Ok(held);
+        }
+        held = hold(pid).map(|process| (pid, process));
+    }
+    Ok(None)
+}
+
 /// `systemctl show`'s answer, read (Linux; here so the tests run on every OS).
 ///
 /// `NRestarts` exists since systemd 235 (2017). An older one leaves it out, and the helper then
@@ -257,6 +273,7 @@ pub use self::unix::*;
 mod windows {
     use super::*;
     use std::ffi::OsString;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::time::Duration;
     use windows_service::service::{ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceState, ServiceType};
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -420,15 +437,17 @@ mod windows {
     fn stop_and_wait(s: &windows_service::service::Service) -> Result<()> {
         let status = s.query_status()?;
         if status.current_state != ServiceState::Stopped {
+            let held = status.process_id.and_then(|pid| Some((pid, hold(pid)?)));
             let _ = s.stop();
             // B44 W5: the API's stop waits for each fiscal operation in flight (a Z report owing its
             // float, up to 1710 s), then the database shuts down cleanly: up to 1765 s under the SCM.
             // The helper waits HELPER_STOP_WAIT, above the limit the service itself reports.
             let stopped = super::wait_for_stop(&mut crate::helper::Wall(std::time::Instant::now()), &mut || Ok(s.query_status()?.current_state == ServiceState::Stopped))?;
             if !stopped {
-                if let Some(pid) = s.query_status()?.process_id {
+                if let Some((pid, process)) = super::to_end(held, &mut || Ok(s.query_status()?.process_id), &mut hold)? {
                     tracing::warn!(pid, secs = HELPER_STOP_WAIT.as_secs(), "the service did not stop within the helper's wait: ending it");
-                    terminate(pid);
+                    // SAFETY: the handle is open, with the right to end its process.
+                    unsafe { windows_sys::Win32::System::Threading::TerminateProcess(process.as_raw_handle(), 1) };
                     std::thread::sleep(Duration::from_secs(2));
                 }
             }
@@ -436,17 +455,17 @@ mod windows {
         Ok(())
     }
 
-    fn terminate(pid: u32) {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-        // SAFETY: a handle opened here is closed here.
-        unsafe {
-            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if !h.is_null() {
-                TerminateProcess(h, 1);
-                CloseHandle(h);
-            }
+    /// The process that has the id `pid`, to be ended. ⚠ Windows gives the id to no other while this is open.
+    pub(super) fn hold(pid: u32) -> Option<OwnedHandle> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE};
+        // SAFETY: a handle opened here is this one's own.
+        let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if process.is_null() {
+            tracing::warn!(pid, error = %std::io::Error::last_os_error(), "the service's process cannot be opened, to be ended if it does not stop");
+            return None;
         }
+        // SAFETY: as above.
+        Some(unsafe { OwnedHandle::from_raw_handle(process) })
     }
 
     /// Start the helper if it is not running already. #1414 (F2): a run that is ending (STOP_PENDING)
@@ -827,6 +846,41 @@ mod tests {
         std::fs::write(file.parent().unwrap().join("override.conf"), "[Service]\n").unwrap();
         keep_dropin(&file, None, &mut || Ok(())).unwrap();
         assert!(!file.exists() && file.parent().unwrap().join("override.conf").exists());
+    }
+
+    /// FR-20.156 (#1911): the service's process alone is ended after the wait, whoever has its id by then, and one that hangs always is.
+    #[test]
+    fn only_the_services_own_process_is_ended_and_one_that_hangs_always_is() {
+        // What has each id, and what the service manager answers, one after the other (the last one stays).
+        let end = |held: Option<(u32, &'static str)>, has: &[(u32, &'static str)], says: &[Option<u32>]| {
+            let mut asked = 0;
+            let mut named = || {
+                asked += 1;
+                Ok(says[(asked - 1).min(says.len() - 1)])
+            };
+            to_end(held, &mut named, &mut |pid| has.iter().find(|h| h.0 == pid).map(|h| h.1)).unwrap()
+        };
+        assert_eq!(end(Some((8, "the service")), &[(8, "the service")], &[Some(8)]), Some((8, "the service")), "it hangs");
+        assert_eq!(end(None, &[(8, "the service")], &[Some(8)]), Some((8, "the service")), "it hangs, and could not be opened before");
+        assert_eq!(end(Some((8, "the service")), &[(8, "the service"), (12, "started since")], &[Some(12)]), Some((12, "started since")), "another start of it hangs");
+        // It ended between the question and the opening, and its id was given out again.
+        assert_eq!(end(None, &[(8, "a till's browser")], &[Some(8), None]), None);
+        assert_eq!(end(Some((8, "the service")), &[(8, "the service"), (12, "a till's browser")], &[Some(12), Some(16)]), None);
+        assert_eq!(end(None, &[(8, "a till's browser"), (12, "started since")], &[Some(8), Some(12)]), Some((12, "started since")), "asked again");
+        assert_eq!(end(Some((8, "the service")), &[(8, "the service")], &[None]), None, "it stopped");
+    }
+
+    /// FR-20.156 (#1911): a process that is held keeps its id when it has ended, so whoever has that id is it.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_is_held_keeps_its_id_when_it_has_ended() {
+        let mut child = std::process::Command::new("cmd").args(["/c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        let (held, began) = (hold(pid).unwrap(), crate::birth::born(pid));
+        child.wait().unwrap();
+        drop(child);
+        assert!(began.is_some() && crate::birth::born(pid) == began);
+        drop(held);
     }
 
     #[test]
