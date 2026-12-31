@@ -15,4 +15,4 @@
  * anew or the floor is lowered. A floor belongs here once a till below it can still update by itself (#1697).
  * Until then "the oldest allowed one" above is the oldest one **proven**: 0.1.18. An older one is taken, updates by itself, and is not proven.
  */
-export const OLDEST_SUPPORTED_SERVER = '0.1.17'
+export const OLDEST_SUPPORTED_SERVER = '0.1.18'
