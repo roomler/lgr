@@ -177,6 +177,19 @@ describe('a save waits for the prices asked for (#1895)', () => {
     expect(pricesSettled()).toBeNull()
   })
 
+  it('one asked for ten seconds ago is not waited for ten more: told at once, then the next press goes on (#1897)', async () => {
+    void priceAsked(() => new Promise<void>(() => {}), () => true)
+    const now = Date.now
+    Date.now = () => now() + 10_000
+    try {
+      const came = await Promise.race([pricesSettled(), new Promise((r) => setTimeout(() => r('still waits'), 1000))])
+      expect(came).toBe(false)
+      expect(pricesSettled()).toBeNull()
+    } finally {
+      Date.now = now
+    }
+  })
+
   it('a role that may not read prices is not held, nor is a price nobody wants any more, given during the wait too', async () => {
     await priceAsked(async () => { throw refusal(403) }, () => true)
     expect(pricesSettled()).toBeNull()

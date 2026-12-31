@@ -75,6 +75,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - **The till sells from 0.001, to three decimals** (#1892): the server refuses the rest by its code (`sale_quantity_invalid`), never by a schema
   minimum, whose 422 is English. The page: 0 takes the line off, below 0 (or 0 once rounded) keeps the old quantity and says so.
+- ⚠ **The pay button is `pressSale`, never `completeSale` itself** (#1897): a new sale waits for a code still looked up and a price asked for
+  (`useAfterScans`); a retry of a lost answer never does. A button's `loading` stops the mouse only: a scanner's Enter presses it, so the
+  function asks too. What is true at the press may not be after the wait: ask it again there.
+- ⚠ **Nothing scanned is dropped in silence**: what comes while the basket is frozen goes to `articleMissed`, which names it. A sale's end does
+  not empty the search over a code being read or looked up (`RegisterTerminal#reset`).
+- ⚠ **`fetchPriceOptions` never throws**: no answer is `failed` with an empty list, which kept as the article's prices says "no such price" all day.
 - ⚠ **A lost answer** (`answerLost`, `isOutcomeUnknown`): the sale may exist. The question says so and
   sends them to CR Sales first. It never says "not sold yet". ⚠ The key outlives the view (the next
   section), but a basket rung up again by hand is a new key and a second sale (reproduced): that is what the question is for. ⚠ The screen says it, never a toast (`saysLost` on the sale's and the close's call, #1496): an
