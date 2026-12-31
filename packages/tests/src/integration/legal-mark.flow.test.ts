@@ -747,6 +747,8 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     rmSync(join(drive, 'LGR'), { recursive: true })
     await Sequence.collection.updateOne({ orgId: s.oid, prefix: 'SALES_DOC', year } as any, { $set: { lastNumber: 130 } })
     expect(await legalMarkTick()).toBe(0)
+    // #1918: nor a minute later: the start never moves forward with the checks.
+    expect(await legalMarkTick(new Date(Date.now() + 60_000))).toBe(0)
     await putBack(s.oid, 120)
     await refused(s, await s.unlock(), 'drive_unsure', true)
     expect((await s.unlock(YES)).status).toBe(200)

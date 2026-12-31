@@ -20,7 +20,9 @@ Three small points that the review of the next section left open. None gave a wr
 - **The damaged copies kept aside** (`….json.unreadable-<date>`) were never removed; a drive that spoils its copy each minute made one a minute. The first
   three and the newest stay, on the drive and beside the database, and the newest's name says how many there were (`-nr57`). Only files with
   exactly that name are removed: a person's own copy, another server's and a folder stay. It is done behind the minute's check, one call in the drive's turn
-  at a time and within its ten seconds, so neither the start, the unlock nor a backup waits for more than one such call.
+  at a time and within its ten seconds, so the start,
+  the unlock and a backup wait for one such call at most before each of their own. On a drive that takes seconds a call, an unlock right after a damage is refused as
+  silent, and answers a minute later.
 - **The log** says when a damaged copy could not be kept aside, and why: the drive's is left as it is; the one beside the database is written over, as it
   always was, since a server without a mark sees nothing. Once, not each minute.
 - **The times on the card of the last numbers** are in the organisation's zone, wherever the browser is, and in Bulgarian time where it names none, as the
