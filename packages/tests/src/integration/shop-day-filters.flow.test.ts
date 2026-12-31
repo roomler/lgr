@@ -10,13 +10,14 @@ import {
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
-import { AccountingAnalytic, DocFile, Invoice, JournalEntry, Order, Org, StockMovement, User } from 'db/models'
+import { Account, AccountingAnalytic, DocFile, IMPORTED_OPENING, Invoice, JournalEntry, Order, Org, StockMovement, User } from 'db/models'
 import { loadGroupCosts } from 'services/biz/accounting-books/group-cost.service'
 import { GOODS_ROOT } from 'services/biz/accounting-books/posting-rule-seed'
 import { tokenize } from 'services/biz/auth.service'
 import { planDeleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { listFilter } from 'services/biz/document/document-list'
 import { journalListFilter } from 'services/biz/journal-header.service'
+import { listJournal } from 'services/biz/cash-register/journal.service'
 import { documentDayWindow, localInstant } from 'services/biz/local-day'
 
 /**
@@ -148,7 +149,11 @@ for (const zone of ZONES) {
           const body = { startDate: from, endDate: to, format: 'xlsx', mode: 'compact', locale: 'en' }
           expect({ prefix, on: 'kind', numbers: await numbersOf(`/invoicing/export/kind/${kind}`, body) }).toEqual({ prefix, on: 'kind', numbers: names(prefix) })
           expect({ prefix, on: 'export', numbers: await numbersOf('/invoicing/export/list', { ...body, docType }) }).toEqual({ prefix, on: 'export', numbers: names(prefix) })
-          if (prefix === 'CRS') continue
+          if (prefix === 'CRS') {
+            const till = await listJournal({ orgId, dateFrom: from, dateTo: to, timeZone: zone, page: 0, size: 100 } as any)
+            expect({ on: 'till', numbers: till.rows.map((r: any) => r.number).sort() }).toEqual({ on: 'till', numbers: names('CRS') })
+            continue
+          }
           const { summary } = await json('GET', `/invoices/summary?${query}&startDate=${from}&endDate=${to}`)
           expect({ prefix, tile: summary.outstanding }).toEqual({ prefix, tile: { amount: total, count: wanted.length } })
         }
@@ -209,6 +214,20 @@ for (const zone of ZONES) {
       const costs = await loadGroupCosts(orgId, stored('2026-07-15'), stored('2026-07-16'))
       const at = (day: string) => costs.stateAt(String(root._id), stored(day))?.quantity ?? 0
       expect([at('2026-07-15'), at('2026-07-16')]).toEqual([10, 20])
+    }, 60_000)
+
+    it('a goods group\'s average counts what was bought at 00:10 of the day its books open', async () => {
+      const goods: any = (await Account.findOne({ orgId, code: '304' }).lean()) ?? (await createTestAccount(org._id, { code: '304' } as any))
+      const group: any = await AccountingAnalytic.create({ orgId: org._id, root: GOODS_ROOT, path: `${GOODS_ROOT}\\Гайки`, name: 'Гайки', nameLower: 'гайки', kind: 'goods_group' } as any)
+      const buy = (quantity: number, date: Date, over: Record<string, unknown> = {}) => createTestJournalEntry(org._id, org._id, user._id, {
+        date, status: 'posted', ledger: 'books', ...over,
+        lines: [{ accountId: goods._id, analyticId: group._id, side: 'debit', quantity, debit: quantity, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: quantity, baseCredit: 0 }],
+      } as any)
+      await buy(10, stored('2026-08-10'), IMPORTED_OPENING)
+      await buy(5, localInstant('2026-08-10', 0, 10, 0, 0, zone))
+      await buy(7, localInstant('2026-08-09', 23, 50, 0, 0, zone))
+      const costs = await loadGroupCosts(orgId, stored('2026-08-10'), stored('2026-08-12'))
+      expect(costs.stateAt(String(group._id), stored('2026-08-11'))?.quantity).toBe(15)
     }, 60_000)
 
     it('the plan of a file\'s delete names a document\'s and a movement\'s day', async () => {

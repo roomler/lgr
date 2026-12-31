@@ -629,8 +629,8 @@ calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summe
   raw moment**: the PDF (`base.pdf.ts#fmtDate`) and the sheet (`toExcelDate`) print a calendar day and name a moment's
   UTC day, so a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
 - **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
-  or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
-  as its own day.
+  or imported entry falls on the day before. The registers, stock movements and order sheet do not (`periodRange`, #1919);
+  the ledgers, sales history, profitability, warehouse operations, the books and the digest still do.
 - Not changed: the SUPTO page resolves its preset in the browser (`web/.../types/report.ts#resolvePeriod`), the one
   report page that does; a browser outside the org's zone picks other days.
 - Tests: `unit/report-registry` (the presets at 23:30 UTC on 31 December in Sofia, Berlin and New York, at 00:30

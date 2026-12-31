@@ -124,10 +124,11 @@ Owner: in regal-sf the sales list filtered 15.12–15.12 did not show INV-200013
 It was converted from a proforma, and `convertQuote` stamped `issueDate` with the moment (13:47 UTC), past the bound
 the list read `to` as: `new Date('2026-12-15')`, the day's first instant. "To date should always have 23:59:59.999."
 
-- ⚠ **A `to` date bounds the whole day: `local-day.ts#endOfDate`** (a calendar date runs to its 23:59:59.999 UTC,
-  a timestamp bounds where it says). Every list read through it: the documents list, its totals strip and exports,
-  the product ledger's sales, the journal, the stock movements. A till document's list keeps `localDayWindow`, the org's
-  day. Never `$lte: new Date(endDate)` in a new filter.
+- ⚠ **A period over a document's date is `local-day.ts#documentDayWindow(from, to, zone)`**, the org's days, both whole
+  (#1919): the documents list, its tiles and exports, the till's journal, the accounting journal, the stock movements and,
+  through `periodRange`, their reports, so a list's total and the report's agree. In a pipeline the day of a row is
+  `documentDayExpr`. Never `$lte: new Date(endDate)`, nor UTC days, in a new filter: a sale rung at 00:10 fell in the
+  month before. `endOfDate` is for a date that is always a stored day (a delivery's).
 - ⚠ **A document the server makes keeps its `issueDate` as a day** (`org-day.ts#orgToday`: the org's calendar day as
   00:00 UTC, as the forms send it), never `new Date()`: a quote's conversion, an invoice from a reservation, a number
   clash's drafts, a supplier order from products or from an internal order. Migration `0032-issue-date-is-a-day`
