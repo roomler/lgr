@@ -84,14 +84,13 @@
 </template>
 
 <script setup lang="ts">
-import { formatDateTime } from 'ui-shared/format'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient, quietly } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
-import { driveRefusal, type DriveRefusal } from './last-numbers-drive'
+import { driveRefusal, shopTime, type DriveRefusal } from './last-numbers-drive'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 
@@ -131,7 +130,8 @@ const lastNumbers = ref<{
   devices?: DeviceWitness[]
 } | null>(null)
 
-const fmtDate = (v?: string | null) => (v ? formatDateTime(v) : '—')
+const zone = () => appStore.currentOrg?.settings?.timezone
+const fmtDate = (v?: string | null) => shopTime(v, zone())
 const deviceReading = (d: DeviceWitness) => d.reading.state === 'read'
   ? t('servers.lastNumbers.devices.read', { n: d.reading.lastDocument, at: fmtDate(d.reading.readAt) })
   : d.reading.state === 'error'
@@ -181,7 +181,7 @@ async function saveLastNumbers(withoutDrive = false) {
     await reload()
     emit('changed')
   } catch (e: any) {
-    drive.value = driveRefusal(e?.response?.data, t)
+    drive.value = driveRefusal(e?.response?.data, t, zone())
     if (!drive.value) showSnackbar(e?.response?.data?.message ?? t('common.operationFailed'), 'error')
   } finally {
     withoutDriveYes.value = false

@@ -119,6 +119,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     moved, `until` and `again`.
     ⚠ Only on the drive: beside the database it would go back with the disk. ⚠ Only while the numbering is locked is anybody asked. ⚠ Servers to 0.1.18 read this file: add beside
     `orgs`, never change it or `v`. A damaged copy on the drive is kept aside, and not written over where that fails.
+    ⚠ (#1918) No `begun`, `until` or `again` there is later than now (`notToCome`; a number's own `at` can be), and `thisStart` moves earlier with a clock that is put back, never later:
+    else a copy begun in this run looks older than the start and is believed. ⚠ Of the damaged copies the first three and the newest stay
+    (`sweepAsides`): only files by `putAside`'s own name are removed, and the check never waits for it.
   - Entries past a real counter's range (УНП > 9 999 999) are damage, dropped, never a floor;
 - the journal below **lgrai.app's watermark** (`linkAlarmsTick`; `/self`'s `mirrors`): the other
   mark kept outside, by global. A healthy master is never behind the pages it sent. ⚠ This is the

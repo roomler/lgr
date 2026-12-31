@@ -7,6 +7,30 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The backup drive's copy: a wrong clock, the damaged copies, and the shop's own time (2026-12-31, FR-20.155, #1918)
+
+Three small points that the review of the next section left open. None gave a wrong number.
+
+- **A copy begun while the clock was ahead** kept that date for good: each restore asked for the yes until the date had passed, and the page said "kept
+  since" a day still to come. A `begun`, `until` or `again` later than now, or that is no date, is now's, at the next minute; the page says so
+  at once, on a drive that cannot be written too.
+- **A clock put back while the server runs** must not turn that round: a copy begun in this run would look older than the start, and be believed. So the
+  start moves back with the clock (`thisStart`, only ever earlier, which can only ask once more). It also closes a gap from before: a new drive put in
+  after the clock was put back was begun "before" the start, and nothing was asked.
+- **The damaged copies kept aside** (`….json.unreadable-<date>`) were never removed; a drive that spoils its copy each minute made one a minute. The first
+  three and the newest stay, on the drive and beside the database, and the newest's name says how many there were (`-nr57`). Only files with
+  exactly that name are removed: a person's own copy, another server's and a folder stay. It is done behind the minute's check, one call in the drive's turn
+  at a time and within its ten seconds, so the start,
+  the unlock and a backup wait for one such call at most before each of their own. On a drive that takes seconds a call, an unlock right after a damage is refused as
+  silent, and answers a minute later.
+- **The log** says when a damaged copy could not be kept aside, and why: the drive's is left as it is; the one beside the database is written over, as it
+  always was, since a server without a mark sees nothing. Once, not each minute.
+- **The times on the card of the last numbers** are in the organisation's zone, wherever the browser is, and in Bulgarian time where it names none, as the
+  server counts its days. The other cards of the two pages still show the browser's.
+- The file's format did not change.
+- **Not solved:** a server that starts with its clock far behind (an empty clock battery) finds every date later than now, and the first moment is lost: the
+  page then says "kept since" that wrong early day. The unlock asks no less for it: a copy written in that run is not before its start.
+
 ## The backup drive's copy of the numbers says since when it is kept (2026-12-31, FR-20.155, #1907)
 
 **The requirement (FR-20.155):** while the numbering is locked, the numbers on the backup drive are taken as the last ones only where the copy can know

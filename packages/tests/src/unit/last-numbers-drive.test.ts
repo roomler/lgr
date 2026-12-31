@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { driveRefusal } from '../../../web/src/modules/portal/views/settings/last-numbers-drive'
+import { driveRefusal, shopTime } from '../../../web/src/modules/portal/views/settings/last-numbers-drive'
 import en from '../../../ui-shared/src/locales/en.json'
 import bg from '../../../ui-shared/src/locales/bg.json'
 import de from '../../../ui-shared/src/locales/de.json'
@@ -46,6 +46,23 @@ describe('the backup drive\'s numbers are not known (FR-20.154)', () => {
       // A copy that an older server wrote does not say when.
       expect(driveRefusal({ ...data, begun: undefined }, t)!.text).toContain('—')
     }
+  })
+
+  it('its times are the organisation\'s, wherever the browser is; Bulgarian time where it names no zone, as the server counts (#1918)', () => {
+    const at = '2026-12-30T22:30:00.000Z'
+    for (const [zone, day] of [['Europe/Sofia', '31/12/2026 00:30'], ['America/New_York', '30/12/2026 17:30'], ['Pacific/Auckland', '31/12/2026 11:30'], [undefined, '31/12/2026 00:30'], ['No/Such_Zone', '31/12/2026 00:30']] as const) {
+      expect(shopTime(at, zone).replace(/\./g, '/')).toBe(day)
+      const { text, reason } = driveRefusal({ code: 'drive_unsure', goOn: true, folder: FOLDER, begun: at, until: at, again: at }, words(en), zone)!
+      expect([text, reason!].map(w => w.replace(/(\d\d)\.(\d\d)\./g, '$1/$2/').includes(day))).toEqual([true, true])
+    }
+    expect([shopTime(null, 'Europe/Sofia'), shopTime(undefined, undefined)]).toEqual(['—', '—'])
+  })
+
+  it('the card shows no time but in the organisation\'s zone (#1918)', () => {
+    const card = readFileSync(join(import.meta.dir, '../../../web/src/modules/portal/views/settings/LastNumbersCard.vue'), 'utf8')
+    expect(card).not.toMatch(/formatDate|toLocale/)
+    expect(card).toContain('const zone = () => appStore.currentOrg?.settings?.timezone')
+    expect(card).toContain('driveRefusal(e?.response?.data, t, zone())')
   })
 
   it('any other answer is none of the drive\'s: an older server\'s, and one that says nothing of going on', () => {
