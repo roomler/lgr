@@ -413,7 +413,7 @@ describe('the document that booked a movement (#493)', () => {
     await StockMovement.updateOne({ _id: receipts[0]._id }, { $set: { createdBy: w.colleague._id } }).exec()
 
     const data = await w.sheetOf(receipts[0]._id, 'booked')
-    expect(data.document).toEqual({ kind: 'bill', number: bill.invoiceNumber, date: bill.issueDate, draft: false })
+    expect(data.document).toEqual({ kind: 'bill', number: bill.invoiceNumber, date: new Date(bill.issueDate).toISOString().slice(0, 10), draft: false })
     expect(data.receivedBy).toBe('Елена Петрова')
     // As booked: the bill's prices, in the bill's currency.
     expect(data.lines.map(l => [l.name, l.unitPrices])).toEqual([['Болт М8', [0.0472]], ['Гайка М8', [12.5]]])
