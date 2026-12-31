@@ -32,7 +32,7 @@ import { LEGAL_SERIES, ensureSequenceAtLeast, isLegalSeries, legalCounters } fro
 import { orgYear } from '../org-day.js'
 import { MoveError, type PreflightCheck } from './move.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
-import { legalMarkFloor } from '../home/legal-mark.service.js'
+import { legalMarkFloor, type WithoutDrive } from '../home/legal-mark.service.js'
 import { evidenceChanges, type DeviceEvidence } from '../home/device-witness.service.js'
 
 type ObjectId = mongo.ObjectId
@@ -146,12 +146,28 @@ export async function legalSeriesOf(orgId: string, now = new Date()): Promise<Le
   return [...out.values()].sort((a, b) => a.prefix.localeCompare(b.prefix) || a.year - b.year)
 }
 
+/** FR-20.154: the unlock refused, since the numbers on the backup drive are not known. ⚠ A page from before it shows these words as they are. */
+function driveRefusal({ lack, goOn, folder, why }: WithoutDrive): MoveError {
+  const again = 'If it stays so, load this page again and try once more: it then offers to go on without them.'
+  return lack === 'silent'
+    ? new MoveError(503, 'drive_silent', `The backup drive (${folder}) did not answer, so the last numbers kept on it are not known. Nothing was changed. Try again in a minute. ${again}`, { goOn, folder, detail: why })
+    : new MoveError(409, 'drive_missing', `The last numbers kept on the backup drive (${folder}) are missing: the drive is not connected, or it holds none. Nothing was changed. Connect the drive and try again. ${again}`, { goOn, folder, detail: why })
+}
+
+let unlocks: Promise<unknown> = Promise.resolve()
+/** One unlock at a time: of two people at once, the second finds that nothing waits, and changes nothing. */
+export function recordLastNumbers(...args: Parameters<typeof record>): ReturnType<typeof record> {
+  const run = unlocks.then(() => record(...args))
+  unlocks = run.catch(() => { /* told to whoever asked */ })
+  return run
+}
+
 /**
  * The last numbers issued at the site, recorded by a person: each legal series resumes above the
  * higher of that and lgrai.app's own, and numbering opens again. Every series lgrai.app knows must be
  * given, so none is opened by omission.
  */
-export async function recordLastNumbers(
+async function record(
   orgId: string,
   by: { id: string; operatorCode?: string },
   series: Array<{ prefix: string; year: number; last: number }>,
@@ -159,6 +175,8 @@ export async function recordLastNumbers(
   floor: Array<{ prefix: string; year: number; last: number }> | null = null,
   /** AC 49: what the fiscal devices said as the person recorded them. Kept in the audit, never applied. */
   devices: DeviceEvidence[] = [],
+  /** FR-20.154: the person's own yes to going on without the backup drive's numbers. It says nothing where the drive gives them. */
+  yesWithoutDrive = false,
 ) {
   const home: any = await OrgHome.findOne({ orgId }, { seriesFrozen: 1 }).lean()
   if (!home?.seriesFrozen?.since) throw new MoveError(409, 'not_frozen', 'Numbering is not waiting for the site\'s last numbers.')
@@ -173,10 +191,11 @@ export async function recordLastNumbers(
   if (missing.length) throw new MoveError(422, 'series_missing', 'Give the last number of every series.', { missing })
   // This server's own mark of what it issued is a floor too (#549, on a master; empty elsewhere), read
   // BEFORE anything is written: while it cannot be read, numbering must not resume below it unseen.
-  const { series: mark, unreadable } = await legalMarkFloor(orgId)
+  const { series: mark, unreadable, withoutDrive } = await legalMarkFloor(orgId)
   if (unreadable) {
     throw new MoveError(503, 'mark_unreadable', 'This server\'s mark of the numbers it issued could not be read just now. Try again in a minute.', { detail: unreadable })
   }
+  if (withoutDrive && !(yesWithoutDrive && withoutDrive.goOn)) throw driveRefusal(withoutDrive)
   for (const s of series) await ensureSequenceAtLeast(orgId, s.prefix, s.year, s.last)
   // Never below what lgrai.app's mirror holds, when it could be asked.
   for (const f of floor ?? []) {
@@ -205,9 +224,13 @@ export async function recordLastNumbers(
         oldValue: read.get(`${m.prefix}|${m.year}`) ?? null,
         newValue: m.last,
       })),
+      ...(withoutDrive ? [{
+        field: 'resumed without the last numbers kept on the backup drive', oldValue: null,
+        newValue: `${withoutDrive.lack === 'silent' ? 'the backup drive did not answer' : 'the numbers were not there'} (${withoutDrive.folder})`,
+      }] : []),
       ...evidenceChanges(devices),
     ],
   })
-  logger.info({ orgId, series: series.length }, 'Promotion: the site\'s last numbers are recorded; legal numbering resumes above them')
+  logger.info({ orgId, series: series.length, ...(withoutDrive ? { withoutDrive: withoutDrive.why } : {}) }, 'Promotion: the site\'s last numbers are recorded; legal numbering resumes above them')
   return legalSeriesOf(orgId)
 }

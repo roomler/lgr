@@ -11,6 +11,7 @@ const LONG_ROUTES = [
   `${org}/warehouse/product/import$`,
   `${org}/warehouse/bulk-pricing/update$`,
   `${org}/backup/(upload|restore/(inspect|apply))$`,
+  `${org}/numbering/last-numbers$`,
 ].map(p => new RegExp(p))
 
 /** Whether the route at this path is allowed to work for longer than 30 s. */

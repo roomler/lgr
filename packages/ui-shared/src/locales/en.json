@@ -6869,6 +6869,14 @@
         "same": "Nothing printed since.",
         "behind": "Its count is below this database's: check that it is the same device."
       },
+      "drive": {
+        "silent": "The backup drive ({folder}) did not answer. It may be busy with a backup, or its connection may be down. Nothing was changed. Try again in a minute.",
+        "stillSilent": "The backup drive ({folder}) still does not answer. Nothing was changed. Check that it is switched on and connected, then try again.",
+        "missing": "The backup drive ({folder}) is not connected, or this server's last numbers are not on it. Nothing was changed. Connect the drive, then try again.",
+        "risk": "The last numbers kept on the backup drive are missing. If this server's own disk was put back to an earlier state, a number that was already given to a customer may be given a second time. Check the numbers above against the last printed documents.",
+        "yes": "I know this, and go on without the numbers from the backup drive",
+        "goOn": "Resume without the backup drive"
+      },
       "lock": {
         "title": "Legal numbering",
         "intro": "Restored this server from a disk image or a snapshot, or put its database back by hand? Lock numbering before anyone sells. It stays locked until the last numbers issued at the site are recorded here.",

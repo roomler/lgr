@@ -34,6 +34,8 @@
  *   name and a new one starts. One that could not be READ (held by a backup tool or an antivirus, a
  *   permission) is left as it is and not written that minute, and the unlock refuses (503
  *   `mark_unreadable`) rather than resume below a floor it could not read.
+ * - **Nor below the drive's, unasked** (FR-20.154, #1891): where a drive is set and gives no numbers, the unlock is
+ *   refused, and a person goes on without them by a yes of its own (`recordLastNumbers`). The tick goes on as ever.
  *
  * What it cannot see: a revert of the database AND of the backup drive, or a server with no backup
  * drive whose whole disk went back. The runbook's procedure covers that (lock numbering by hand
@@ -77,9 +79,13 @@ export function legalMarkFile(): string | null {
 /**
  * How long the backup location may take to answer one operation. A share whose server went away
  * blocks a `stat` for good (NFS `hard`, CIFS) or for a minute (a UNC path), and the API's start and
- * every detector of the minute wait on this tick.
+ * every detector of the minute wait on this tick. An object, so that a test need not wait.
  */
-const DRIVE_TIMEOUT_MS = 10_000
+export const driveLimits = {
+  wholeMs: 10_000,
+  /** FR-20.154: how long it has to have been silent before a person may go on without it: the minute they are told to wait, less what the try itself takes. */
+  stillMs: 50_000,
+}
 /** A call on this server's own disk, which takes no turn. */
 const here: AtFolder = call => call()
 
@@ -90,19 +96,29 @@ const here: AtFolder = call => call()
  */
 async function onDrive<T>(base: string, visit: (there: AtFolder) => Promise<T>): Promise<{ value: T } | { why: string }> {
   try {
-    return { value: await atTheBackupFolder(base, visit, { wholeMs: DRIVE_TIMEOUT_MS }) }
+    return { value: await atTheBackupFolder(base, visit, { wholeMs: driveLimits.wholeMs }) }
   } catch (e: any) {
     return { why: e instanceof BackupFolderSilent ? e.message : `the backup location ${base} failed: ${e?.message ?? e}` }
   }
 }
 
+/**
+ * FR-20.154: why the drive's numbers are not known. `missing`: the drive is not there, or it is and holds none of this server.
+ * `silent`: anything else, which may pass: no answer in time, a turn that a copy has, an error.
+ */
+type DriveLack = 'silent' | 'missing'
+
 /** Where the backup drive's copy goes, or why it cannot. */
-async function driveTarget(base: string, there: AtFolder): Promise<{ file: string | null; why?: string }> {
+async function driveTarget(base: string, there: AtFolder): Promise<{ file: string | null; why?: string; lack?: DriveLack }> {
   const node = thisNode()
   if (!node) return { file: null, why: 'this server has no node id yet' }
-  if (!(await there(() => stat(base).then(s => s.isDirectory(), () => false)))) {
-    return { file: null, why: `the backup location ${base} is not there (a drive unplugged, or a share down)` }
-  }
+  // ⚠ Only these two say that nothing is there: a share that is down answers another error (`EUNKNOWN` on Windows), or nothing.
+  let lack: DriveLack = 'missing'
+  const isThere = await there(() => stat(base).then(s => s.isDirectory(), e => {
+    if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') lack = 'silent'
+    return false
+  }))
+  if (!isThere) return { file: null, lack, why: `the backup location ${base} is not there (a drive unplugged, or a share down)` }
   if (await there(() => localDisk.sameAsData(base))) {
     return { file: null, why: `the backup location ${base} is on this server's own disk, where a copy goes back with the disk` }
   }
@@ -112,19 +128,30 @@ async function driveTarget(base: string, there: AtFolder): Promise<{ file: strin
 /**
  * The backup drive's copy (this server's only: another's says nothing of it) and where it is
  * written, bounded. No `file`: none is kept now, `why` says why; no `why` either, none is configured.
- * `damaged`: there is one and it is no mark, so it is written again.
+ * `damaged`: there is one and it is no mark, so it is written again. `lack`: a drive is set and gave no mark of this server.
  */
-async function readDrive(): Promise<{ file: string | null; why?: string; mark: MarkFile | null; damaged?: string }> {
+async function readDrive(): Promise<DriveRead> {
   const base = config.backup.localPath
-  if (!base) return { file: null, mark: null }
+  const read: DriveRead = base ? await lookAtDrive(base) : { file: null, mark: null }
+  if (base && !read.mark) read.lack ??= 'missing'
+  if (read.lack !== 'silent') silentSince = null
+  else if (silentSince?.base !== base) silentSince = { base, at: performance.now() }
+  return read
+}
+
+interface DriveRead { file: string | null; why?: string; mark: MarkFile | null; damaged?: string; lack?: DriveLack }
+/** Since when each look at the drive, the minute's too, found it silent. */
+let silentSince: { base: string; at: number } | null = null
+
+async function lookAtDrive(base: string): Promise<DriveRead> {
   const got = await onDrive(base, async there => {
     const target = await driveTarget(base, there)
     return { ...target, read: target.file ? await readMark(target.file, there) : null }
   })
-  if ('why' in got) return { file: null, why: got.why, mark: null }
-  const { file, why, read } = got.value
-  if (!file) return { file: null, why, mark: null }
-  if (read?.ioError) return { file: null, why: `the copy on the backup drive could not be read: ${read.ioError}`, mark: null }
+  if ('why' in got) return { file: null, why: got.why, lack: 'silent', mark: null }
+  const { file, why, lack, read } = got.value
+  if (!file) return { file: null, why, lack, mark: null }
+  if (read?.ioError) return { file: null, lack: 'silent', why: `the copy on the backup drive could not be read: ${read.ioError}`, mark: null }
   return {
     file,
     mark: read?.mark && read.mark.node === thisNode() ? read.mark : null,
@@ -303,12 +330,15 @@ export function legalMarkTick(now = new Date()): Promise<number> {
 }
 
 export interface LegalMarkSeries { prefix: string; year: number; last: number; from: MarkSource }
+/** FR-20.154: a backup drive is set and its numbers are not in the mark. `goOn`: a person may go on without them. */
+export interface WithoutDrive { lack: DriveLack; goOn: boolean; folder: string; why: string }
+export interface LegalMarkFloor { series: LegalMarkSeries[]; unreadable?: string; withoutDrive?: WithoutDrive }
 
 /**
  * This server's mark of what it issued for one org, both copies merged, and `unreadable` when the
  * one beside the database could not be read just now (an I/O error, never damage): the floor the
- * unlock resumes above must not quietly lose it. The drive is bounded (`onDrive`); a drive that does
- * not answer adds nothing. Empty off a master. Never throws.
+ * unlock resumes above must not quietly lose it. The drive is bounded (`onDrive`); one that is set and
+ * gave no numbers is said (`withoutDrive`, FR-20.154). Empty off a master. Never throws.
  *
  * ⚠ In turn with the ticks (`chain`): a read that landed while a tick was at the drive once found it busy
  * and went without the drive's copy: after a system
@@ -316,13 +346,13 @@ export interface LegalMarkSeries { prefix: string; year: number; last: number; f
  * the reverted mark beside the database instead. The tick then locked again a moment later, and a
  * sale in between was given a number already given.
  */
-export function legalMarkFloor(orgId: string): Promise<{ series: LegalMarkSeries[]; unreadable?: string }> {
+export function legalMarkFloor(orgId: string): Promise<LegalMarkFloor> {
   const run = chain.then(() => readFloor(orgId))
   chain = run.then(() => 0, () => 0)
   return run
 }
 
-async function readFloor(orgId: string): Promise<{ series: LegalMarkSeries[]; unreadable?: string }> {
+async function readFloor(orgId: string): Promise<LegalMarkFloor> {
   if (nodeRole() !== 'master') return { series: [] }
   const file = legalMarkFile()
   if (!file) return { series: [] }
@@ -333,7 +363,11 @@ async function readFloor(orgId: string): Promise<{ series: LegalMarkSeries[]; un
     const series = Object.entries(merged[String(orgId)] ?? {})
       .map(([key, m]) => ({ prefix: key.slice(0, key.lastIndexOf('|')), year: Number(key.slice(key.lastIndexOf('|') + 1)), last: m.last, from: m.from }))
       .sort((a, b) => a.prefix.localeCompare(b.prefix) || a.year - b.year)
-    return local.ioError ? { series, unreadable: local.ioError } : { series }
+    if (local.ioError) return { series, unreadable: local.ioError }
+    if (!drive.lack) return { series }
+    // One that is silent may answer in a minute; one that has been for longer does not keep the shop from its numbers.
+    const goOn = drive.lack === 'missing' || (!!silentSince && performance.now() - silentSince.at >= driveLimits.stillMs)
+    return { series, withoutDrive: { lack: drive.lack, goOn, folder: config.backup.localPath, why: drive.why ?? 'there are no numbers of this server on it' } }
   } catch (e: any) {
     logger.warn({ orgId, err: e?.message ?? String(e) }, 'Legal mark: the mark could not be read')
     return { series: [], unreadable: e?.message ?? String(e) }

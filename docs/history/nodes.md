@@ -7,6 +7,28 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The numbering is not unlocked without the backup drive's numbers unasked (2026-12-31, FR-20.154, #1891)
+
+**The requirement (FR-20.154):** an administrator who records the last numbers on a server whose backup drive (`BACKUP_LOCAL_PATH`) is set, and
+whose last numbers there could not be read, is refused, and nothing is changed. Where the drive did not answer, the page says so and to try again in
+a minute. Where it is not there, or is still silent after that minute, the page says what is missing and that a number may be given twice, and
+the administrator goes on only by a yes of its own. The server checks the yes, and the audit entry keeps it with who gave it. A drive that answers by
+then counts, whatever was said. A server with no backup drive is asked nothing.
+
+- **Before**, the unlock went on without the drive's numbers and said nothing. After a system disk that was put back they are the only ones that know
+  what was issued since, so a number could be given twice. A share that is down did it, and a slow one (1.5 MB/s) in 6 of 29 looks during a copy.
+- What is told apart, by the error: a folder that is not there (`ENOENT`, `ENOTDIR`), one on the server's own disk (what an unplugged drive leaves on
+  Linux) and one with no numbers of this server are **missing**. No answer in ten seconds, a turn that a copy has and every other error are
+  **silent**. Measured on Windows: an absent drive letter `ENOENT` at once; a share that is down `EUNKNOWN` after 3 to 21 s.
+  On Ubuntu: a disk pulled out while mounted `EIO` at its numbers, one unmounted leaves the empty folder.
+- The silence is counted by every look, the minute's check too: a share that has been down all morning is offered at the first try, and still never by
+  the same click. One answer in between ends it.
+- Two administrators at once: the second is told that nothing waits. Before, both went through or one got a 500.
+- Only the unlock changed. The start's and the minute's check count a silent drive as not there and lock by the mark beside the database; the page's
+  numbers are shown without the drive's; a restore and the lock by hand read no mark; the console and the tray unlock nothing.
+- **Not seen:** a new drive at the same place, once the minute's check has written this server's numbers on it: they are then the ones of the disk
+  that was put back. The runbook's step stays: read the last printed documents.
+
 ## The way back and the settle asked on lgrai.app (2026-12-30, FR-20.153, B48 step 2, #1279)
 
 **The requirement (FR-20.153):** an administrator of an organization asks, on lgrai.app's Servers page, for the way back of the server that writes
