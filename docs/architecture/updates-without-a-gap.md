@@ -927,6 +927,20 @@ taken it up, with an audit entry of its own, and it ends by itself after 60 minu
 computer started again since. The helper asks the API for it by its name right before its mark, and one that ended is never marked. Once the server went back, the audit log of every organization on it says who asked, from which one and why. After a handover in reverse that was not made, a restart is
 offered at the first door alone.
 
+**At the third door** (built, FR-20.153) the yes is one record of the server's row at lgrai.app, with its audit entry there. It goes down the link
+at each connection and each look, until the server's word has ended it, and it carries its age by lgrai.app's own clock. At the server it becomes the
+one record of the second door, with an audit entry that names the person by what lgrai.app says of them, never as a user of the server. So the end,
+the taking back, the taking up and the helper are the second door's. It ends at lgrai.app after 60 minutes too, and each side remembers the names of
+those that ended. A server whose health says nothing of its way back does not know the message: nothing is asked of it, and the page names
+the command. **The settle** goes the same way under a word of its own (`settleAsk`), since a helper from before it reads the way back's word alone.
+The helper judges it under the update lock, and never makes a state that is missing for it. Once made, it is in the audit log of every
+organization on the server, as a way back is.
+
+Both kinds name how many ways back the server had told of (row 91). A way back that names no count is judged by its name and version alone:
+one of an lgrai.app from before the count, of an API from before it under a newer helper, or of any API under a helper from before it. Before
+each saying lgrai.app reads whether the person who asked still has the right; without it the ask ends, and one the server may have is taken
+back there first. What the server has begun is made.
+
 Each door first says what going back will do, and asks for a yes: from which version to which, how
 long since the confirmation, that nothing is restored and nothing written since is lost; or that it
 cannot be done, and why. The person gives a reason. The status, the audit log and the cloud's page

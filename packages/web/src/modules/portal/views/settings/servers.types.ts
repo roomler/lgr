@@ -1,5 +1,6 @@
 /** A shop server (master) of this org as `GET /org/:orgId/nodes` answers it (`node.controller.ts`): the Servers page's row. */
 import type { NodeAlarm } from 'ui-shared/composables/useNodeAlarms'
+import type { WayBack } from './way-back-card'
 
 export interface ServerRow {
   id: string
@@ -18,6 +19,8 @@ export interface ServerRow {
   relays?: { mail: boolean; mailChosen: boolean; documents: boolean; documentsChosen: boolean }
   /** FR-20.101 (P3-8): what the server's health and its mirror say needs a person (a mirror's lag: this org's only). */
   alarms?: NodeAlarm[]
+  /** FR-20.153: of the server that writes the organization alone. */
+  wayBack?: WayBack | null
   health?: {
     appVersion?: string
     diskFreeBytes?: number

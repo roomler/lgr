@@ -2871,6 +2871,9 @@
       },
       "field": {
         "askedBy": "Angefordert von",
+        "settled": "Endgültige Version",
+        "settleAsked": "Endgültig angefordert: Version",
+        "askedFrom": "Angefordert auf",
         "askedFromOrg": "Angefordert aus Organisation",
         "accountId": "Konto",
         "accountNumber": "Kontonummer",
@@ -7082,7 +7085,9 @@
       "supto_waiting": "SUPTO-Version {version} wartet auf ihre Anmeldung",
       "home_hold": "Angehaltene Organisationen: {n}",
       "address_conflict": "Ein anderer Rechner verwendet die LAN-Adresse dieses Servers",
-      "address_clone": "Wahrscheinlich eine Kopie dieses Servers: Ein anderer Rechner verwendet seine LAN-Adresse und gibt sich als dieser Server aus"
+      "address_clone": "Wahrscheinlich eine Kopie dieses Servers: Ein anderer Rechner verwendet seine LAN-Adresse und gibt sich als dieser Server aus",
+      "way_back": "Zurück auf Version {version}",
+      "way_back_failed": "Die Rückkehr zu Version {version} ist gescheitert: Der Server ist von selbst zurückgekehrt"
     },
     "address": {
       "title": "Adresse im Internet",
@@ -7336,6 +7341,29 @@
       "lastReturned": "Der Rückweg von {from} zu {to}, angefordert am {when}, ist gescheitert: Version {to} lief nicht, und der Server kehrte von selbst zu {from} zurück.",
       "lastUnknown": "Der Server hat den am {when} angeforderten Rückweg von {from} zu {to} begonnen, aber was daraus wurde, ist nicht festgehalten. Welche Version jetzt läuft, steht auf dieser Seite.",
       "lastNot": "Der am {when} angeforderte Rückweg wurde nicht gemacht. {why}",
+      "cloud": {
+        "title": "Version auf dem Server {name}",
+        "intro": "Auf diesem Server läuft Version {from}. Wenn seit dem Update im Verkauf etwas schiefgeht, kann der Server zu Version {to} zurückkehren. Ihr Ja erreicht den Server über seine Verbindung zu lgrai.app.",
+        "standsFor": "Die Anforderung gilt 60 Minuten. Sie können sie hier zurücknehmen, bis der Server begonnen hat. Ist der Server nicht verbunden, erhält er sie, sobald er sich verbindet; hat er nach 60 Minuten nicht begonnen, endet die Anforderung und nichts ändert sich.",
+        "notHeard": "Der Server hat noch nicht geantwortet: Er wird bei jeder Verbindung erneut gefragt.",
+        "waits": "Der Server hat die Anforderung und wartet. {why}",
+        "takingBack": "Die Anforderung wird zurückgenommen: Die Antwort des Servers steht noch aus.",
+        "settleAction": "Version {from} endgültig machen",
+        "settleTitle": "Version {from} endgültig machen?",
+        "settle1": "Das kann nicht rückgängig gemacht werden. Danach gibt es keinen Weg zurück zur Version davor: Der Server entfernt, was nur sie brauchte.",
+        "settle2": "Nichts hält an und nichts geht verloren. Die nächste neuere Version kann dann ohne die sieben Tage Wartezeit installiert werden.",
+        "settle3": "Tun Sie das nur, wenn das Geschäft mit Version {from} gut gearbeitet hat.",
+        "settleWhole": "Das gilt für alle Organisationen auf diesem Server.",
+        "settleConfirm": "Endgültig machen",
+        "settleAskedNow": "Es wurde angefordert, die Version endgültig zu machen",
+        "settleAsked": "Am {when} wurde angefordert, Version {from} endgültig zu machen. Der Server übernimmt es innerhalb von zwei Minuten, nachdem er es erhalten hat.",
+        "settleMade": "Version {from} ist auf Anforderung vom {when} endgültig: Von ihr gibt es keinen Weg zurück mehr.",
+        "settleUnknown": "Am {when} wurde angefordert, Version {from} endgültig zu machen; was daraus wurde, ist hier nicht bekannt. Wird der Rückweg noch angeboten, ist es nicht geschehen.",
+        "settleNot": "Version {from} wurde auf die Anforderung vom {when} nicht endgültig. {why}",
+        "lastMaybe": "Die Anforderung vom {when} für den Rückweg von {from} zu {to} ist beendet, aber der Server hat ihn davor vielleicht begonnen: Er hat noch nicht geantwortet und wird weiter gefragt, bis er es tut.",
+        "lastTook": "Der Server hat den am {when} angeforderten Rückweg von {from} zu {to} übernommen. Das Ergebnis ist noch nicht auf dieser Seite angekommen.",
+        "noRightUnheard": "Die Anforderung vom {when} wurde beendet, weil die Person, die sie gestellt hat, das Recht dazu nicht mehr hat. Der Server hat noch nicht bestätigt, dass er nicht begonnen hatte. Eine andere Person mit diesem Recht kann es sofort neu anfordern."
+      },
       "why": {
         "supervisor_silent": "LGR Server meldet sich nicht, daher kann der Rückweg hier nicht angefordert werden. Bitten Sie einen Administrator des Computers, dort „lgr-server update back“ auszuführen.",
         "at_the_server": "Das Programm dieses Servers ist älter als diese Schaltfläche. Ein Administrator des Computers kann dort „lgr-server update back“ ausführen.",
@@ -7360,7 +7388,12 @@
         "no_ask": "Diese Anforderung gilt nicht mehr. Sehen Sie sich die Seite noch einmal an.",
         "taken_up": "Der Server hat schon begonnen, die Anforderung kann nicht mehr zurückgenommen werden.",
         "reason_required": "Schreiben Sie, warum der Server zurückgeht.",
-        "elsewhere": "Die Organisation ist nicht auf diesem Server."
+        "elsewhere": "Die Organisation ist nicht auf diesem Server.",
+        "settling": "Auf lgrai.app wurde angefordert, die Version dieses Servers endgültig zu machen, und das steht noch aus. Der Server übernimmt es innerhalb von zwei Minuten: Sehen Sie danach wieder auf die Seite.",
+        "clone": "Zwei Rechner melden sich als dieser Server. Entscheiden Sie zuerst, welcher der echte ist.",
+        "went_back_since": "Der Server ist nach dieser Anforderung zur Version davor zurückgekehrt, deshalb wurde für sie nichts geändert. Sehen Sie nach, welche Version jetzt läuft, bevor Sie es erneut anfordern.",
+        "no_right": "Die Person, die es angefordert hat, hat das Recht dazu nicht mehr, deshalb wurde die Anforderung beendet. Es wurde nichts geändert. Eine andere Person mit diesem Recht kann es sofort neu anfordern.",
+        "taken": "Der Server hat es übernommen; das Ergebnis ist noch nicht auf dieser Seite angekommen."
       }
     },
     "oldCopy": {

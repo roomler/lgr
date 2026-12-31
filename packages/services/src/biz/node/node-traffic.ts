@@ -21,6 +21,8 @@ const FRAME_CARRIES: Readonly<Record<string, TrafficCarries>> = {
   hello: 'control',
   ping: 'control',
   health: 'control',
+  // FR-20.153: the server's word on an ask, by its name: a state and a code.
+  'server-ask-answer': 'control',
   'blob-sync': 'mirror',
   'blob-unavailable': 'mirror',
   page: 'mirror',

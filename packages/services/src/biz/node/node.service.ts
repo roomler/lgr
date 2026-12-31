@@ -651,6 +651,21 @@ function sanitizeUpdate(u: any, at: Date) {
 }
 
 /**
+ * FR-20.153: what a server says of its way back (`way_back_page.rs#said`), for its page here, the asks and the alarm. ⚠ Absent
+ * where the server says none: by that the page knows one that would not know the message.
+ */
+function sanitizeGoBack(g: any, at: Date) {
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return undefined
+  const code = (v: unknown) => (typeof v === 'string' && /^[a-z_]{1,40}$/.test(v) ? v : undefined)
+  return {
+    from: ver(g.from), to: ver(g.to), by: g.by === 'handover' ? 'handover' : 'restart', confirmedAt: when(g.confirmedAt, at), refused: code(g.refused), waysBack: num(g.waysBack, 1e6),
+    goingBack: g.goingBack && typeof g.goingBack === 'object' ? { left: ver(g.goingBack.left), to: ver(g.goingBack.to), at: when(g.goingBack.at, at) } : undefined,
+    returned: g.returned && typeof g.returned === 'object' ? { from: ver(g.returned.from), at: when(g.returned.at, at) } : undefined,
+    last: typeof g.last?.ask === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(g.last.ask) ? { ask: g.last.ask, at: when(g.last.at, at), code: code(g.last.code) ?? 'not_known' } : undefined,
+  }
+}
+
+/**
  * A master's `health` frame, as global keeps it: only the fields it knows, every string cut short and
  * every number bounded. ⚠ The frame comes from a machine global does not run, so nothing in it is
  * kept as given: an unbounded field there would be an unbounded write here.
@@ -688,6 +703,7 @@ export function sanitizeHealth(frame: any, at = new Date()): Record<string, unkn
       outboxQueued: num(frame?.api?.outboxQueued, 1e9),
     },
     update: sanitizeUpdate(frame?.update, at),
+    goBack: sanitizeGoBack(frame?.goBack, at),
     // #356/#380: another machine at its LAN address (an alarm), and #373: the night restart that
     // open tills keep out (an alarm after seven nights).
     address: sanitizeAddress(frame?.address, at),

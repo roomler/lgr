@@ -4,6 +4,7 @@ paths:
   - "packages/server/src/helper/page_ask.rs"
   - "packages/services/src/biz/node/way-back-ask.service.ts"
   - "packages/services/src/biz/node/supervisor-status.ts"
+  - "packages/services/src/biz/node/cloud-ask.service.ts"
   - "packages/web/src/modules/portal/views/settings/WayBackCard.vue"
   - "packages/web/src/modules/portal/views/settings/way-back-card.ts"
 ---
@@ -52,3 +53,32 @@ helper (`way_back_page.rs#wake_due`) → the helper marks it (`page_ask.rs#take`
 - ⚠ **The audit entry is in the ask's transaction** (`insertAuditEntries`): no ask without it, and one entry for two presses.
 - A new code, at the supervisor, the helper or the API, needs its words in four languages and its place in `way-back-card.ts#WHY`:
   `unit/way-back-card.test.ts` reads the codes out of the sources.
+
+## The way back and the settle asked on lgrai.app (B48 step 2, #1279, FR-20.153)
+
+The path: the yes on the Servers page (`ServerNode.serverAsk`, `cloud-ask.service.ts`) → `server-ask` down the interactive link (`uplink.ts#sayServerAsk`)
+→ the supervisor hands it to the API (`way_back_page.rs#from_the_cloud`) → the record of the server's own page (`way-back-ask.service.ts#cloudAsk`)
+→ the path above. The answer goes up as `server-ask-answer`.
+
+- ⚠ **One record at the server for all asks**, so the ends, the taking up and the helper are the page's. Never a second source for the helper.
+- ⚠ **The settle has its own word in the API's status (`settleAsk`)**, never `wayBackAsk`: a helper from before it would go back for it.
+- ⚠ **The age is lgrai.app's (`ageMs`)**, and each side writes down the names that ended (`value.ended`, `serverAsk.last`): never judge a copy by its age alone.
+- ⚠ **The person is words at the server** (`cloud`, the audit entry's `askedBy`), never a `userId`: the id is lgrai.app's.
+- ⚠ **Whether a server knows the message is told by `health.goBack`**, never by a list of versions.
+- ⚠ **A settle is judged by the helper under the update lock** (`page_ask.rs#judged`): the version, that its API serves, the count of ways back, then
+  `UpdateState::settle`. Never `helper.rs#settle_with`, which refuses while a helper runs and leads to `settle_missing`.
+- ⚠ **Nothing is taken from, or said to, a link with a clone alarm** (`isTrusted`; `suspended` in `uplink.rs`).
+- ⚠ **An ask that was said to the server ends here as `outcome_unknown`, never as `expired`** (`overBy`): it may have been begun, its answer lost with
+  the link. It is said on past its hour (`ageMs` of an hour at least, so nothing begins for it) until the server's word tells.
+- ⚠ **`keepWhatCame` writes the way back's entries for one asked on lgrai.app too, and a settle's own once it was made** (`settled_now`; `heard`: a name taken
+  with no word on it means "marked" of a way back alone). The ask's entry says `settleAsked`, never `settled`.
+- ⚠ **The end of an ask and its opening each look at the other in the write's own filter** (`write`, `end` in `cloudAsk`): the API may judge two copies
+  at once. A read before the write proves nothing; what it finds changed is judged again (`moved`).
+- ⚠ **The right of the person who asked is read live before each saying** (`cloud-ask.service.ts#current`, `holdsNow`, never the minute's memory). An ask
+  that was said is then kept in `serverAsk.withdrawn` and said with a taking back, before any other, until the server's word; never dropped.
+- ⚠ **The server's word is what came of an ask only in the state `taken`** (`cloudAskView`): "stands, taken_up" is of the moment. `may_have_begun` where the
+  server never said that it began.
+- ⚠ **The health and `wentBack` are one write** (`keepHealth`), on the health it was compared with: the change is seen once. It goes with the next version.
+- ⚠ **`waysBack` goes with both kinds, at each step** (frame, record, the API's word, `PageAsk`). Absent is an older side's, and is no refusal.
+- ⚠ **`way_back_page.rs#health` is the one maker of the health frame that is sent**: without `goBack` lgrai.app takes the server for an old one.
+- What is of the moment is in `PASSES`; a new code that is not there ends the ask.

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatDateTime } from 'ui-shared/format'
-import { wayBackBefore, wayBackSays, wayBackWhy, type WayBack } from '../../../web/src/modules/portal/views/settings/way-back-card'
+import { settleBefore, wayBackBefore, wayBackSays, wayBackWhy, type WayBack } from '../../../web/src/modules/portal/views/settings/way-back-card'
 
 const REPO = join(import.meta.dir, '../../../..')
 const LANGUAGES = ['en', 'bg', 'de', 'mk'] as const
@@ -38,19 +38,23 @@ function codes(): string[] {
     ...[...install.matchAll(/NotGoneBack::new\("(\w+)"/g)],
     ...[...read('packages/server/src/helper.rs').matchAll(/not_gone_back\("(\w+)"|NotGoneBack::new\("(\w+)"/g)],
     ...[...read('packages/server/src/way_back_page.rs').split('mod tests')[0]!.matchAll(/NotGoneBack::new\("(\w+)"|\{ "(\w+_\w+)" \}/g)],
-    ...[...read('packages/services/src/biz/node/way-back-ask.service.ts').matchAll(/return '(\w+_?\w+)'|why: '(?=taken_back)(\w+)'|WayBackError\(\d+, '(\w+)'/g)],
-  ].map(m => (m[1] ?? m[2] ?? m[3])!))]
+    ...[...read('packages/services/src/biz/node/way-back-ask.service.ts').matchAll(/return '(?!moved)(\w+_?\w+)'|why: '(?=taken_back)(\w+)'|WayBackError\(\d+, '(\w+)'/g)],
+    // FR-20.153: the settle's, and what lgrai.app and the server answer of its asks.
+    ...[...read('packages/server/src/helper/page_ask.rs').matchAll(/no\("(\w+)"/g)],
+    ...[...read('packages/services/src/biz/node/way-back-ask.service.ts').matchAll(/end\('(\w+)'\)/g)],
+    ...[...read('packages/services/src/biz/node/cloud-ask.service.ts').matchAll(/return '(?!global)(\w+)'|why: '(no_right)'|WayBackError\(\d+, '(\w+)'|\? '(expired|clock_changed)'/g)],
+  ].map(m => (m[1] ?? m[2] ?? m[3] ?? m[4])!))]
 }
 
 describe('the way back on the server\'s status page (FR-20.152)', () => {
   it('has words for every code, in each language', () => {
     const all = codes()
-    for (const known of ['settled', 'watched', 'under_way', 'other_version', 'in_flight', 'cannot_read', 'not_whole', 'state_missing', 'till_turn', 'updating', 'supervisor_silent', 'elsewhere', 'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up']) expect(all).toContain(known)
+    for (const known of ['settled', 'watched', 'under_way', 'other_version', 'in_flight', 'cannot_read', 'not_whole', 'state_missing', 'till_turn', 'updating', 'supervisor_silent', 'elsewhere', 'expired', 'clock_changed', 'taken_back', 'no_ask', 'taken_up', 'settling', 'went_back_since', 'clone', 'taken', 'no_right']) expect(all).toContain(known)
     for (const locale of LANGUAGES) {
       const t = wordsOf(locale)
       const unknown = wayBackWhy('no_such_code', t)
       expect(wayBackWhy(null, t)).toBe(unknown)
-      for (const code of [...all, 'not_made'].filter(c => c !== 'not_known')) expect([code, wayBackWhy(code, t) === unknown]).toEqual([code, false])
+      for (const code of [...all, 'not_made'].filter(c => !['not_known', 'outcome_unknown', 'marked', 'may_have_begun', 'no_right_unheard'].includes(c))) expect([code, wayBackWhy(code, t) === unknown]).toEqual([code, false])
     }
   })
 
@@ -102,6 +106,37 @@ describe('the way back on the server\'s status page (FR-20.152)', () => {
       const handover = wayBackBefore({ ...OPEN, by: 'handover' }, t)
       expect([handover.includes(t('serverStatus.wayBack.gapHandover')), handover.includes(t('serverStatus.wayBack.gapRestart'))]).toEqual([true, false])
       expect(handover[0]).toBe(t('serverStatus.wayBack.nothingLost'))
+    }
+  })
+
+  // FR-20.153: the same card on lgrai.app's page of the server.
+  it('says on lgrai.app whether the server has the ask, and offers the settle only where one can be asked', () => {
+    const cloud = { ...OPEN, settleRefused: null }
+    for (const locale of LANGUAGES) {
+      const t = wordsOf(locale)
+      expect(wayBackSays(cloud, t)).toMatchObject({ can: true, settle: true, intro: t('serverStatus.wayBack.cloud.intro', { from: '0.1.20', to: '0.1.19' }) })
+      expect([wayBackSays(OPEN, t).settle, wayBackSays({ ...cloud, settleRefused: 'not_confirmed' }, t).settle]).toEqual([false, false])
+      expect(wayBackBefore(cloud, t)).toContain(t('serverStatus.wayBack.cloud.standsFor'))
+      expect(settleBefore(cloud, t)[0]).toBe(t('serverStatus.wayBack.cloud.settle1'))
+      // Nothing goes back with it.
+      expect(settleBefore(cloud, t)).not.toContain(t('serverStatus.wayBack.whole'))
+      const heard = (over: object) => wayBackSays({ ...cloud, asked: { ...STANDS, ...over } }, t)
+      expect(heard({ heard: null }).heard).toBe(t('serverStatus.wayBack.cloud.notHeard'))
+      expect(heard({ heard: { state: 'waits', code: 'till_turn' } }).heard).toContain(t('serverStatus.wayBack.why.till_turn'))
+      expect(heard({ heard: { state: 'stands', code: null }, takingBack: true })).toMatchObject({ heard: t('serverStatus.wayBack.cloud.takingBack'), takeBack: null })
+      expect(wayBackSays({ ...OPEN, asked: STANDS }, t).heard).toBe('')
+      const settled = (code: string) => wayBackSays({ ...cloud, last: { ...ASKED, kind: 'settle', at: null, code } }, t)
+      expect([settled('settled_now').cameBad, settled('went_back_since').cameBad]).toEqual([false, true])
+      expect(settled('outcome_unknown').came).toBe(t('serverStatus.wayBack.cloud.settleUnknown', { from: '0.1.20', when: formatDateTime(ASKED.askedAt) }))
+      // The way back's own words: never "was not made", nor "nothing was changed", of one that may have been made.
+      const back = (code: string) => wayBackSays({ ...cloud, last: { ...ASKED, kind: 'way-back', at: null, code } }, t).came
+      const v = { from: '0.1.20', to: '0.1.19', when: formatDateTime(ASKED.askedAt) }
+      expect([back('may_have_begun'), back('taken'), back('no_right_unheard'), settled('no_right_unheard').came]).toEqual([
+        t('serverStatus.wayBack.cloud.lastMaybe', v), t('serverStatus.wayBack.cloud.lastTook', v), t('serverStatus.wayBack.cloud.noRightUnheard', v), t('serverStatus.wayBack.cloud.noRightUnheard', v),
+      ])
+      expect(settled('may_have_begun').came).toBe(settled('outcome_unknown').came)
+      expect(back('no_right')).toContain(t('serverStatus.wayBack.why.no_right'))
+      expect(settled('went_back_since').came).toContain(t('serverStatus.wayBack.why.went_back_since'))
     }
   })
 })

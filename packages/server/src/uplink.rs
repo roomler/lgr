@@ -47,6 +47,9 @@ pub type HealthFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = serde_json::Valu
 /// What is done with a licence global sends (a JWS): verified and kept (`licence::keep`).
 pub type LicenceFn = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// FR-20.153: an ask lgrai.app says of this server (`server-ask`), and the API's answer to it, if it gave one.
+pub type AskFn = Arc<dyn Fn(serde_json::Value) -> Pin<Box<dyn Future<Output = Option<serde_json::Value>> + Send>> + Send + Sync>;
+
 /// What a session calls out to.
 #[derive(Clone, Default)]
 pub struct Hooks {
@@ -59,6 +62,8 @@ pub struct Hooks {
     pub pacer: Option<Arc<crate::pacing::Pacer>>,
     /// FR-20.73 (P3-4c): only on the interactive channel, the API the tunnel's streams go to.
     pub tunnel: Option<Arc<crate::ingress::Upstream>>,
+    /// FR-20.153: only on the interactive channel.
+    pub ask: Option<AskFn>,
     /// FR-20.18: `state/setup-complete`, without which the tunnel carries nothing.
     pub setup_marker: Option<std::path::PathBuf>,
 }
@@ -76,6 +81,7 @@ struct Wants {
     pages: Option<Arc<dyn crate::replication::PageSource>>,
     pacer: Option<Arc<crate::pacing::Pacer>>,
     tunnel: Option<Arc<crate::ingress::Upstream>>,
+    ask: Option<AskFn>,
 }
 
 /// The pump of one session: it ends with the session, at whichever of its returns.
@@ -215,6 +221,9 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
         "database": database_of(&status["database"]),
         // FR-20.140: the errors among the answers since a handover, beside those of the version before. Null with none.
         "errorAnswers": status["errorAnswers"],
+        // FR-20.153: the way back, for lgrai.app's page of the server and its alarm. By its presence lgrai.app knows a server
+        // that takes an ask. Without the names of the asks taken: each is answered by itself.
+        "goBack": go_back_of(&status["goBack"]),
     });
     if let Some(lan) = lan.filter(|l| l["url"].is_string() && l["caFingerprint"].is_string()) {
         frame["lan"] = serde_json::json!({ "url": lan["url"], "caFingerprint": lan["caFingerprint"] });
@@ -313,6 +322,15 @@ fn address_of(check: &serde_json::Value) -> serde_json::Value {
         serde_json::Value::Null
     };
     serde_json::json!({ "on": check["on"], "reason": check["reason"], "conflict": conflict })
+}
+
+/// What the health frame says of the way back (`way_back_page.rs#said`), which names no person.
+fn go_back_of(g: &serde_json::Value) -> serde_json::Value {
+    let mut g = g.clone();
+    if let Some(o) = g.as_object_mut() {
+        o.remove("asksTaken");
+    }
+    g
 }
 
 /// What the health frame says of the night restart: only while something waits for it, and without
@@ -424,6 +442,10 @@ where
         _ => None,
     };
 
+    // FR-20.153: what the API says of an ask, on its way up. One at a time: lgrai.app says an ask again until it is over.
+    let (said_tx, mut said_rx) = tokio::sync::mpsc::channel::<Option<serde_json::Value>>(1);
+    let mut asking: Option<AbortOnDrop> = None;
+
     // FR-20.52: the interactive socket times its pings for the bulk socket's pacer. Numbered, so a
     // late pong is still timed for its own ping (a global that does not echo the number: only a
     // ping alone in flight is timed).
@@ -476,6 +498,14 @@ where
                 }
                 patch(status, ch, "lastHealthAt", now_iso().into());
             }
+            Some(said) = said_rx.recv() => {
+                asking = None;
+                if let Some(said) = said {
+                    if let Err(e) = ws.send(Message::text(said.to_string())).await {
+                        return Ended::Closed(format!("the answer to an ask was not sent: {e}"));
+                    }
+                }
+            }
             Some(frame) = tun_rx.recv(), if tunnel.is_some() => {
                 if let Err(e) = ws.send(frame).await {
                     return Ended::Closed(format!("a tunnel frame was not sent: {e}"));
@@ -521,6 +551,7 @@ where
                             }
                             Some("clone-alarm") => {
                                 patch(status, ch, "suspended", true.into());
+                                suspended = true;
                                 // Global carries nothing more for a socket it does not trust.
                                 tunnel = None;
                                 tracing::error!(ch, "CLONE ALARM: another machine is connected as this server; global trusts neither until an administrator registers the real one again");
@@ -534,6 +565,15 @@ where
                             Some("entitlements") => {
                                 if let (Some(jws), Some(keep)) = (v["jws"].as_str(), &hooks.licence) {
                                     keep(jws);
+                                }
+                            }
+                            Some("server-ask") => {
+                                // ⚠ Never from a link lgrai.app does not trust: two machines answer as this server.
+                                if let (Some(ask), None, false) = (&hooks.ask, &asking, suspended) {
+                                    let (answer, tx) = (ask(v), said_tx.clone());
+                                    asking = Some(AbortOnDrop(tokio::spawn(async move {
+                                        let _ = tx.send(answer.await).await;
+                                    })));
                                 }
                             }
                             Some("page-ack" | "page-refused" | "page-error" | "blob-want" | "blob-ack" | "blob-refused" | "blob-error") => {
@@ -585,6 +625,7 @@ async fn once(registrar: &Registrar, reg: &register::Registration, ch: &str, boo
         pages: wants.pages.map(|source| PagesHook { source, node_id: reg.node_id.clone() }),
         pacer: wants.pacer,
         tunnel: wants.tunnel,
+        ask: wants.ask,
         setup_marker: Some(registrar.data.join("state").join("setup-complete")),
     };
     Ok(session(&url, stream, hello, ch, timing, status, hooks).await)
@@ -604,8 +645,8 @@ fn licence_hook(data: std::path::PathBuf, node: String) -> LicenceFn {
 /// channel, `pages` only on the bulk one; `pacer` on both (the interactive one feeds it, the bulk one
 /// is paced by it).
 #[allow(clippy::too_many_arguments)]
-pub async fn run(registrar: Arc<Registrar>, ch: &'static str, boot_nonce: String, status: Status, timing: Timing, health: Option<HealthFn>, pages: Option<Arc<dyn crate::replication::PageSource>>, pacer: Option<Arc<crate::pacing::Pacer>>, tunnel: Option<Arc<crate::ingress::Upstream>>) {
-    let wants = Wants { health, pages, pacer, tunnel };
+pub async fn run(registrar: Arc<Registrar>, ch: &'static str, boot_nonce: String, status: Status, timing: Timing, health: Option<HealthFn>, pages: Option<Arc<dyn crate::replication::PageSource>>, pacer: Option<Arc<crate::pacing::Pacer>>, tunnel: Option<Arc<crate::ingress::Upstream>>, ask: Option<AskFn>) {
+    let wants = Wants { health, pages, pacer, tunnel, ask };
     let mut attempt: u32 = 0;
     // The registration a 4403 ended: the uplink waits for a newer one.
     let mut revoked: Option<i64> = None;
@@ -747,6 +788,36 @@ mod tests {
         assert!(s["interactive"]["lastPongAt"].is_string(), "{s}");
         let heard = server.await.unwrap();
         assert!(heard.iter().any(|h| h.contains("\"ping\"")), "{heard:?}");
+    }
+
+    /// FR-20.153: an ask is handed to the API and its answer goes up; never from a link that a clone alarm stands on.
+    #[tokio::test]
+    async fn an_ask_of_lgrai_app_is_answered_up_the_link_unless_the_link_is_not_trusted() {
+        for (suspended, answered) in [(false, true), (true, false)] {
+            let script: fn(serde_json::Value) -> Vec<Option<Message>> = if suspended {
+                |_| vec![Some(Message::text(r#"{"t":"welcome","suspended":true,"orgs":[]}"#)), Some(Message::text(r#"{"t":"server-ask","ask":"ask-one-1"}"#)), None, None, Some(Message::Close(None))]
+            } else {
+                |_| vec![Some(welcome()), Some(Message::text(r#"{"t":"server-ask","ask":"ask-one-1"}"#)), None, None, Some(Message::Close(None))]
+            };
+            let (url, server) = fake_global(script).await;
+            let asked = Arc::new(Mutex::new(vec![]));
+            let hooks = Hooks {
+                ask: Some({
+                    let asked = asked.clone();
+                    Arc::new(move |frame: serde_json::Value| {
+                        asked.lock().unwrap().push(frame["ask"].clone());
+                        Box::pin(async { Some(serde_json::json!({ "t": "server-ask-answer", "ask": "ask-one-1", "state": "stands" })) })
+                    })
+                }),
+                ..Default::default()
+            };
+            let addr = url.trim_start_matches("ws://").split('/').next().unwrap().to_string();
+            let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let status: Status = Arc::new(Mutex::new(serde_json::json!({})));
+            session(&url, tcp, hello(), "interactive", quick(), &status, hooks).await;
+            let heard = server.await.unwrap();
+            assert_eq!((heard.iter().any(|h| h.contains("server-ask-answer")), asked.lock().unwrap().len()), (answered, usize::from(answered)), "{heard:?}");
+        }
     }
 
     #[tokio::test]
@@ -949,6 +1020,9 @@ mod tests {
         let status = serde_json::json!({ "update": { "state": "deferred", "running": "0.1.913", "available": "0.1.914", "reason": "the way back to 0.1.912 stays open until 2026-12-07: `lgr-server update settle` ends it sooner", "wayBack": way_back } });
         let frame = health_frame(&status, Machine::default(), None);
         assert_eq!(frame["update"]["wayBack"], way_back);
+        // FR-20.153: the way back as the status file says it, without the names of the asks; and null where there is none.
+        let back = health_frame(&serde_json::json!({ "goBack": { "from": "0.1.913", "waysBack": 1, "asksTaken": ["ask-one-1"] } }), Machine::default(), None);
+        assert_eq!((back["goBack"].clone(), frame["goBack"].is_null()), (serde_json::json!({ "from": "0.1.913", "waysBack": 1 }), true));
         assert!(frame["update"]["reason"].as_str().unwrap().contains("until 2026-12-07"));
     }
 

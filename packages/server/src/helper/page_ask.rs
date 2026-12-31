@@ -17,6 +17,36 @@ pub struct PageAsk {
     pub from: String,
     pub by: String,
     pub reason: String,
+    /// FR-20.153: asked on lgrai.app's page of the server, and said down the link.
+    pub cloud: bool,
+    /// The ways back made before it was asked (row 91). `None`: an API from before it said so, whose ask is judged by its name and
+    /// version alone.
+    pub ways_back: Option<u64>,
+}
+
+/// FR-20.153: a settle asked on lgrai.app, as the API says it (`settleAsk`). ⚠ A word of its own: a helper from before it reads
+/// `wayBackAsk` alone, and would go back for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettleAsk {
+    pub ask: String,
+    pub version: String,
+    /// The ways back lgrai.app had been told of when it was asked.
+    pub ways_back: u64,
+    pub by: String,
+}
+
+impl SettleAsk {
+    pub fn of(api: &serde_json::Value) -> Option<SettleAsk> {
+        let a = &api["settleAsk"];
+        let ask = a["ask"].as_str().filter(|n| named(n))?;
+        let version = a["version"].as_str().filter(|v| crate::version::parse(v).is_some())?;
+        Some(SettleAsk { ask: ask.into(), version: version.into(), ways_back: a["waysBack"].as_u64()?, by: line(&a["by"], 80) })
+    }
+}
+
+/// The name of the ask that stands, of either kind: what the helper is woken for.
+pub fn name_of(api: &serde_json::Value) -> Option<String> {
+    PageAsk::of(api).map(|a| a.ask).or_else(|| SettleAsk::of(api).map(|a| a.ask))
 }
 
 /// Words of a person, for the update state and the log: one line, and not a long one.
@@ -66,7 +96,7 @@ impl PageAsk {
         let a = &api["wayBackAsk"];
         let ask = a["ask"].as_str().filter(|n| named(n))?;
         let from = a["from"].as_str().filter(|v| crate::version::parse(v).is_some())?;
-        Some(PageAsk { ask: ask.into(), from: from.into(), by: line(&a["by"], 80), reason: line(&a["reason"], 200) })
+        Some(PageAsk { ask: ask.into(), from: from.into(), by: line(&a["by"], 80), reason: line(&a["reason"], 200), cloud: a["cloud"] == true, ways_back: a["waysBack"].as_u64() })
     }
 }
 
@@ -75,10 +105,55 @@ impl PageAsk {
 pub(super) fn take(root: &Root, world: &dyn World) -> bool {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
     let mut wait = || wait_for_quiet(&mut || ask_in_flight(&rt), &mut Wall(Instant::now()), PERSON_WAITS, &|| STOP.load(Ordering::SeqCst));
-    take_with(root, world, &mut wait, install::now_secs()).unwrap_or_else(|e| {
+    let waits = take_with(root, world, &mut wait, install::now_secs()).unwrap_or_else(|e| {
         tracing::warn!(error = %format!("{e:#}"), "the way back asked on the server's page could not be taken now: it stands, and is tried again");
         true
-    })
+    });
+    settle_with(root, world, SETTLE_PATIENCE, install::now_secs()).unwrap_or_else(|e| {
+        tracing::warn!(error = %format!("{e:#}"), "the settle asked on lgrai.app could not be taken now: it stands, and is tried again");
+        true
+    }) || waits
+}
+
+/// FR-20.153: the settle asked on lgrai.app, judged under the update lock by the state as it is then: for the version that runs
+/// and serves, confirmed, with no way back recorded since it was asked (row 91). ⚠ Never on a missing state: `settle_missing` is
+/// for a person at the machine. True: something of the moment holds it, and it stands.
+pub(super) fn settle_with(root: &Root, world: &dyn World, patience: Duration, now: i64) -> Result<bool> {
+    let says = world.says();
+    let Some(asked) = SettleAsk::of(&says["api"]) else { return Ok(false) };
+    if UpdateState::load(root).map_or(true, |s| s.asks_taken.contains(&asked.ask)) {
+        return Ok(false);
+    }
+    let _lock = Lock::take_within(root, patience)?.context("another update is in progress")?;
+    let state = UpdateState::load(root)?;
+    let by = format!("cloud:{}", asked.by);
+    let (settled, code, said) = match judged(&state, &asked, says["apiVersion"].as_str(), now, &by) {
+        Ok(settled) => (settled, install::ASK_SETTLED, String::new()),
+        Err(why) => (state, why.code, why.said),
+    };
+    if code == install::ASK_SETTLED && !stands(world, Some(&asked.ask))? {
+        return Ok(false);
+    }
+    tracing::warn!(ask = %asked.ask, version = %asked.version, by = %by, code, why = %said, "the settle asked on lgrai.app is taken");
+    settled.ask_answered(&asked.ask, now, code, said).save(root)?;
+    Ok(false)
+}
+
+fn judged(state: &UpdateState, asked: &SettleAsk, serves: Option<&str>, now: i64, by: &str) -> std::result::Result<UpdateState, install::NotGoneBack> {
+    let no = |code, said: String| Err(install::NotGoneBack::new(code, said));
+    if asked.version != state.current || serves != Some(state.current.as_str()) {
+        return no("other_version", format!("the settle is for {}, the state names {} and {} serves", asked.version, state.current, serves.unwrap_or("none")));
+    }
+    if asked.ways_back != u64::from(state.ways_back) {
+        return no("went_back_since", format!("the settle was asked after {} ways back, and the state counts {}", asked.ways_back, state.ways_back));
+    }
+    let mut s = state.clone();
+    match s.settle(now, by) {
+        Ok(install::Settle::Now) => Ok(s),
+        Ok(install::Settle::Already) => no("settled", format!("{} is settled already", s.current)),
+        Err(why) if s.going_back.is_some() => no("under_way", why),
+        Err(why) => no("not_confirmed", why),
+    }
 }
 
 pub(super) fn take_with(root: &Root, world: &dyn World, wait: &mut dyn FnMut() -> Quiet, now: i64) -> Result<bool> {
@@ -98,6 +173,10 @@ pub(super) fn take_with(root: &Root, world: &dyn World, wait: &mut dyn FnMut() -
     if let Err(why) = state.ask_verdict(&asked.ask, &asked.from) {
         return refuse(root, &asked, now, &why);
     }
+    // One made since it was asked, and returned from: the version it names runs again, and the ask is of before.
+    if let Some(told) = asked.ways_back.filter(|n| *n != u64::from(state.ways_back)) {
+        return refuse(root, &asked, now, &install::NotGoneBack::new("went_back_since", format!("the way back was asked after {told} ways back, and the state counts {}", state.ways_back)));
+    }
     // A till that began its install since the page was asked: its check would meet a server that is away.
     if a_till_is_in_its_turn(&says["api"]) {
         return Ok(true);
@@ -109,7 +188,7 @@ pub(super) fn take_with(root: &Root, world: &dyn World, wait: &mut dyn FnMut() -
         questions += 1;
         questions == 1
     };
-    let by = format!("page:{}", asked.by);
+    let by = format!("{}:{}", if asked.cloud { "cloud" } else { "page" }, asked.by);
     let made = back_with(root, world, BackAsked { by: &by, reason: &asked.reason, now, yes: &mut yes, wait, patience: SETTLE_PATIENCE, restarts: true, ask: Some(&asked.ask) });
     match made {
         Ok(Some(_)) => Ok(false),

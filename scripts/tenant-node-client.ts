@@ -113,6 +113,7 @@ export const NOT_ASKED: Readonly<Record<string, string>> = {
   'idp-redeem': 'a code is made by a person signing in, not by a node request',
   'reconcile-asked': 'no reconcile of b is asked for in the lane; `integration/mirror-files.flow.test.ts` reads the list as another node',
   'credentials-up': 'B39: a PIN sent up for b is refused item by item in a 200 (`org_not_on_node`), which no status says; `integration/onprem-credentials.flow.test.ts` sends one as another node',
+  'server-ask-answer': 'names no org, and no frame answers it: a node\'s answer changes its own row alone; `integration/cloud-ask.flow.test.ts` answers for another node\'s ask',
   'credential-seal': 'names no org: the seal key the cloud signs is the same for every org of a node',
   'blob-unavailable': 'no file of b waits on the mirror in the lane, and no frame answers it',
   // What names no org, or is no request of a node that is registered:
