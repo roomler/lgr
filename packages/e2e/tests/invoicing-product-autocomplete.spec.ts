@@ -101,7 +101,7 @@ test.describe('Invoicing Product Autocomplete', () => {
     // A page load leaves the form under Pending changes.
     await page.reload()
     await page.goto('/invoicing/invoices')
-    await restoreEntry(page, /EUR/)
+    await restoreEntry(page, WORD) // an entry shows its number, its party and its first article (#1801)
     await expect(page).toHaveURL(/\/invoicing\/invoices\/new/, { timeout: 15000 })
     await page.waitForLoadState('networkidle')
     await expect(row.getByTestId('price-combobox')).toContainText('123.4500')
