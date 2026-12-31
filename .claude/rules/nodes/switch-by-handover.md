@@ -134,5 +134,8 @@ The restart that follows (FR-20.146: when, `restart_that_follows.rs`; made, `hel
 - ⚠ **The night's restart asks the helper, never in place** (`night_restart.rs#Decision::AskTheHelper`), at its own gate, once a night.
 - **The supervisor's own way back** (row 72) is marked at first sight and made at the gate. No way back leaves that state yet
   (`by_handover.rs#back` refuses), so it is held by tests alone.
+- ⚠ **A process is its id and when it began** (`birth.rs#Process`, FR-20.156), never the id alone: Windows gives an id out again within seconds.
+  ⚠ A start that cannot be read is "the same", as before, or a service that hangs would never be ended.
+- ⚠ **`SupervisorRun.born` is never put into `started`**: on Linux a supervisor starts anew in its own process, a later run with the same start.
 - ⚠ A test tells a new start of the API by the count of its starts, never by another process id: Windows gives an ended
   process's id to the next (#1904).

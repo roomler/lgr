@@ -636,6 +636,7 @@ run, a restore, an upload and `lgr-server backup now` too), the one taken before
 than its 5 s, and would call the handover off, and a restart's stop cuts it. The helper is woken at the first look after it, not an hour
 after the wake that met it. One that began before the window before did holds nothing any more (row 60), in the drain neither. A window in which a try was called off, by whatever was at work,
 counts toward the alarm as one kept shut does. After two nights that a backup held, one is waited for half an hour at most (FR-20.151, #1883).
+One that died with its API is not one that ended, though the next API has its process id (FR-20.156, #1911).
 
 FR-20.20 says an update installs "never while a POS session is open", and that a switch is "a
 pointer change and a service restart". A handover keeps both for the restart and changes both for
