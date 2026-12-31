@@ -116,6 +116,26 @@ describe('the draft entry of received goods deleted by hand (#1885)', () => {
   }, 120_000)
 })
 
+it('⚠ out of the books, corrected with part sold and nothing beside it: what the shelf did not take is still kept (#1885)', async () => {
+  for (const kind of KINDS) {
+    const w = await stockBooks(app, { autoPost: false })
+    const r = await receive(w, kind, one(100, 3))
+    await settle(w)
+    await issue(w, false, one(40, 9))
+    await settle(w)
+    await deleteEntry(w)
+    ok(await r.correct(one(100, 1)))
+    const again = (await entries(w)).find(e => e.heldBack)
+    expect(await deleteDraftEntry(w.orgId, String(again._id))).toBe(true)
+    ok(await r.correct(one(100, 2)))
+    await receive(w, 'bill', one(60, 2))
+    ok(await r.undo())
+    const [books, goods] = await both(w)
+    expect([kind, books]).toEqual([kind, goods])
+    await clean()
+  }
+})
+
 describe('goods whose entry is still owed (#1885)', () => {
   it('⚠ corrected, then taken back: every entry has its line in the audit log, once', async () => {
     for (const kind of KINDS) {
