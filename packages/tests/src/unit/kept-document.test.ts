@@ -152,6 +152,9 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
     await pick(f, 'inv1')
     f.form.lines[1].quantity = 1
     f.form.lines.push({ ...line('own', 4, 9) })
+    const { snackbar, hideSnackbar } = useSnackbar()
+    snackbar.queue.length = 0 // an error another file left there
+    hideSnackbar()
     await pick(f, 'inv2')
     expect(f.lines()).toEqual([['z', 7, 3], ['b', 1, 5], ['own', 4, 9]])
     expect(f.said()).toBe('Lines you entered or changed stay on the document: 2. Check them.')
