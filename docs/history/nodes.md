@@ -25,8 +25,9 @@ whether it was away meanwhile. The yes is always offered, and the drive's number
 - A damaged copy on the drive is kept aside under a dated name, as the one beside the database is. Where that fails it is not written over.
 - The page shows when each number of the server's mark was noted.
 - **What cannot be told:** an older copy (a rotated drive, one that was full for days) that is still above the database that went back. It cannot know that
-  more was issued after it, nor can the server; nothing is asked, and only the date beside the number shows it. The runbook's step stays: read the last
-  printed documents.
+  more was issued after it, nor can the server; nothing is asked, and only the date beside the number shows it. Nor a disk that is put back a second time, to a still earlier state: the first
+  start wrote its numbers on a new drive, and they are now higher and from before this start. Nor a new year's series the drive never held, which has
+  no date either. Both are older than this change (its review, 427 random histories). The runbook's step stays: read the last printed documents.
 
 ## The numbering is not unlocked without the backup drive's numbers unasked (2026-12-31, FR-20.154, #1891)
 

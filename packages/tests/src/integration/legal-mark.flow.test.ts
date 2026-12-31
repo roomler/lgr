@@ -525,6 +525,8 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
   async function wentBack() {
     plugDrive()
     const s = await homeHere()
+    // A second series that stands still, as most of a shop's do: it is equal on the drive and in the database, and says nothing.
+    await Sequence.collection.insertOne({ orgId: s.oid, prefix: 'CASH_SALE', year, lastNumber: 40 } as any)
     expect(await legalMarkTick()).toBe(0)
     const atImage = readFileSync(legalMarkFile()!, 'utf8')
     await issue(s.orgId, 5)
@@ -745,7 +747,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
   it('nor does an older copy that this start brought up, once the database is put back below it', async () => {
     const s = await wentBack()
     const c = read(driveCopy())
-    c.orgs[s.orgId][SALES] = { last: 110, at: '2026-11-01T08:00:00.000Z' }
+    c.orgs[s.orgId] = { [SALES]: { last: 110, at: '2026-11-01T08:00:00.000Z' }, [`CASH_SALE|${year}`]: { last: 40, at: '2026-10-20T08:00:00.000Z' } }
     told(c)
     expect(await legalMarkTick()).toBe(0)
     await putBack(s.oid, 118)
@@ -798,6 +800,19 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     rmSync(join(drive, 'LGR'), { recursive: true })
     await legalMarkTick(day(9))
     expect([keptOf(s), await frozen(s.oid), await getNextNumber(s.orgId, 'SALES_DOC')]).toEqual([{ begun: day(9).toISOString() }, undefined, `SALES_DOC-${year}-00126`])
+  }, 60_000)
+
+  it('a series that began while the drive was away was missed by it, as a higher number is', async () => {
+    plugDrive()
+    const s = await homeHere()
+    const day = (n: number) => new Date(`2026-12-0${n}T08:00:00.000Z`)
+    await legalMarkTick(day(1))
+    renameSync(drive, `${drive}-away`)
+    await getNextNumber(s.orgId, 'CASH_SALE')
+    await legalMarkTick(day(2))
+    renameSync(`${drive}-away`, drive)
+    await legalMarkTick(day(3))
+    expect([keptOf(s), markOf(driveCopy(), s.orgId, `CASH_SALE|${year}`)]).toEqual([{ begun: day(1).toISOString(), until: day(1).toISOString(), again: day(3).toISOString() }, 1])
   }, 60_000)
 
   it('a copy that an older server wrote says nothing of when: its numbers count, and it is begun as this one first sees it', async () => {

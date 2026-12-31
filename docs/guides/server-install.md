@@ -754,6 +754,13 @@ drive, one that was away or full for a time, or one whose copy was damaged. It s
 the numbers. Beside each number you see when it was noted: if you change backup drives in turn, and that date is
 older than your last sales, the numbers after it are only on paper.
 
+Two cases the server cannot see, so read the last printed documents each time you put a disk back:
+
+- **The disk is put back a second time**, to a still earlier state. The drive's copy may then hold the numbers of
+  the first time, and the page asks nothing.
+- **A new year began** after the drive's copy was last written. The new year's series is not on the drive, so its
+  row shows no number from it.
+
 ## After a crash or a power cut
 
 A server that stops cleanly (`lgr-server stop`, an update, a shutdown) hands its background jobs to
