@@ -3,6 +3,7 @@ import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteL
 import { usePendingChangesStore } from '../stores/pending-changes.store'
 import type { PendingChangeEntry } from '../stores/pending-changes.types'
 import { registerOpenForm, registerUnsavedCheck } from '../session/switch-guards'
+import { askedToLeave, leaveAnswered, leftFirst, pressWaits } from './leave-first'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 import { RECORD_LOAD_PENDING } from './record-load'
 import { KEPT_RECORD, changedSince, recordDifferences, shapeOf, stampOf, type HeldAs, type HowKept, type MadeOn, type RecordDifference, type Shape } from './kept-record'
@@ -319,6 +320,8 @@ export function usePendingChanges(config: PendingChangesConfig) {
     snapshot()
     readTaken()
     recordLoaded()
+    // #1898: stored while the person was asked about leaving it: there is nothing left to ask.
+    if (asking) store.resolveLeaveDecision('ok')
   }
 
   /** What the form shows now is what is stored (it was just read again); an edit from here is unsaved. */
@@ -442,8 +445,12 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // to capture. The capture itself always runs — we never silently drop changes.
   // An entry the move itself opens (`?restore=`) stays beside what is captured (#1793).
   // #1801: when the panel is full, or the browser stores no more, it is always asked, and the entries that go are named.
+  // #1898: a new record whose Save waits is asked about and kept too, though nobody typed in it (one opened from an article).
+  let asking = false
+  let left = false
+  const unstored = () => isDirty() || (!config.isEdit() && pressWaits())
   async function askOrKeep(to: { query: { restore?: unknown } }): Promise<false | undefined> {
-    if (!isDirty()) return
+    if (!unstored()) return
     const beside = String(to.query.restore || '')
     const own = restoredEntryId === beside ? null : restoredEntryId
     const going: PendingChangeEntry[] = []
@@ -457,13 +464,24 @@ export function usePendingChanges(config: PendingChangesConfig) {
     while (!lost && store.isFull([own, ...giveUp()])) lost = !makeRoom()
     for (;;) {
       if (going.length || lost || !store.isDialogAcknowledged()) {
-        const decision = await store.requestLeaveDecision({ going: [...going], lost })
+        asking = true
+        const decision = await askedToLeave(store.requestLeaveDecision({ going: [...going], lost })).finally(() => { asking = false })
         if (decision === 'cancel') return false
         if (decision === 'ack') store.acknowledgeDialog()
+        if (!unstored()) return // stored meanwhile: kept as well, it could be stored a second time
       }
-      if (lost || keep({ beside, giveUp: giveUp() })) return
+      if (lost || keep({ beside, giveUp: giveUp() })) {
+        left = true
+        const ended = router.afterEach((_to, _from, failure) => { ended(); if (failure) left = false })
+        return leftFirst(!lost)
+      }
       lost = !makeRoom()
     }
+  }
+  /** Asked right before a form is sent (#1898): was it left, and kept, meanwhile? An open question is waited for. */
+  async function wasLeft(): Promise<boolean> {
+    await leaveAnswered()
+    return left
   }
   const leaveGuard: NavigationGuard = to => askOrKeep(to)
   /**
@@ -546,5 +564,5 @@ export function usePendingChanges(config: PendingChangesConfig) {
     if (typeof window !== 'undefined') window.removeEventListener('beforeunload', handleBeforeUnload)
   })
 
-  return { markSaved, markClean, markLoaded, discard, tryRestore, isDirty, unsaved, saveFirst, mayWrite, noteRead, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
+  return { wasLeft, markSaved, markClean, markLoaded, discard, tryRestore, isDirty, unsaved, saveFirst, mayWrite, noteRead, snapshot: snapshotLoaded, recordLoadPending: readonly(recordLoadPending) }
 }

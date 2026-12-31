@@ -5327,6 +5327,7 @@
   },
   "pendingChanges": {
     "title": "Pending Changes",
+    "notSaved": "What you entered was not saved: you left the page while it waited for the server. It is under \"Pending Changes\", the icon in the top bar.",
     "empty": "No pending changes",
     "clearAll": "Clear All",
     "clearAllConfirm": "Remove all pending changes?",

@@ -321,7 +321,7 @@ export function useFormState(config: DocumentTypeConfig) {
   const companionNote = ref('')
 
   // ── pending changes ──
-  const { markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
+  const { wasLeft, markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
     appId: 'invoicing',
     entityType: config.pendingEntityType,
     icon: config.pendingIcon,
@@ -390,7 +390,7 @@ export function useFormState(config: DocumentTypeConfig) {
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
-    markSaved, markLoaded, tryRestore, rules, orgUrl,
+    wasLeft, markSaved, markLoaded, tryRestore, rules, orgUrl,
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, mayWrite, noteRead, reader,
   }
 }

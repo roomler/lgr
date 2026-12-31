@@ -5327,6 +5327,7 @@
   },
   "pendingChanges": {
     "title": "Ausstehende Änderungen",
+    "notSaved": "Ihre Eingaben wurden nicht gespeichert: Sie haben die Seite verlassen, während auf den Server gewartet wurde. Sie finden sie unter „Ausstehende Änderungen“ über das Symbol in der oberen Leiste.",
     "empty": "Keine ausstehenden Änderungen",
     "clearAll": "Alle löschen",
     "clearAllConfirm": "Alle ausstehenden Änderungen entfernen?",

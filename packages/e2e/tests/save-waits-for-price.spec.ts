@@ -54,11 +54,13 @@ async function world() {
 }
 
 /** The page's questions about prices and scanned codes, and what a Save sends. */
-async function wire(page: Page) {
+async function wire(page: Page, questions = /\/(pricing\/(resolve|options|last-prices)|catalog\/lookup)\?/) {
   let how: 'free' | 'hold' | 'fail' = 'free'
   const waiting: (() => void)[] = []
   const sent: { quantity: number; unitPrice: number }[][] = []
-  await page.route(/\/(pricing\/(resolve|options|last-prices)|catalog\/lookup)\?/, async (route) => {
+  /** A save is stored once this resolves; null: it goes no further. */
+  let stored: Promise<void> | null = null
+  await page.route(questions, async (route) => {
     if (how === 'fail') return route.fulfill({ status: 500, json: { message: 'x' } })
     if (how === 'hold') await new Promise<void>((go) => waiting.push(go))
     await route.continue().catch(() => {})
@@ -66,12 +68,16 @@ async function wire(page: Page) {
   await page.route(/\/invoices$/, async (route) => {
     if (route.request().method() !== 'POST') return route.continue()
     sent.push(route.request().postDataJSON().lines.filter((l: any) => l.productId).map((l: any) => ({ quantity: l.quantity, unitPrice: l.unitPrice })))
-    await route.abort()
+    if (!stored) return route.abort()
+    await stored
+    await route.continue()
   })
   return {
     sent, asked: () => waiting.length,
     hold: () => { how = 'hold' },
     fail: () => { how = 'fail' },
+    /** The next save is stored, once the returned function is called. */
+    storeOnce: () => { let go = () => {}; stored = new Promise((r) => { go = r }); return () => go() },
     letGo: () => { how = 'free'; for (const go of waiting.splice(0)) go() },
   }
 }
@@ -220,4 +226,94 @@ test('cash sale: an article scanned or clicked right before Save is in what is s
   expect(net.sent).toEqual([])
   await form.save(page).click()
   await expect.poll(() => net.sent.length).toBe(1)
+})
+
+// ── #1898: the page left while Save waits ──
+const question = (page: Page) => page.locator('.v-dialog').filter({ hasText: 'You have unsaved changes' })
+const toldNotSaved = (page: Page) => page.locator('.v-snackbar').filter({ hasText: 'was not saved: you left the page' })
+async function leaveByTheMenu(page: Page) {
+  await page.locator('.top-menu-inline').getByRole('button', { name: /Outgoing/ }).click()
+  await page.locator('.v-overlay--active .v-list-item').filter({ hasText: 'Proforma' }).first().click()
+}
+/** The articles of each entry under Pending changes. */
+const kept = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('lgr_pending_changes_'))
+  .flatMap((k) => JSON.parse(localStorage.getItem(k)!)).map((e: any) => e.formData.lines.filter((l: any) => l.productId).length))
+
+for (const name of ['cash sale', 'invoice'] as const) {
+  test(`${name}: nothing is sent while the question about leaving stands; staying lets Save go on`, async ({ page }) => {
+    const { form, net, customers } = await open(page, name)
+    net.hold()
+    await choose(page, form, customers[1].name)
+    await form.save(page).click()
+    await leaveByTheMenu(page)
+    await expect(question(page)).toBeVisible()
+    net.letGo()
+    await expect(price(page, form)).toHaveText('6.0000')
+    await page.waitForTimeout(500)
+    expect(net.sent).toEqual([])
+    // Staying: the Save that was pressed goes on.
+    await question(page).getByRole('button', { name: 'Cancel' }).click()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 6 }]])
+  })
+
+  test(`${name}: left while Save waits: said, kept once and never stored`, async ({ page }) => {
+    const { form, net, customers } = await open(page, name)
+    net.hold()
+    await choose(page, form, customers[1].name)
+    await form.save(page).click()
+    await leaveByTheMenu(page)
+    await question(page).getByLabel("Don't show this again").check()
+    await question(page).getByRole('button', { name: 'Confirm' }).click()
+    await expect(page).toHaveURL(/proforma/)
+    await expect(toldNotSaved(page)).toBeVisible()
+    net.letGo()
+    await page.waitForTimeout(700)
+    expect(net.sent).toEqual([])
+    expect(await kept(page)).toEqual([1])
+    await expect(page).toHaveURL(/proforma/)
+  })
+
+  test(`${name}: "do not show again" ticked before: left while Save waits is said, and it is kept once`, async ({ page }) => {
+    const { form, net, customers } = await open(page, name)
+    await page.evaluate(() => {
+      const { id } = JSON.parse(atob(localStorage.getItem('lgr_token')!.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+      localStorage.setItem(`lgr:pending-changes:dialog-ack:${id}`, 'true')
+    })
+    net.hold()
+    await choose(page, form, customers[1].name)
+    await form.save(page).click()
+    await leaveByTheMenu(page)
+    await expect(toldNotSaved(page)).toBeVisible()
+    net.letGo()
+    await page.waitForTimeout(700)
+    expect(net.sent).toEqual([])
+    expect(await kept(page)).toEqual([1])
+  })
+
+  test(`${name}: stored while the question about leaving stands: the question goes, and nothing is kept as new`, async ({ page }) => {
+    const { form, net } = await open(page, name)
+    const answer = net.storeOnce()
+    await form.save(page).click()
+    await expect.poll(() => net.sent.length).toBe(1)
+    await leaveByTheMenu(page)
+    await expect(question(page)).toBeVisible()
+    answer()
+    await expect(question(page)).toBeHidden()
+    await expect(page.locator('.v-snackbar').filter({ hasText: /success/i })).toBeVisible()
+    expect((await kept(page))).toEqual([])
+  })
+}
+
+test('invoice: left once Save was sent: stored, and not kept as well', async ({ page }) => {
+  const { form, net } = await open(page, 'invoice')
+  const answer = net.storeOnce()
+  await form.save(page).click()
+  await expect.poll(() => net.sent.length).toBe(1)
+  await leaveByTheMenu(page)
+  await question(page).getByRole('button', { name: 'Confirm' }).click()
+  await expect(page).toHaveURL(/proforma/)
+  expect(await kept(page)).toEqual([1])
+  answer()
+  await expect.poll(() => kept(page)).toEqual([])
+  await expect(toldNotSaved(page)).toBeHidden()
 })

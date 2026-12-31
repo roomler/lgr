@@ -24,7 +24,7 @@ import type { FormLineChecks } from './line-checks'
 export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormLines, load: FormLoad, opts: UseDocumentFormOptions, checks: FormLineChecks) {
   const {
     config, t, route, router, appStore, feedback, showSuccess, isEdit, loading, form, baseCurrency, formRef, issueDateRef,
-    partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow, mayWrite, documentChanged,
+    partyRef, grColumnsVisible, payMethodMemory, showSnackbar, wasLeft, markSaved, printNote, companionNote, isDirtyNow, mayWrite, documentChanged,
   } = s
   const { totals } = totalsPart
   const { showPlaceOfDeal } = lines
@@ -107,6 +107,13 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
 
   const createAttempt = createIdempotentAction()
 
+  /** #1898: the page was left while the document was checked for its save: it is under Pending Changes, and is not stored as well. */
+  async function stillHere(): Promise<boolean> {
+    if (!(await wasLeft())) return true
+    showSnackbar(t('pendingChanges.notSaved'), 'warning', 8000)
+    return false
+  }
+
   /**
    * Save the payload. The document's id, or null when nothing was saved (the reason was shown).
    * `quiet`: no "saved" message — the save is a step of a longer action that reports itself.
@@ -122,8 +129,10 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       const created = !isEdit.value
       if (!created) {
         if (!(await mayWrite())) return null
+        if (!(await stillHere())) return null
         await updateDocument(id, payload)
       } else {
+        if (!(await stillHere())) return null
         // #155: an unanswered save keeps its key, so saving again returns the document it made
         // (a cash sale is issued and moves stock on create) instead of making a second one.
         // `buildPayload` writes the schema's fields (`document-payload.ts`, held to the routes by its tests).
