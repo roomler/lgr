@@ -2036,15 +2036,14 @@ mod tests {
     async fn a_restart_asked_for_is_no_exit() {
         let sup = Supervisor::start(vec![sleeper(API_CHILD)], FAST);
         sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
-        let first = wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
-        let pid = first["children"][0]["pid"].as_u64().unwrap();
+        wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
         {
             let mut w = sup.api_watch.lock().unwrap();
             let now = w.now();
             w.looked(now, true);
         }
         assert!(sup.restart(API_CHILD).await.ok);
-        let again = wait_for(&sup, |s| s["children"][0]["state"] == "running" && s["children"][0]["pid"].as_u64() != Some(pid)).await;
+        let again = wait_for(&sup, |s| s["children"][0]["state"] == "running" && s["children"][0]["starts"] == 2).await;
         assert_eq!(again["apiWatch"]["exits"], 0);
         // B44 (F4): its stop and its start are no time not served until it serves again.
         assert!(again["apiWatch"]["stopAskedSecs"].is_u64(), "the keeper says the stop was asked: {again}");
@@ -3157,12 +3156,10 @@ mod tests {
     #[tokio::test]
     async fn restart_and_shutdown_reach_a_running_child() {
         let sup = Supervisor::start(vec![sleeper("api")], FAST);
-        let first = wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
-        let pid = first["children"][0]["pid"].as_u64().unwrap();
+        wait_for(&sup, |s| s["children"][0]["state"] == "running").await;
         assert!(sup.restart("api").await.ok);
         assert!(!sup.restart("nonesuch").await.ok);
-        let again = wait_for(&sup, |s| s["children"][0]["state"] == "running" && s["children"][0]["pid"].as_u64() != Some(pid)).await;
-        assert_eq!(again["children"][0]["starts"], 2);
+        wait_for(&sup, |s| s["children"][0]["state"] == "running" && s["children"][0]["starts"] == 2).await;
         let t0 = Instant::now();
         sup.shutdown().await;
         assert!(t0.elapsed() < GRACE + Duration::from_secs(5));
