@@ -34,6 +34,20 @@ describe('the backup drive\'s numbers are not known (FR-20.154)', () => {
     }
   })
 
+  it('numbers there that may not be the last ones: since when they are kept, and since when it was away (FR-20.155)', () => {
+    for (const cat of [en, bg, de, mk]) {
+      const t = words(cat)
+      const data = { code: 'drive_unsure', goOn: true, folder: FOLDER, begun: '2026-03-05T08:00:00.000Z', reason: undefined, detail: 'raw' }
+      const kept = driveRefusal(data, t)!
+      expect([kept.goOn, kept.reason, kept.text.includes(FOLDER), /5/.test(kept.text), kept.text.includes('raw')]).toEqual([true, null, true, true, false])
+      const away = driveRefusal({ ...data, until: '2026-04-17T08:00:00.000Z', again: '2026-06-28T08:00:00.000Z' }, t)!
+      expect([/17/.test(away.reason!), /28/.test(away.reason!)]).toEqual([true, true])
+      expect(driveRefusal({ code: 'drive_missing', reason: 'no_org', folder: FOLDER }, t)!.reason).toBe(t('servers.lastNumbers.drive.reason.no_org'))
+      // A copy that an older server wrote does not say when.
+      expect(driveRefusal({ ...data, begun: undefined }, t)!.text).toContain('—')
+    }
+  })
+
   it('any other answer is none of the drive\'s: an older server\'s, and one that says nothing of going on', () => {
     const t = words(en)
     for (const data of [null, undefined, {}, { code: 'mark_unreadable' }, { code: 'not_frozen', goOn: true }]) expect(driveRefusal(data, t)).toBeNull()

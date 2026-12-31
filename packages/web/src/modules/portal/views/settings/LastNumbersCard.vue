@@ -15,7 +15,7 @@
             <div class="text-caption text-medium-emphasis">{{ $t(onServer ? 'servers.lastNumbers.hereServer' : 'servers.lastNumbers.here', { n: s.last }) }}</div>
             <div v-if="mirrorOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mirror">{{ $t('servers.lastNumbers.mirror', { n: mirrorOf(s) }) }}</div>
             <!-- #549: what this server's own mark says it issued; numbering resumes above it too. -->
-            <div v-if="markOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mark">{{ $t('servers.lastNumbers.mark', { n: markOf(s) }) }}</div>
+            <div v-if="markOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mark">{{ $t('servers.lastNumbers.mark', { n: markOf(s)?.last }) }}{{ markOf(s)?.at ? ` ${$t('servers.lastNumbers.markAt', { at: fmtDate(markOf(s)?.at) })}` : '' }}</div>
           </v-col>
           <v-col cols="12" sm="6">
             <v-text-field v-model.number="siteNumbers[s.prefix + '|' + s.year]" type="number" :min="0" density="compact" hide-details :data-test="'last-' + s.prefix" />
@@ -124,7 +124,7 @@ const lastNumbers = ref<{
   detail?: string | null
   series: SeriesRow[]
   mirror: SeriesRow[] | null
-  mark?: SeriesRow[] | null
+  mark?: Array<SeriesRow & { at?: string }> | null
   devices?: DeviceWitness[]
 } | null>(null)
 
@@ -137,8 +137,8 @@ const deviceReading = (d: DeviceWitness) => d.reading.state === 'read'
 const same = (a: SeriesRow, b: SeriesRow) => a.prefix === b.prefix && a.year === b.year
 /** On a master, what lgrai.app's mirror holds of a series: numbering resumes above it too. */
 const mirrorOf = (s: SeriesRow) => lastNumbers.value?.mirror?.find(m => same(m, s))?.last ?? null
-/** On a master, what its own mark says it issued (#549): numbering resumes above it too. */
-const markOf = (s: SeriesRow) => lastNumbers.value?.mark?.find(m => same(m, s))?.last ?? null
+/** On a master, what its own mark says it issued (#549), and when it noted that (a server from before FR-20.155 does not say): numbering resumes above it too. */
+const markOf = (s: SeriesRow) => lastNumbers.value?.mark?.find(m => same(m, s)) ?? null
 const siteNumbers = ref<Record<string, number>>({})
 const lastNumbersConfirmed = ref(false)
 const lastNumbersBusy = ref(false)

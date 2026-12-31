@@ -147,8 +147,9 @@ export async function legalSeriesOf(orgId: string, now = new Date()): Promise<Le
 }
 
 /** FR-20.154: the unlock refused, since the numbers on the backup drive are not known. ⚠ A page from before it shows these words as they are. */
-function driveRefusal({ lack, reason, goOn, folder, why }: WithoutDrive): MoveError {
+function driveRefusal({ lack, reason, kept, goOn, folder, why }: WithoutDrive): MoveError {
   const again = 'If it stays so, load this page again and try once more: it then offers to go on without them.'
+  if (lack === 'unsure') return new MoveError(409, 'drive_unsure', `The numbers on the backup drive (${folder}) may not be the last ones issued: ${why}. Nothing was changed. Check them against the last printed documents. ${again}`, { goOn, folder, ...kept, detail: why })
   return lack === 'silent'
     ? new MoveError(503, 'drive_silent', `The backup drive (${folder}) did not answer, so the last numbers kept on it are not known. Nothing was changed. Try again in a minute. ${again}`, { goOn, folder, reason, detail: why })
     : new MoveError(409, 'drive_missing', `The last numbers kept on the backup drive (${folder}) are missing: the drive is not connected, or it holds none. Nothing was changed. Connect the drive and try again. ${again}`, { goOn, folder, reason, detail: why })
@@ -226,7 +227,7 @@ async function record(
       })),
       ...(withoutDrive ? [{
         field: 'resumed without the last numbers kept on the backup drive', oldValue: null,
-        newValue: `${withoutDrive.lack === 'silent' ? 'the backup drive did not answer' : 'the numbers were not there'} (${withoutDrive.folder})`,
+        newValue: `${withoutDrive.lack === 'silent' ? 'the backup drive did not answer' : withoutDrive.lack === 'missing' ? 'the numbers were not there' : `the numbers there may not be the last: ${withoutDrive.why}`} (${withoutDrive.folder})`,
       }] : []),
       ...evidenceChanges(devices),
     ],

@@ -6856,6 +6856,7 @@
       },
       "mirror": "lgrai.app's copy has {n}",
       "mark": "This server's mark says it issued up to {n}",
+      "markAt": "(noted on {at})",
       "devices": {
         "title": "What the fiscal devices say",
         "intro": "A device counts every document it prints: receipts, stornos, non-fiscal receipts and reports, including those printed from its keyboard. That count is none of the numbers above. Use it to find the documents to read: the last receipt's УНП gives the device's series.",
@@ -6873,15 +6874,18 @@
         "silent": "The backup drive ({folder}) did not answer. It may be busy with a backup, or its connection may be down. Nothing was changed. Try again in a minute.",
         "stillSilent": "The backup drive ({folder}) still does not answer. A backup may be running on it: then wait until it ends and try again. Otherwise check that the drive is switched on and connected. Nothing was changed.",
         "missing": "The backup drive ({folder}) is not connected, or this server's last numbers are not on it. Nothing was changed. Connect the drive, then try again.",
+        "unsure": "The numbers on the backup drive ({folder}) may not be the last ones that were issued: the drive has kept them since {begun} and knows of nothing before that. Nothing was changed.",
         "reason": {
           "no_answer": "Reason: the drive gave no answer.",
           "no_rights": "Reason: this server is not allowed to read the drive. Check the rights on the folder, or the user and the password of the network share.",
           "not_found": "Reason: there is no backup drive at this place.",
-          "no_numbers": "Reason: the drive is there, but holds no numbers of this server."
+          "no_numbers": "Reason: the drive is there, but holds no numbers of this server.",
+          "no_org": "Reason: the drive holds numbers of this server, but none of this organization.",
+          "away": "For a time this server could not write to the drive. The drive's own last number is from {until}; the rest was copied to it from this server on {again}."
         },
-        "risk": "The last numbers kept on the backup drive are missing. If this server's own disk was put back to an earlier state, a number that was already given to a customer may be given a second time. Check the numbers above against the last printed documents.",
-        "yes": "I know this, and go on without the numbers from the backup drive",
-        "goOn": "Resume without the backup drive"
+        "risk": "If this server's own disk was put back to an earlier state, a number that was already given to a customer may be given a second time. Check the numbers above against the last printed documents.",
+        "yes": "I know this, and go on all the same",
+        "goOn": "Resume all the same"
       },
       "lock": {
         "title": "Legal numbering",

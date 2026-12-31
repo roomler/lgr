@@ -12,7 +12,7 @@ import { config } from 'config'
 import { AuditLog, OrgHome, ReplOrg, Sequence } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { journalHwmTick, lockLegalSeries } from 'services/biz/home/series-lock.service'
-import { driveLimits, legalMarkFile, legalMarkOf, legalMarkTick } from 'services/biz/home/legal-mark.service'
+import { driveLimits, legalMarkFile, legalMarkOf, legalMarkTick, thisStart } from 'services/biz/home/legal-mark.service'
 import { recordLastNumbers, legalSeriesOf } from 'services/biz/move/promote.service'
 import { generateUNP, getNextNumber, legalCounterKey } from 'services/biz/sequence.service'
 import { localDisk } from 'services/biz/backup/backup-destinations.service'
@@ -39,6 +39,7 @@ const saved = {
   localPath: config.backup.localPath,
   sameAsData: localDisk.sameAsData,
   limits: { ...driveLimits },
+  start: thisStart.at,
 }
 let root = ''
 let drive = ''
@@ -72,6 +73,7 @@ afterEach(async () => {
   ;(config.backup as any).localPath = saved.localPath
   localDisk.sameAsData = saved.sameAsData
   Object.assign(driveLimits, saved.limits)
+  thisStart.at = saved.start
   forgetAllHomes()
   if (root) rmSync(root, { recursive: true, force: true })
   await clearCollections()
@@ -85,6 +87,12 @@ function plugDrive() {
 }
 /** The drive is gone, its folder with it. ⚠ Never an empty path: `rmSync('')` deletes the checkout. */
 const unplug = () => { if (drive) rmSync(drive, { recursive: true, force: true }) }
+/** The server stopped and starts again: what was written before is before this start, what comes is after it. */
+async function startAgain() {
+  await Bun.sleep(5)
+  thisStart.at = Date.now()
+  await Bun.sleep(5)
+}
 const driveCopy = () => join(drive, 'LGR', 'State', `legal-mark-${NODE}.json`)
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 const markOf = (file: string, orgId: string, key = SALES) => read(file).orgs?.[orgId]?.[key]?.last
@@ -127,9 +135,9 @@ describe('the legal counters\' mark, outside the database (#549)', () => {
     expect(markOf(file, s.orgId, 'UNP-AB123456|0')).toBe(1)
     expect(await frozen(s.oid)).toBeUndefined()
     expect(await legalMarkOf(s.orgId)).toEqual([
-      { prefix: 'CASH_SALE', year, last: 1, from: 'local' },
-      { prefix: 'SALES_DOC', year, last: 123, from: 'local' },
-      { prefix: 'UNP-AB123456', year: 0, last: 1, from: 'local' },
+      { prefix: 'CASH_SALE', year, last: 1, at: expect.any(String), from: 'local' },
+      { prefix: 'SALES_DOC', year, last: 123, at: expect.any(String), from: 'local' },
+      { prefix: 'UNP-AB123456', year: 0, last: 1, at: expect.any(String), from: 'local' },
     ])
   }, 60_000)
 
@@ -167,7 +175,7 @@ describe('the legal counters\' mark, outside the database (#549)', () => {
     expect(await legalMarkTick()).toBe(0)
     const atImage = readFileSync(file, 'utf8')
     // The copy on the drive is the mark itself.
-    expect(readFileSync(driveCopy(), 'utf8')).toBe(atImage)
+    expect(read(driveCopy())).toMatchObject(JSON.parse(atImage))
     await issue(s.orgId, 10)
     expect(await legalMarkTick()).toBe(0)
     expect(markOf(driveCopy(), s.orgId)).toBe(130)
@@ -179,7 +187,7 @@ describe('the legal counters\' mark, outside the database (#549)', () => {
     expect(await frozen(s.oid)).toMatchObject({ reason: 'restored', detail: expect.stringContaining('up to 130 (its mark on the backup drive)') })
     // The mark beside the database learns the drive's: never lower again.
     expect(markOf(file, s.orgId)).toBe(130)
-    expect(await legalMarkOf(s.orgId)).toContainEqual({ prefix: 'SALES_DOC', year, last: 130, from: 'local' })
+    expect(await legalMarkOf(s.orgId)).toContainEqual({ prefix: 'SALES_DOC', year, last: 130, at: expect.any(String), from: 'local' })
   }, 60_000)
 
   it('no drive, a drive that is not there, or one on the data\'s own disk: no copy and no error, and the mark beside the database still locks', async () => {
@@ -403,6 +411,7 @@ describe('the legal counters\' mark, outside the database (#549)', () => {
     // locks numbering before any tick has read the drive's copy.
     writeFileSync(file, atImage)
     await putBack(s.oid, 120)
+    await startAgain()
     expect(await lockLegalSeries(s.orgId, 'restored', 'locked by hand')).toBe(true)
     // The minute's tick is on the drive (a slow USB disk) as the person records 121 off the paper.
     let calls = 0
@@ -468,7 +477,7 @@ describe('numbering locked by hand (#549, the runbook)', () => {
 
     const shown = await call('GET', `/org/${s.orgId}/numbering/last-numbers`, admin)
     expect(shown.status).toBe(200)
-    expect(shown.json).toMatchObject({ frozen: false, mark: [{ prefix: 'SALES_DOC', year, last: 124, from: 'local' }] })
+    expect(shown.json).toMatchObject({ frozen: false, mark: [{ prefix: 'SALES_DOC', year, last: 124, at: expect.any(String), from: 'local' }] })
 
     expect((await call('POST', `/org/${s.orgId}/numbering/lock`, await token(member, s.orgId, 'member'), { note: 'x' })).status).toBe(403)
     expect(await frozen(s.oid)).toBeUndefined()
@@ -516,6 +525,8 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
   async function wentBack() {
     plugDrive()
     const s = await homeHere()
+    // A second series that stands still, as most of a shop's do: it is equal on the drive and in the database, and says nothing.
+    await Sequence.collection.insertOne({ orgId: s.oid, prefix: 'CASH_SALE', year, lastNumber: 40 } as any)
     expect(await legalMarkTick()).toBe(0)
     const atImage = readFileSync(legalMarkFile()!, 'utf8')
     await issue(s.orgId, 5)
@@ -523,6 +534,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     expect(markOf(driveCopy(), s.orgId)).toBe(125)
     writeFileSync(legalMarkFile()!, atImage)
     await putBack(s.oid, 120)
+    await startAgain()
     expect(await lockLegalSeries(s.orgId, 'restored', 'locked by hand')).toBe(true)
     const series = await all(s.orgId, 121)
     const by = async (who: any) => {
@@ -671,5 +683,147 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     expect((await s.unlock(YES)).status).toBe(200)
     expect(saidYes(await entry(s))).toEqual([])
     expect(await next(s)).toBe(122)
+  }, 60_000)
+
+  // ── #1907, FR-20.155: the check at every start and each minute writes the put-back numbers onto a drive that holds none ──
+  const told = (copy: any) => writeFileSync(driveCopy(), JSON.stringify(copy))
+  const keptOf = (s: { orgId: string }) => read(driveCopy()).kept?.[s.orgId]
+  /** What a drive may hold once the disk went back, where it does not know the 125. */
+  const DRIVES: Array<[name: string, before: { code: string; reason?: string }, make: (s: Case) => void]> = [
+    ['its copy is empty', { code: 'drive_missing', reason: 'no_numbers' }, () => writeFileSync(driveCopy(), '')],
+    ['its copy is half-written', { code: 'drive_missing', reason: 'no_numbers' }, () => writeFileSync(driveCopy(), readFileSync(driveCopy(), 'utf8').slice(0, 60))],
+    ['a new drive', { code: 'drive_missing', reason: 'no_numbers' }, () => rmSync(join(drive, 'LGR'), { recursive: true })],
+    ['its copy names another server', { code: 'drive_missing', reason: 'no_numbers' }, () => told({ ...read(driveCopy()), node: 'master-someoneelse00000' })],
+    ['an older copy', { code: 'drive_unsure' }, s => { const c = read(driveCopy()); c.orgs[s.orgId][SALES] = { last: 110, at: '2026-11-01T08:00:00.000Z' }; told(c) }],
+    ['a copy without this organization', { code: 'drive_missing', reason: 'no_org' }, s => { const c = read(driveCopy()); delete c.orgs[s.orgId]; told(c) }],
+  ]
+  for (const [name, before, make] of DRIVES) {
+    it(`${name}: a yes is asked before a check, after one, and after two starts in a row; the drive's numbers count all the same`, async () => {
+      for (const starts of [0, 1, 2]) {
+        const s = await wentBack()
+        make(s)
+        for (let i = 0; i < starts; i++) {
+          if (i) await startAgain()
+          expect(await legalMarkTick()).toBe(0)
+        }
+        const answer = await s.unlock()
+        await refused(s, answer, starts ? 'drive_unsure' : before.code, true)
+        if (starts) expect(answer.json.begun).toBe(keptOf(s).begun)
+        else if (before.reason) expect(answer.json.reason).toBe(before.reason as any)
+        expect((await s.unlock(YES)).status).toBe(200)
+        expect(saidYes(await entry(s))).toHaveLength(1)
+        expect(await next(s)).toBe(122)
+        unplug()
+      }
+    }, 60_000)
+  }
+
+  it('a copy that knew more than the disk that went back answers for itself, a check and two starts later too', async () => {
+    for (const starts of [0, 1, 2]) {
+      const s = await wentBack()
+      const { begun } = keptOf(s)
+      for (let i = 0; i < starts; i++) {
+        if (i) await startAgain()
+        await legalMarkTick()
+      }
+      expect((await s.unlock()).status).toBe(200)
+      expect(saidYes(await entry(s))).toEqual([])
+      expect([await next(s), keptOf(s)]).toEqual([126, { begun }])
+      unplug()
+    }
+  }, 60_000)
+
+  it('a copy begun since this start does not answer for the time before it, however high; its numbers count with the yes', async () => {
+    const s = await wentBack()
+    rmSync(join(drive, 'LGR'), { recursive: true })
+    await Sequence.collection.updateOne({ orgId: s.oid, prefix: 'SALES_DOC', year } as any, { $set: { lastNumber: 130 } })
+    expect(await legalMarkTick()).toBe(0)
+    await putBack(s.oid, 120)
+    await refused(s, await s.unlock(), 'drive_unsure', true)
+    expect((await s.unlock(YES)).status).toBe(200)
+    expect(await next(s)).toBe(131)
+  }, 60_000)
+
+  it('nor does an older copy that this start brought up, once the database is put back below it', async () => {
+    const s = await wentBack()
+    const c = read(driveCopy())
+    c.orgs[s.orgId] = { [SALES]: { last: 110, at: '2026-11-01T08:00:00.000Z' }, [`CASH_SALE|${year}`]: { last: 40, at: '2026-10-20T08:00:00.000Z' } }
+    told(c)
+    expect(await legalMarkTick()).toBe(0)
+    await putBack(s.oid, 118)
+    const answer = await s.unlock()
+    expect([answer.status, answer.json]).toMatchObject([409, { code: 'drive_unsure', goOn: true, begun: c.kept[s.orgId].begun, until: '2026-11-01T08:00:00.000Z', again: keptOf(s).again }])
+    expect((await s.unlock(YES)).status).toBe(200)
+    expect(await next(s)).toBe(122)
+  }, 60_000)
+
+  it('a damaged copy on the drive is kept aside; one that cannot be put aside is not written over', async () => {
+    const s = await wentBack()
+    writeFileSync(driveCopy(), '{ half')
+    expect(await legalMarkTick(new Date('2026-12-31T10:00:00Z'))).toBe(0)
+    const aside = `${driveCopy()}.unreadable-2026-12-31T10-00-00-000Z`
+    expect([readFileSync(aside, 'utf8'), markOf(driveCopy(), s.orgId)]).toEqual(['{ half', 120])
+    // The name is taken by a folder: the rename fails, and what is there is still somebody's evidence.
+    writeFileSync(driveCopy(), '{ again')
+    mkdirSync(`${driveCopy()}.unreadable-2026-12-31T10-01-00-000Z`)
+    expect(await legalMarkTick(new Date('2026-12-31T10:01:00Z'))).toBe(0)
+    expect(readFileSync(driveCopy(), 'utf8')).toBe('{ again')
+    await refused(s, await s.unlock(), 'drive_missing', true)
+  }, 60_000)
+
+  it('the copy says when it was begun: the first moment, whatever starts, minutes and days without the drive come after', async () => {
+    plugDrive()
+    const s = await homeHere()
+    const day = (n: number) => new Date(`2026-12-${String(n).padStart(2, '0')}T08:00:00.000Z`)
+    await legalMarkTick(day(1))
+    const begun = day(1).toISOString()
+    expect(keptOf(s)).toEqual({ begun })
+    await issue(s.orgId, 2)
+    await legalMarkTick(day(2))
+    for (const d of [3, 4]) { await startAgain(); await legalMarkTick(day(d)) }
+    expect([keptOf(s), markOf(driveCopy(), s.orgId)]).toEqual([{ begun }, 122])
+    // A start without the drive, and nothing was issued meanwhile: it lost nothing.
+    renameSync(drive, `${drive}-away`)
+    await startAgain()
+    await legalMarkTick(day(5))
+    renameSync(`${drive}-away`, drive)
+    await legalMarkTick(day(6))
+    expect(keptOf(s)).toEqual({ begun })
+    // Issued while it was away: still begun then, and since when it is whole again, and what it had until then.
+    renameSync(drive, `${drive}-away`)
+    await issue(s.orgId, 3)
+    await legalMarkTick(day(7))
+    renameSync(`${drive}-away`, drive)
+    await legalMarkTick(day(8))
+    expect([keptOf(s), markOf(driveCopy(), s.orgId)]).toEqual([{ begun, until: day(2).toISOString(), again: day(8).toISOString() }, 125])
+    // A healthy server is asked nothing, a new drive in it either.
+    rmSync(join(drive, 'LGR'), { recursive: true })
+    await legalMarkTick(day(9))
+    expect([keptOf(s), await frozen(s.oid), await getNextNumber(s.orgId, 'SALES_DOC')]).toEqual([{ begun: day(9).toISOString() }, undefined, `SALES_DOC-${year}-00126`])
+  }, 60_000)
+
+  it('a series that began while the drive was away was missed by it, as a higher number is', async () => {
+    plugDrive()
+    const s = await homeHere()
+    const day = (n: number) => new Date(`2026-12-0${n}T08:00:00.000Z`)
+    await legalMarkTick(day(1))
+    renameSync(drive, `${drive}-away`)
+    await getNextNumber(s.orgId, 'CASH_SALE')
+    await legalMarkTick(day(2))
+    renameSync(`${drive}-away`, drive)
+    await legalMarkTick(day(3))
+    expect([keptOf(s), markOf(driveCopy(), s.orgId, `CASH_SALE|${year}`)]).toEqual([{ begun: day(1).toISOString(), until: day(1).toISOString(), again: day(3).toISOString() }, 1])
+  }, 60_000)
+
+  it('a copy that an older server wrote says nothing of when: its numbers count, and it is begun as this one first sees it', async () => {
+    const s = await wentBack()
+    const { kept, ...older } = read(driveCopy())
+    expect(kept).toBeDefined()
+    told(older)
+    await refused(s, await s.unlock(), 'drive_unsure', true)
+    expect(await legalMarkTick()).toBe(0)
+    expect([Date.parse(keptOf(s).begun) >= thisStart.at, markOf(driveCopy(), s.orgId)]).toEqual([true, 125])
+    expect((await s.unlock(YES)).status).toBe(200)
+    expect(await next(s)).toBe(126)
   }, 60_000)
 })
