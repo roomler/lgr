@@ -382,6 +382,13 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - A sale that waits is not made once the page was left, or while the question about leaving stands: its words say that nothing is sold.
 - Built: `PosTerminalView.vue#pressSale`, `RegisterTerminal.vue`, `useAfterScans`. Tests: e2e `till-waits-for-scan.spec.ts`, `till-takes-build.spec.ts`, `unit/latest-only`.
 
+**FR-31.29 — A document is stored or kept, never both, and never before it is filled (MUST, #1898).**
+- Leaving the page wins over a Save, Confirm or Print that is not sent yet. While the question about leaving stands nothing is sent; staying lets it go on. Left, the document is under Pending changes and is not stored, and the person is told so, also with "do not show again" ticked. A new document whose Save waits is kept though nobody typed in it.
+- A document stored while the question stands closes the question and is not kept as well.
+- Save waits for the document a form fills itself from, as for a price: the invoice of a credit or a debit note, picked or opened from it, a copy's source, an article's new document. So does a bill for the article just put on a line: the prices that follow its purchase price move with the one typed. Not read: said in its own words, nothing stored, and the next press goes on.
+- A right price that came another way after an error is no reason not to save, nor is a look at a line's prices.
+- Built: `leave-first.ts`, `usePendingChanges#askOrKeep`, `saving.ts#stillHere`, `price-lookups.ts` (`stands`, `notRun`), `price-asks.ts#came`. Tests: e2e `save-waits-for-price.spec.ts`, `unit/latest-only`.
+
 **FR-31.23 — Contracts that do not move (MUST).**
 - Route names stay: the per-user column choice is keyed by them and the e2e suite navigates by them.
 - No payload changes: `_key` and the formatter are display only. The document, movement and count payload tests pass unmodified.
