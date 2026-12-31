@@ -1,6 +1,5 @@
 import { ref } from 'vue'
 import { httpClient } from './useHttpClient'
-import { useOrgDay } from './useOrgDay'
 
 export type ExportFormat = 'xlsx' | 'pdf'
 export type ExportMode = 'compact' | 'detailed'
@@ -29,9 +28,9 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
-/** A list export's file: named by the org's day, never the UTC one (#1910). */
-function defaultFilename(docType: DocType, mode: ExportMode, format: ExportFormat): string {
-  return `${docType}-${mode}-${useOrgDay().today()}.${format}`
+/** A list export's file as the server names it, by the org's day (#1910): a name made here had the UTC day. */
+function listFilename(headers: any, docType: DocType, mode: ExportMode, format: ExportFormat): string {
+  return filenameFromDisposition(headers?.['content-disposition'] as string | undefined) || `${docType}-${mode}.${format}`
 }
 
 /**
@@ -135,13 +134,13 @@ export function useInvoicingExport(orgUrl: () => string) {
       if (opts.sortBy) body.sortBy = opts.sortBy
       if (opts.sortOrder) body.sortOrder = opts.sortOrder
       if (opts.locale) body.locale = opts.locale
-      const { data } = await httpClient.post(
+      const { data, headers } = await httpClient.post(
         `${orgUrl()}/invoicing/export/list`,
         body,
         { responseType: 'blob' },
       )
       const blob = data instanceof Blob ? data : new Blob([data], { type: MIME[format] })
-      triggerBlobDownload(blob, defaultFilename(docType, mode, format))
+      triggerBlobDownload(blob, listFilename(headers, docType, mode, format))
     } catch (e: any) {
       await decodeBlobError(e)
     } finally {

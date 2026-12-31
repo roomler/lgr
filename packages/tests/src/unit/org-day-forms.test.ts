@@ -147,7 +147,7 @@ describe('a stored date is loaded as the day the org counts it on (#1910)', () =
     expect(readFileSync(web('invoicing', 'components', 'CashSaleInvoiceDialog.vue'), 'utf8')).toContain('dayOf(state.value?.cashSale.issueDate)')
   })
 
-  it("a list's export and its ZIP are named by the org's day", async () => {
+  it("a list's ZIP is named by the org's day, and its export as the server names it", async () => {
     setSystemTime(JAN_1_0030_SOFIA)
     const { useInvoicingExport } = await import('ui-shared/composables/useInvoicingExport')
     const { useListZipExport } = await import('../../../web/src/modules/invoicing/composables/list-export-zip')
@@ -157,7 +157,8 @@ describe('a stored date is loaded as the day the org counts it on (#1910)', () =
     g.document = { createElement: () => { const a = { click() {}, remove() {} }; links.push(a); return a }, body: { appendChild() {}, removeChild() {} } }
     URL.createObjectURL = () => 'blob:x'
     URL.revokeObjectURL = () => {}
-    httpClient.post = (async (url: string) => ({ data: url.endsWith('/documents') ? { documents: [] } : new Blob(['x']) })) as any
+    httpClient.post = (async (url: string) => url.endsWith('/documents') ? { data: { documents: [] } }
+      : { data: new Blob(['x']), headers: { 'content-disposition': 'attachment; filename="invoice-compact-2027-01-01.xlsx"' } }) as any
     try {
       const page = await inOrg(brief('Europe/Sofia'), () => useListZipExport())
       await page.result.exportZip('invoice', 'pdf', {}, { mode: 'compact', columns: [] })
