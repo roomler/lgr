@@ -198,8 +198,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `{ status: 'completed', reversedBy: { $exists: false } }` inside the booking's transaction. A read-then-write lets
   two clicks book two mirrors.
 - ⚠ **A mirror's journal entry is the original's, swapped** (`post-entries#postMovementReversal`), never a valuation
-  of the mirror itself: a valuation prices the goods as it finds them (the mirror of a dispatch, a customer's return,
-  at the level's average now), and only the swapped entry takes back exactly what the original posted. A movement
+  of the mirror itself: a valuation prices the goods by their own lines (a return at what it came in at, #1881), and only the swapped entry takes back exactly what the original posted. A movement
   already reverted is never posted again (`reversedBy` → null).
 - ⚠ **A `return` goes the way its warehouses say** (#1378): naming From alone (goods sent back to a supplier, and the
   mirror of a receipt) it takes goods OUT; else they come in. The stock engine reads only the sides; every reader that

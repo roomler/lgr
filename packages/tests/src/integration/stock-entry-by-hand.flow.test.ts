@@ -7,7 +7,7 @@ import { heldEntries } from 'services/biz/postings/posting.service'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { createTestWarehouse } from '../helpers/factories'
 import { forgetDevices, tillApp } from '../helpers/till-world'
-import { account, both, byHand, entries, held, issue, listed, ok, receive, revert, settle, shelf, stockBooks, type Goods, type Received, type StockBooks } from '../helpers/stock-books-world'
+import { account, both, byHand, entries, held, issue, levels, listed, ok, receive, revert, settle, shelf, stockBooks, type Goods, type Received, type StockBooks } from '../helpers/stock-books-world'
 
 /**
  * Where the stock account and the shelf moved apart by hand (#1881, #1885): goods returned by a movement without a document,
@@ -108,6 +108,8 @@ describe('the draft entry of received goods deleted by hand (#1885)', () => {
       }
       ok(await r.undo())
       const [books, goods] = await both(w)
+      const last = (await entries(w)).at(-1)
+      expect([last.description, last.status]).toEqual([expect.stringContaining('Inventory difference: '), autoPost ? 'posted' : 'draft'])
       expect([kind, autoPost, corrected, twice, books]).toEqual([kind, autoPost, corrected, twice, goods])
       await clean()
     }
@@ -154,6 +156,7 @@ it('⚠ in any order of receipts, corrections, sales, returns by hand, drafts de
     for (let step = 0; step < 16; step++) {
       const what = rnd(12)
       let did = '', r = { status: 200, json: {} as any }
+      const stood = (await levels(w)).map(l => `${l.quantity}@${l.avgCost.toFixed(2)}`).join(' ')
       if (what < 3 || !receipts.length) {
         const g = goods()
         did = 'receive'
@@ -188,6 +191,10 @@ it('⚠ in any order of receipts, corrections, sales, returns by hand, drafts de
         expect(await deleteDraftEntry(w.orgId, String(e._id))).toBe(true)
       } else {
         const at = rnd(receipts.length)
+        // ⚠ Never below zero: what comes onto such a level next loses there what it was short of, on the shelf alone (#1841,
+        // "sold before it arrived"), and account and shelf are then apart by a rule of their own.
+        const short = await Promise.all([0, 1].map(async p => await held(w, p) < receipts[at]!.goods.reduce((s, g) => s + (g[0] === p ? g[1] : 0), 0)))
+        if (short.includes(true)) continue
         did = 'take back'
         r = await receipts[at]!.undo()
         if (r.status === 200) receipts.splice(at, 1)
@@ -205,7 +212,7 @@ it('⚠ in any order of receipts, corrections, sales, returns by hand, drafts de
       }
       const apart = await account(w) + missing - await shelf(w)
       if (Math.abs(apart) > 0.01 * (await entries(w)).length + 0.02) {
-        wrong.push(`run ${run} step ${step} apart ${apart.toFixed(2)}: ${tale.join(', ')}`)
+        wrong.push(`run ${run} step ${step} apart ${apart.toFixed(2)}, from ${stood}: ${tale.join(', ')}`)
         break
       }
     }
