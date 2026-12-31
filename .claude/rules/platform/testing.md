@@ -20,7 +20,8 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
   database only through `testDbUri()`: what the child writes passes no record, and `testDbUri()` makes
   every later clear of the file empty everything.
 - ⚠ A document's "today" is the org's day (`orgToday`, Sofia by default), never `new Date().toISOString().slice(0, 10)`,
-  the UTC date: from 22:00 to 24:00 UTC they differ, and a test comparing them fails every run then (#1442). A UTC date
+  the UTC date: from 22:00 to 24:00 UTC they differ, and a test comparing them fails every run then (#1442). In a
+  `tillWorld` it is `receipt-world.ts#TODAY()`, and a stored date is compared with it through `dayOf` (#1899). A UTC date
   a test only SENDS is fine (the day before, in Sofia). The same for a yearly series: its year is the document's date's
   in the org's zone, never `new Date().getFullYear()` (`helpers/factories.ts#orgYearNow`, `orgTodayNow`, `orgDayAfter`;
   `createTestOrg`'s org is in Berlin, an org made without a zone in Sofia), and a document dated `'2026-…'` numbers in

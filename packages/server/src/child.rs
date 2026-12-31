@@ -12,6 +12,8 @@
 //!   spawned in that instant would escape, which the API (Chrome starts only for a PDF) never does.
 //! - Unix: its own process group (`setsid`). A graceful stop is SIGTERM to the group, then SIGKILL.
 
+#[cfg(unix)]
+use crate::birth::Process;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -82,6 +84,9 @@ pub struct Running {
     named: Option<crate::instance::Named>,
     /// The supervisor ends it, or has asked it to stop: its exit is not its own.
     ended_here: bool,
+    /// FR-20.156: its process, whose group is ended after it was reaped, when its id may be another's.
+    #[cfg(unix)]
+    process: Option<Process>,
     #[cfg(windows)]
     job: job::Job,
 }
@@ -321,7 +326,13 @@ pub fn spawn(spec: &ChildSpec) -> std::io::Result<Running> {
         Ok(Running { child, named, ended_here: false, job })
     }
     #[cfg(unix)]
-    Ok(Running { child, named, ended_here: false })
+    {
+        let process = child.id().map(Process::of);
+        if process.is_some_and(|p| p.born.is_none()) {
+            tracing::warn!(pid = child.id(), "when this child began cannot be read: its group is ended by its id alone");
+        }
+        Ok(Running { child, named, ended_here: false, process })
+    }
 }
 
 /// B52: the ask of a stop that is refused, with a 409 and what is at work, when anything is: judged and begun in one turn of
@@ -448,9 +459,7 @@ impl Running {
             }
         }
         #[cfg(unix)]
-        unsafe {
-            libc::killpg(pid as i32, libc::SIGTERM);
-        }
+        self.signal_group(pid, libc::SIGTERM);
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
@@ -490,14 +499,24 @@ impl Running {
     /// Whatever is left of the group goes: helpers the child spawned and did not wait for.
     fn kill_group(&self, pid: u32) {
         #[cfg(unix)]
-        unsafe {
-            libc::killpg(pid as i32, libc::SIGKILL);
-        }
+        self.signal_group(pid, libc::SIGKILL);
         #[cfg(windows)]
         {
             let _ = pid;
             self.job.terminate();
         }
+    }
+
+    /// ⚠ While anything of the group is left its number is given to no other process. So when its leader's id is another
+    /// process's, nothing of it is left; and when the id is nobody's, helpers may be.
+    #[cfg(unix)]
+    fn signal_group(&self, pid: u32, signal: i32) {
+        if self.process.is_some_and(|p| p.given_out_again(crate::birth::born(pid))) {
+            tracing::info!(pid, "nothing is left of the child's group, and its id is another process's now: left alone");
+            return;
+        }
+        // SAFETY: killpg(2) takes a group's number.
+        unsafe { libc::killpg(pid as i32, signal) };
     }
 }
 
@@ -875,6 +894,53 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(4500), "{:?}", started.elapsed());
         assert_eq!(asked.first().map(String::as_str), Some("POST /stop"), "{asked:?}");
         assert!(asked.iter().skip(1).all(|a| a == "GET /fiscal") && asked.len() > 1, "{asked:?}");
+    }
+
+    /// FR-20.156 (#1911): the group of a child is left alone once its id is another process's, and ended in every other case: the child
+    /// runs, when it began is not known, or it is gone and a helper of its group is not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_group_is_ended_unless_its_number_is_another_processs() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Stop::Signal;
+        let spec = exits_after(9000, stop, secs(1));
+        let mut running = ready(&spec, dir.path()).await;
+        let pid = running.child.id().unwrap();
+        let own = running.process.unwrap();
+        assert!(own.born.is_some());
+        running.process = Some(Process { born: own.born.map(|b| b + 1), ..own });
+        running.kill_group(pid);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(running.child.try_wait().unwrap().is_none(), "another process has the id: left alone");
+        for process in [Some(own), Some(Process { born: None, ..own })] {
+            let _ = std::fs::remove_file(dir.path().join("ready"));
+            let mut running = ready(&spec, dir.path()).await;
+            let pid = running.child.id().unwrap();
+            running.process = process.map(|p| Process { pid, born: p.born.and_then(|_| crate::birth::born(pid)) });
+            running.kill_group(pid);
+            assert!(tokio::time::timeout(secs(3), running.child.wait()).await.is_ok(), "{process:?}");
+        }
+        running.process = Some(own);
+        running.kill_group(pid);
+        assert!(tokio::time::timeout(secs(3), running.child.wait()).await.is_ok());
+
+        // The child is gone and reaped, its helper runs on.
+        let args = ["-c", "sleep 9 & echo $! > helper.new; mv helper.new helper"].map(String::from).to_vec();
+        let spec = ChildSpec { program: "/bin/sh".into(), args, cwd: dir.path().into(), ..spec };
+        let mut running = spawn(&spec).unwrap();
+        let pid = running.child.id().unwrap();
+        tokio::time::timeout(secs(3), running.child.wait()).await.unwrap().unwrap();
+        let helper: i32 = std::fs::read_to_string(dir.path().join("helper")).unwrap().trim().parse().unwrap();
+        assert_eq!(unsafe { libc::getpgid(helper) }, pid as i32, "it runs, in the child's group");
+        running.kill_group(pid);
+        for _ in 0..60 {
+            // Ended: gone, or not yet reaped by whoever it was given to.
+            if unsafe { libc::getpgid(helper) } != pid as i32 || std::fs::read_to_string(format!("/proc/{helper}/stat")).is_ok_and(|s| s.contains(") Z")) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the helper of a child that is gone runs on");
     }
 
     /// B44 (the fresh review of #1370, point 10a): the same after the signal, when the control socket

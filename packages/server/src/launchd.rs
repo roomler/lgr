@@ -24,6 +24,7 @@
 //!   cgroup. So the service's start clears them first ([`leftovers`]).
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use crate::birth::Process;
 use crate::pointer::Observed;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -298,6 +299,23 @@ pub fn leftovers(ps: &str, me: u32, uid: u32, versions: &Path) -> [Vec<u32>; 2] 
     [others, databases].map(|kind| kind.into_iter().map(|(pid, _)| pid).collect())
 }
 
+/// FR-20.156: those of `pids`, found by a look before, that are still what it found. `born`: when the process began that has an id now;
+/// `again`: a look made after that. One it finds, with the same start before and after it, is the one that is meant.
+///
+/// ⚠ Never the other way: with no answer of `again`, or of `born`, the id alone tells, or the database of a dead supervisor would hold its files
+/// for good.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn still_meant(pids: &[u32], born: &dyn Fn(u32) -> Option<u64>, again: &mut dyn FnMut() -> Option<[Vec<u32>; 2]>) -> Vec<u32> {
+    let before: Vec<Process> = pids.iter().map(|&pid| Process { pid, born: born(pid) }).collect();
+    let found = again();
+    let there = |p: &Process| found.as_ref().is_none_or(|f| f.iter().flatten().any(|&pid| pid == p.pid));
+    let still: Vec<u32> = before.iter().filter(|p| there(p) && !p.given_out_again(born(p.pid))).map(|p| p.pid).collect();
+    if found.is_none() || before.iter().any(|p| p.born.is_none() && still.contains(&p.pid)) {
+        tracing::warn!(?still, "not all of these could be looked at again: told by their ids alone");
+    }
+    still
+}
+
 /// End them, as the supervisor's own stop does: the API first, by its own grace, so a receipt that ends
 /// meanwhile is still written down, and the database after it is gone. SIGTERM, then SIGKILL.
 pub fn end_in_turn(look: &mut dyn FnMut() -> [Vec<u32>; 2], signal: &mut dyn FnMut(&[u32], bool), clock: &mut dyn crate::helper::Clock) {
@@ -408,16 +426,17 @@ pub mod live {
     /// and its database would run on over files a removal deletes.
     pub fn end_leftovers(uid: u32) {
         let Some(root) = Root::here() else { return };
-        let mut look = || {
-            let out = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid=,uid=,comm="]).output();
-            out.map(|o| leftovers(&String::from_utf8_lossy(&o.stdout), std::process::id(), uid, &root.versions())).unwrap_or_default()
+        let look = || {
+            let out = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid=,uid=,comm="]).output().ok().filter(|o| !o.stdout.is_empty());
+            out.map(|o| leftovers(&String::from_utf8_lossy(&o.stdout), std::process::id(), uid, &root.versions()))
         };
         let mut signal = |pids: &[u32], kill: bool| {
+            let pids = still_meant(pids, &crate::birth::born, &mut || look());
             tracing::warn!(?pids, kill, "the last supervisor was ended without its children: ending them");
             // SAFETY: killpg(2) takes a group's number.
             pids.iter().for_each(|&p| unsafe { libc::killpg(p as i32, if kill { libc::SIGKILL } else { libc::SIGTERM }); });
         };
-        end_in_turn(&mut look, &mut signal, &mut crate::helper::Wall(Instant::now()));
+        end_in_turn(&mut || look().unwrap_or_default(), &mut signal, &mut crate::helper::Wall(Instant::now()));
     }
 }
 
@@ -609,6 +628,25 @@ mod tests {
             assert_eq!((of(72).len(), of(72).last().unwrap().1, of(71).len()), (1 + killed as usize, killed, 1), "{said:?}");
             assert!(of(71)[0].2 >= Duration::from_secs(api_takes.min(40)), "{said:?}");
         }
+    }
+
+    /// FR-20.156 (#1911): 71 ended after the look that found it, and its id is another's: at once, between the two looks at its start, or
+    /// after them. It is not ended. What is still there is, and so is all of it when nothing can be asked.
+    #[test]
+    fn what_was_given_the_id_of_a_dead_supervisors_child_is_not_ended() {
+        let still = |starts_of_71: [Option<u64>; 2], again: Option<[Vec<u32>; 2]>| {
+            let looks = std::cell::Cell::new(0);
+            let born = |pid: u32| if pid == 71 { starts_of_71[looks.get()] } else { Some(1) };
+            still_meant(&[71, 72], &born, &mut || {
+                looks.set(1);
+                again.clone()
+            })
+        };
+        assert_eq!(still([Some(1), Some(1)], Some([vec![72], vec![71]])), [71, 72]);
+        assert_eq!(still([Some(9), Some(9)], Some([vec![72], vec![]])), [72], "the look after it does not find it");
+        assert_eq!(still([Some(1), Some(9)], Some([vec![72], vec![71]])), [72], "given out after that look");
+        assert_eq!(still([Some(1), Some(1)], None), [71, 72], "the look was not answered");
+        assert_eq!(still([None, None], Some([vec![72], vec![71]])), [71, 72], "a start that cannot be read");
     }
 
     #[test]

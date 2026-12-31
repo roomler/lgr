@@ -35,6 +35,22 @@ then counts, whatever was said. A server with no backup drive is asked nothing.
 - **Not seen:** a new drive at the same place, once the minute's check has written this server's numbers on it: they are then the ones of the disk
   that was put back. The runbook's step stays: read the last printed documents.
 
+## A process told from the next one that is given its id (2026-12-31, FR-20.156, #1911)
+
+**The requirement (FR-20.156):** the server and its update helper take two processes for one only when both the id and the moment the process
+began are the same, and end a process only when it is still the one that is meant. Where the system does not say when one began, the id alone
+tells, as before, and the log says so. A service or a child that hangs is ended in every case.
+
+- **Before**, the id alone told, and Windows gives an id out again within seconds. Found by reading (#1904), never seen in the field.
+- **A backup that died with its API** counted as one that ended by itself when the next API had the same id: the nights it had held were
+  forgotten, so a backup that hangs anew each day could hold the update for a whole window again. No update went on without its own backup.
+- **The helper's watch** counted one crash of the service too few, the exits of the API under a new supervisor too few, and gave a second stop the
+  deadline of the first. On Windows a service seen stopped by a crash and then running is a new process, whatever its id.
+- **The run judged after a failed return** (`SupervisorRun.born`) is kept in the update state with its process's start. Missing (a helper of 0.1.18 or
+  before wrote the state), it is told as before.
+- **The three endings:** the service's process on Windows is held open from before its stop is asked, and Windows gives its id to nobody while it
+  is; the group of a child is left alone once its id is another process's; what a dead supervisor left on a Mac is looked at once more.
+
 ## The way back and the settle asked on lgrai.app (2026-12-30, FR-20.153, B48 step 2, #1279)
 
 **The requirement (FR-20.153):** an administrator of an organization asks, on lgrai.app's Servers page, for the way back of the server that writes

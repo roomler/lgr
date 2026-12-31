@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import type { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
-import { draftOf, line, send } from '../helpers/receipt-world'
+import { draftOf, line, send, TODAY } from '../helpers/receipt-world'
 import { createTestContact, createTestInvoice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { CostLayer, Product, StockLevel, StockMovement } from 'db/models'
 import { createInvoiceStockMovement } from 'services/biz/invoicing.service'
@@ -95,7 +95,7 @@ describe('a credit note\'s goods come back at what they cost (D4)', () => {
     const invoice = await onBank(w, 3)
     await creditNote(w, invoice, 1)
 
-    const day = new Date().toISOString().slice(0, 10)
+    const day = TODAY()
     const entry = reportById('warehouse-operations')!
     const result = await entry.handler!({ orgId: w.orgId, params: validateParams(entry, { operation: 'sales', period: { preset: 'custom', from: day, to: day } }), output: 'table' } as any)
 

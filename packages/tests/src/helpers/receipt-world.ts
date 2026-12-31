@@ -1,5 +1,6 @@
 import { Invoice, POSSession } from 'db/models'
-import { createTestContact } from './factories'
+import { localDayOf } from 'services/biz/local-day'
+import { createTestContact, orgTodayNow, TEST_ORG_TIME_ZONE } from './factories'
 import type { TillWorld } from './till-world'
 
 /**
@@ -16,7 +17,13 @@ export function line(w: TillWorld, quantity = 2, price = 10, taxRate = 20, extra
   }
 }
 
-export const TODAY = () => new Date().toISOString().slice(0, 10)
+/**
+ * The shop's today, `YYYY-MM-DD`: the day in the zone of `tillWorld`'s organisation. ⚠ Never the UTC date: from the shop's
+ * midnight (23:00Z, in summer 22:00Z) to 00:00Z that is still the day before, and the server dates by the shop's (#1899).
+ */
+export const TODAY = () => orgTodayNow()
+/** The shop's day a stored date falls on, a moment as well as a calendar date: what is compared with `TODAY()`. */
+export const dayOf = (at: Date | string) => localDayOf(at, TEST_ORG_TIME_ZONE)
 
 export async function draftOf(w: TillWorld, o: { method?: string; lines?: any[]; type?: string; extra?: Record<string, unknown>; as?: string } = {}) {
   const contact = await createTestContact(w.oid, { companyName: 'Клиент ООД', type: 'customer' } as any)

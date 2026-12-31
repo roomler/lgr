@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct } from '../helpers/factories'
+import { createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct, orgTodayNow } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { dispatchInvoiceController } from 'api/src/invoicing/controllers/dispatch-invoice.controller'
 import { printableDocument } from 'api/src/invoicing/lib/invoice-pdf'
@@ -862,7 +862,7 @@ describe('what a stock note was sold at, where the reports read movements (FR-07
   it('leaves a dispatch an invoice booked for itself, and an article its invoice does not carry, as they were', async () => {
     const w = await world()
     // An invoice typed and issued today: its own dispatch already holds its prices.
-    const today = new Date().toISOString().slice(0, 10)
+    const today = orgTodayNow()
     const sold = await w.typed([[w.bolt, 2, 9.5]], { issueDate: today, dueDate: today })
     expect((await w.send(sold)).status).toBe(200)
     // And a note of two articles whose invoice came to carry only one of them (a state no route makes: a guard for
