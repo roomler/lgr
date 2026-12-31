@@ -513,14 +513,18 @@ export function mdText(value: unknown): string {
     .replace(/\s*(?:\r\n|\r|\n)\s*/g, '<br>')
 }
 
-/** dd.mm.yyyy, as on the legacy printed forms. Empty for missing/invalid dates. */
+/**
+ * A calendar day as dd.mm.yyyy, as on the legacy printed forms: `2026-12-31`, or 00:00 UTC of it. Empty for a missing or
+ * invalid date. It reads no clock's zone, so a stored day prints as itself on any server.
+ *
+ * ⚠ A MOMENT (a till's sale, a movement's booking, now) is the organisation's day, which nothing here knows (#1919): the
+ * caller finds it (`services/biz/local-day.ts#documentDay`) and hands over the day. Given a moment, this names its UTC day.
+ */
 export function fmtDate(d: Date | string | undefined | null): string {
   if (!d) return ''
-  const date = d instanceof Date ? d : new Date(d)
+  const date = new Date(d)
   if (Number.isNaN(date.getTime())) return ''
-  const dd = String(date.getDate()).padStart(2, '0')
-  const mm = String(date.getMonth() + 1).padStart(2, '0')
-  return `${dd}.${mm}.${date.getFullYear()}`
+  return date.toISOString().slice(0, 10).split('-').reverse().join('.')
 }
 
 const CURRENCY_SYMBOL: Record<string, string> = { EUR: '€', BGN: 'лв.', USD: '$', GBP: '£', MKD: 'ден.' }

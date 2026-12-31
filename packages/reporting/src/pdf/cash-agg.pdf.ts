@@ -25,6 +25,8 @@ import {
 interface PdfOptions extends CashAggOptions {
   orgName: string
   period?: { from?: string | Date; to?: string | Date }
+  /** The organisation's today, `YYYY-MM-DD` (`org-day.ts#orgDayName`); the UTC day when nobody says. */
+  generated?: string
   logo?: string
   footerText?: string
 }
@@ -92,7 +94,7 @@ export function buildCashAggHtml(opts: PdfOptions): { html: string; css: string 
   const rowCount = opts.sections.reduce((s, sec) => s + sec.rows.length, 0)
   const metaRows = buildMetaRows([
     period ? { label: i18n.meta.period, value: period } : null,
-    { label: i18n.meta.generated, value: fmtDate(new Date()) },
+    { label: i18n.meta.generated, value: fmtDate(opts.generated || new Date()) },
     { label: i18n.meta.rows, value: rowCount },
   ])
 
@@ -130,7 +132,7 @@ export function buildCashAggHtml(opts: PdfOptions): { html: string; css: string 
   return { html: flattenHtml(`${topBar}\n${body}`), css: CSS }
 }
 
-export async function generateCashAggPDF(opts: PdfOptions): Promise<Buffer<ArrayBuffer> | undefined> {
+export async function generateCashAggPDF(opts: PdfOptions & { generated: string }): Promise<Buffer<ArrayBuffer> | undefined> {
   const { html, css } = buildCashAggHtml(opts)
   const footText = opts.footerText || `${opts.orgName} · ${opts.title}`
   return markdownToPdf(html, {

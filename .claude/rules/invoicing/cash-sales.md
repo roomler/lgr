@@ -38,8 +38,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   fit deletes itself — so nothing locks
   the sale and a refused request burns no SALES_DOC number.
 
-- ⚠ **The invoice is not dated before the sale's day in the org's zone** (#1910): the check reads both dates through
-  `local-day.ts#documentDay`, never the UTC day (a sale rung at 00:30 took an invoice of the day before).
+- ⚠ **The invoice is not dated before the sale's day in the org's zone** (#1910), at its making and by an edit of its
+  draft (#1919): the check reads both dates through `local-day.ts#documentDay`, never the UTC day (a sale rung at 00:30
+  took an invoice of the day before).
 
 - ⚠ **Every reader counts the sale once** (`services/biz/sale-counting.ts`): totals count the cash
   sale and skip invoices with `cashSaleRef`; per customer the invoice counts for its customer and
@@ -58,7 +59,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   payments replace `cash_on_issue`/`card_on_issue`, whose entries are retired), and its
   `taxEventDate` is the sale's date. Its number and amounts never change.
 
-- It fits a sale of the SAME day (Bulgarian time, `saleDay`) that sold every one of its lines, within what that
+- It fits a sale of the SAME day (the org's days, `documentDay`) that sold every one of its lines, within what that
   sale has not invoiced yet. Against a single sale (till or back office) a line must match the
   article, price (½ cent), discount and VAT. ⚠ **An imported till day matches on article and VAT
   only**: it carries one line per article at the day's AVERAGE price (1,899 of 3,418 regal lines

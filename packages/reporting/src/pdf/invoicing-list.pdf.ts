@@ -23,6 +23,8 @@ interface ListOptions {
   locale?: ExportLocale | string
   /** Reporting period shown in the header block, when the caller filtered by date. */
   period?: { from?: string | Date; to?: string | Date }
+  /** The organisation's today, `YYYY-MM-DD` (`org-day.ts#orgDayName`); the UTC day when nobody says. */
+  generated?: string
   /** The org's letterhead logo; falls back to the bundled asset when absent or unusable. */
   logo?: string
   /** Issuer line printed in the page foot (org name / contacts). */
@@ -303,7 +305,7 @@ export function buildListHtml(opts: ListOptions): { html: string; css: string; l
 
   const metaRows = buildMetaRows([
     period ? { label: i18n.meta.period, value: period } : null,
-    { label: i18n.meta.generated, value: fmtDate(new Date()) },
+    { label: i18n.meta.generated, value: fmtDate(opts.generated || new Date()) },
     { label: i18n.meta.rows, value: opts.rows.length },
   ])
 
@@ -370,7 +372,7 @@ export function buildListHtml(opts: ListOptions): { html: string; css: string; l
  * compact  — one table, one row per document, with a totals block underneath.
  * detailed — one block per document (heading band + its line table), then the grand totals.
  */
-export async function generateInvoicingListPDF(opts: ListOptions): Promise<Buffer<ArrayBuffer> | undefined> {
+export async function generateInvoicingListPDF(opts: ListOptions & { generated: string }): Promise<Buffer<ArrayBuffer> | undefined> {
   const { html, css, landscape } = buildListHtml(opts)
   const footText = opts.footerText || `${opts.orgName} · ${opts.title}`
 

@@ -626,8 +626,8 @@ calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summe
   its `issueDate`, a till sale's the moment it was rung, a payment's its time, a session's close `new Date()`:
   `auto-journal.service.ts`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`).
 - ⚠ **A row's day goes out as the org's day, `YYYY-MM-DD` (`dayIn`, `$dateToString` with `timezone`), never as a
-  raw moment**: the PDF (`report.pdf.ts#day`) and the sheet (`toExcelDate`) format a moment on the server's clock, so
-  a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
+  raw moment**: the PDF (`base.pdf.ts#fmtDate`) and the sheet (`toExcelDate`) print a calendar day and name a moment's
+  UTC day, so a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
 - **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
   or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
   as its own day.
@@ -645,3 +645,25 @@ calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summe
   the three exports print, in the sheet and the PDF. Nineteen mutations, each back to the server's clock, each fail it.
   `integration/fiscal-period-auto-create` takes a moment late on 31 October as the org's day: 23:59 Sofia time is
   October's, 00:00 on 1 November there (22:00 UTC) November's.
+
+## A printed date is the organisation's day (2026-12-31, #1919)
+
+- **Found** by the search of #1910: `fmtDate` printed a moment on the server's clock (UTC), so a cash sale rung at 00:30 in
+  Sofia printed the day before, and the invoice made for it printed that day as its tax event and as its sale's, beside
+  an e-mail that said the right day.
+- **Two kinds of value.** A stored day (00:00 UTC of it: an invoice's, a note's, a bill's, a delivery's and an order's
+  date, a due date, a payroll period, a filter's ends) prints as itself, west of UTC too. A moment (a till's sale, its
+  storno, a payment's receipt, what a document booked, when prices were taken, now) prints as the org's day.
+- **Known limit**: an invoice's `issueDate` and a movement's `date` hold either, and nothing stored says which, so
+  `documentDay` reads exactly 00:00:00.000 UTC as a stored day. At and east of UTC both readings give one day; west of
+  it a sale rung in that one millisecond prints the next day. The numbers and the checks read it the same way (#1402).
+- **Where**: `printableDocument`, `buildCompanionData`, `toExportRows` (the list's PDF and sheet, and one document's
+  sheet), `stockMovementDocumentData`, `buildOrderSheetCtx`, `customerOrderCtx`, and „generated" of the lists, the
+  reports, the payroll lists and the articles.
+- ⚠ **A printer prints calendar days and knows no zone** (`packages/reporting`: `fmtDate`, `toExcelDate`): whoever builds
+  what it prints finds the org's day first (`documentDay`, or `localDayOf` for what is always a moment) and hands over
+  `YYYY-MM-DD`. A document's own dates, the sale and the invoice it names, a movement's date and its prices', a list's
+  rows and „generated" all go so; „generated" is a required option of the four list and report PDFs. A new printer that
+  reads the server's clock (`getDate()`) fails `unit/printed-days.test.ts`.
+- Nothing stored changes. Tests: `integration/shop-day-prints.flow.test.ts` (each print through its route, in Sofia in
+  winter and summer, in New York and with no zone), `unit/printed-days.test.ts`.

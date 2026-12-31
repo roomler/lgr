@@ -25,6 +25,7 @@ const LOCALES = ['bg', 'en', 'de', 'mk']
 
 function orderCtx(over: Partial<OrderSheetCtx> = {}): OrderSheetCtx {
   return {
+    generated: '2026-12-15',
     order: {
       orderNumber: 'ORDO-2026-00001', issueDate: new Date('2026-07-26'), expectedDate: new Date('2026-08-10'),
       notes: 'бележка', terms: 'Плащане до 30 дни',

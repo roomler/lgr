@@ -104,7 +104,7 @@ export function buildOrderSheetMarkdown(ctx: OrderSheetCtx, variant: 'supplier' 
   const { notes, terms } = orderTexts(ctx.order)
   if (notes) md += `**${t.notes}:** ${esc(notes)}\n\n`
   if (terms) md += `**${t.terms}:** ${esc(terms)}\n\n`
-  md += `---\n\n*${t.generated}: ${new Date().toISOString().split('T')[0]}*\n`
+  md += `---\n\n*${t.generated}: ${ctx.generated}*\n`
 
   return md
 }

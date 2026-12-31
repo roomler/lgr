@@ -3,6 +3,7 @@ import { Contact, Org } from 'db/models'
 import type { CompanionDocData } from 'reporting/pdf/companion-doc.pdf'
 import { sourceDocLabel } from 'reporting/companion-doc.i18n'
 import { personNameOf } from 'services/biz/creator-name'
+import { documentDay, zoneOrBulgarian } from 'services/biz/local-day'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
 import { orgFooterLine } from './invoice-pdf.js'
 import type { CompanionDocKind } from '../controllers/invoice.controller.js'
@@ -56,12 +57,15 @@ export async function buildCompanionData(
     personNameOf(orgId, invoice.createdBy),
   ])
 
-  return {
+  const data: CompanionDocData = {
     ...companionBase(invoice, kind, number, locale, contact, org, creator),
     // Same letterhead the invoice form prints; the generator falls back to the bundled asset.
     logo: (await getOrgLogoDataUri(orgId)) ?? org?.logo,
     ...Object.fromEntries(Object.entries(over).filter(([, v]) => v !== undefined)),
   }
+  // Each date as the org's day (#1919): a cash sale keeps the moment it was rung, an invoice and a delivery a stored day.
+  const dayOf = (at: Date | string) => documentDay(at, zoneOrBulgarian(org?.settings?.timezone))
+  return { ...data, date: dayOf(data.date), sourceDocs: data.sourceDocs.map(d => ({ ...d, date: dayOf(d.date) })) }
 }
 
 function companionBase(invoice: any, kind: CompanionDocKind, number: string, locale: string, contact: any, org: any, creator: string): CompanionDocData {

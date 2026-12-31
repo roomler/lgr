@@ -207,7 +207,7 @@ export async function productExportPdfOptions(
   req: ProductExportInput,
   user: AccessCaller | null | undefined,
   opts: ProductExportOptions = {},
-): Promise<{ refusal: ProductExportRefusal } | { options: ReportPdfOptions }> {
+): Promise<{ refusal: ProductExportRefusal } | { options: ReportPdfOptions & { generated: string } }> {
   const prepared = await prepareProductExport(orgId, { ...req, format: 'pdf' }, user, opts)
   if ('refusal' in prepared) return prepared
   const labels = req.labels ?? {}
@@ -223,6 +223,7 @@ export async function productExportPdfOptions(
       orgName: org.name,
       columns,
       rows,
+      generated: await orgDayName(orgId),
       locale: prepared.locale,
       logo: (await getOrgLogoDataUri(orgId)) ?? org.logo,
       labels: {

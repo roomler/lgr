@@ -98,6 +98,16 @@ export function documentDay(value: Date | string | number | null | undefined, ti
   return at.getTime() % 86_400_000 === 0 ? at.toISOString().slice(0, 10) : localDayOf(at, timeZone)
 }
 
+/**
+ * The instants within which every document of `day` lies, whichever way it keeps its date (`documentDay`): the day as
+ * `timeZone`'s clock has it, and its own 00:00 UTC, which west of UTC is before that day starts. ⚠ West of UTC the span
+ * holds the evening before and the NEXT day's 00:00 UTC too: what it finds is asked for its `documentDay` (#1919).
+ */
+export function documentDaySpan(day: string, timeZone: string): { $gte: Date; $lte: Date } {
+  const start = Math.min(localDayStart(day, timeZone).getTime(), Date.parse(`${day}T00:00:00.000Z`))
+  return { $gte: new Date(start), $lte: localDayEnd(day, timeZone) }
+}
+
 /** The last millisecond of `date` (`YYYY-MM-DD`) in `timeZone`. */
 export function localDayEnd(date: string, timeZone: string = BULGARIAN_TIME_ZONE): Date {
   const m = DATE_ONLY.exec(date)
