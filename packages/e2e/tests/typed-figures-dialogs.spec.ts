@@ -107,6 +107,13 @@ test('the till opens and closes on the cash on the screen, or not at all', async
     await expect(said(page)).toContainText('Opening Balance: “3,,50”')
     await expect(float).toBeFocused()
     expect(await session('open')).toBeUndefined()
+    // Closed over a wrong text and opened again: neither its mark nor the 3 it began with.
+    await opening.getByRole('button', { name: 'Cancel' }).click()
+    await expect(opening).toBeHidden()
+    await page.getByRole('button', { name: 'Open Session' }).first().click()
+    await expect(float).toHaveValue('0.00')
+    await expect(box(opening)).not.toHaveClass(marked)
+    await expect(start).toBeEnabled()
     await type(page, float, '1 234,50')
     await press(page, start)
     await expect(opening).toBeHidden()

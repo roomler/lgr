@@ -10,7 +10,7 @@
           <h1 class="text-h5">{{ $t('nav.csTerminal') }}</h1>
           <p class="text-body-2 text-medium-emphasis">{{ $t('pos.noActiveSession') }}</p>
         </div>
-        <v-btn color="primary" @click="openSessionDialog = true">{{ $t('pos.openSession') }}</v-btn>
+        <v-btn color="primary" @click="openingBalance = 0; openSessionDialog = true">{{ $t('pos.openSession') }}</v-btn>
       </v-card-text>
     </v-card>
 
