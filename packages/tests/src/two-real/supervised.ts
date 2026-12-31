@@ -24,7 +24,24 @@ export const EXE = join(REPO, 'packages', 'server', 'target', 'debug', WIN ? 'lg
 export const BEFORE = '0.9.8'
 export const NEXT = '0.9.9'
 
-const freePort = () => { const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } }); const p = s.port; s.stop(true); return p }
+/**
+ * A port nobody has now, and nobody is given before the server binds it, seconds later: from BELOW the range the system takes the ports
+ * of outgoing connections from (32768 up on Linux, 49152 on Windows and a Mac). One asked for as `port: 0` comes from that range, and a
+ * connection of a mongod beside it had it by then: "the setup console cannot listen (Address already in use)", 2026-12-31.
+ */
+const given = new Set<number>()
+function freePort(): number {
+  for (let tries = 0; tries < 200; tries++) {
+    const port = 20_000 + Math.floor(Math.random() * 12_000)
+    if (given.has(port)) continue
+    try {
+      Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } }).stop(true)
+    } catch { continue }
+    given.add(port)
+    return port
+  }
+  throw new Error('no free port between 20000 and 32000')
+}
 
 export async function until<T>(what: string, f: () => Promise<T | false | null | undefined> | T | false | null | undefined, ms = 60_000, every = 50): Promise<T> {
   const end = Date.now() + ms
