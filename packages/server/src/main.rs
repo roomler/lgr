@@ -9,6 +9,7 @@ mod arp;
 mod arp_windows;
 mod awake;
 mod backoff;
+mod birth;
 mod build_kind;
 mod child;
 mod certs;

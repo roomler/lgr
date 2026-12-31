@@ -14,7 +14,7 @@ fn never(v: &str) -> Verdict {
     panic!("{v} is not watched")
 }
 fn run_of(pid: u32) -> install::SupervisorRun {
-    install::SupervisorRun { pid, started: Some(i64::from(pid) * 1000) }
+    install::SupervisorRun { pid, started: Some(i64::from(pid) * 1000), born: None }
 }
 /// The server with the whole of `v` running.
 fn whole(root: &Root, v: &str) -> Recorded {

@@ -46,6 +46,7 @@ mod by_handover;
 mod follows;
 pub mod page_ask;
 
+use crate::birth::Process;
 use crate::install::{self, Attempt, Lock, Plan, Root, UpdateState};
 use crate::pointer;
 use anyhow::{Context, Result};
@@ -186,7 +187,9 @@ fn roughly(secs: u64) -> String {
 pub struct Watch {
     /// The version watched: only a supervisor that runs it confirms it (#1062).
     expected: String,
-    last_pid: Option<u32>,
+    /// FR-20.156: when the process began that the look now judged names ([`Watch::judge`]). None: not known.
+    born: Option<u64>,
+    last: Option<Process>,
     /// The OS's own count of the service's automatic restarts, when it keeps one (Linux).
     last_auto: Option<u32>,
     /// Seen stopped with an error since the process last seen running (Windows).
@@ -196,13 +199,13 @@ pub struct Watch {
     /// the watch began is before 0).
     api_exits: Vec<i64>,
     /// B44: the supervisor process last read, and how many of its API's exits are already counted.
-    api_seen: Option<(Option<u32>, u32)>,
+    api_seen: Option<(Option<Process>, u32)>,
     down_since: Option<u64>,
     /// Since when a supervisor that runs another version has answered, and the process it answered
     /// from (#1062). The time is that one process's: a restart since (an operator's, which the status
     /// asks for, after a package that restarted nothing) starts it again, because a new process
     /// answers before it has said which version it runs.
-    elsewhere: Option<(u64, Option<u32>)>,
+    elsewhere: Option<(u64, Option<Process>)>,
     /// B44: the seconds the service was seen stopping, which the watch does not count, and since when
     /// the stop now seen began (on the caller's clock).
     stopped_secs: u64,
@@ -210,7 +213,7 @@ pub struct Watch {
     /// B44 W5 (F7): the stop the SCM reports (the process stopping, B44 W6, and its checkpoint), and
     /// until when (on the caller's clock) its wait hint holds the watch still: from the time that
     /// checkpoint of that process was first seen.
-    stop_hint: Option<((Option<u32>, u32), u64)>,
+    stop_hint: Option<((Option<Process>, u32), u64)>,
     /// B47 mend (F2): no confirmation before this many seconds of the watch's clock, however clean the
     /// run: a person's way back is watched through the whole crash window ([`back_numbers`]). 0: none.
     at_least: u64,
@@ -302,7 +305,8 @@ impl Watch {
     pub fn new(expected: &str) -> Self {
         Self {
             expected: expected.to_string(),
-            last_pid: None,
+            born: None,
+            last: None,
             last_auto: None,
             crash_seen: false,
             restarts: Vec::new(),
@@ -342,12 +346,17 @@ impl Watch {
             self.stop_hint = None;
             return true;
         };
-        let stop = (pid, checkpoint);
+        let process = self.process(pid);
         match self.stop_hint {
-            Some((seen, _)) if seen == stop => {}
-            _ => self.stop_hint = Some((stop, now.saturating_add(secs))),
+            Some(((seen, at), _)) if at == checkpoint && same(seen, process) => {}
+            _ => self.stop_hint = Some(((process, checkpoint), now.saturating_add(secs))),
         }
         self.stop_hint.is_some_and(|(_, until)| now < until)
+    }
+
+    /// The process a look names: its id, and when it began.
+    fn process(&self, pid: Option<u32>) -> Option<Process> {
+        pid.map(|pid| Process { pid, born: self.born })
     }
 
     /// B44: the watch's own clock, which stands still while the service is stopping, for
@@ -401,6 +410,7 @@ impl Watch {
                 .is_some_and(|(secs, limit)| secs < limit);
         let within_hint = self.within_hint(now, observed.pid, observed.stop_hint);
         let service_stopping = observed.stopping && within_hint;
+        let process = self.process(observed.pid);
         let (now, stopping) = self.clock(now, service_stopping || api_stop_asked);
         if stopping {
             // Whatever answers next is another process (#1062).
@@ -422,7 +432,7 @@ impl Watch {
         } else {
             // Windows: a new process is a restart after a crash only when the service was seen
             // stopped with an error since the last one, which the SCM's recovery holds for at least
-            // 5 s. A new process with nothing seen between was a fast stop and start that someone
+            // 5 s. Seen so, it is a new one whatever its id (FR-20.156). A new process with nothing seen between was a fast stop and start that someone
             // asked for. A systemd too old to count says neither: every new process counts, as it
             // always did. (Only while it runs: on Linux the old process is still seen stopping right
             // after the switch, and that is not a crash.)
@@ -430,18 +440,18 @@ impl Watch {
                 self.crash_seen = true;
             }
             if observed.running {
-                if let Some(pid) = observed.pid {
-                    if self.last_pid != Some(pid) {
+                if let Some(pid) = process {
+                    if self.crash_seen || !same(self.last, process) {
                         let crash = match observed.crashed {
                             Some(_) => self.crash_seen,
                             None => true,
                         };
-                        if self.last_pid.is_some() && crash {
+                        if self.last.is_some() && crash {
                             self.restarts.push(now);
                         }
                         // Whatever ended the last one, this process starts with a clean slate.
                         self.crash_seen = false;
-                        self.last_pid = Some(pid);
+                        self.last = Some(pid);
                     }
                 }
             }
@@ -459,9 +469,9 @@ impl Watch {
                 // a failure, and the deadline does not run against it.
                 if h.version.as_deref() != Some(self.expected.as_str()) {
                     let since = match self.elsewhere {
-                        Some((since, pid)) if pid == observed.pid => since,
+                        Some((since, seen)) if same(seen, process) => since,
                         _ => {
-                            self.elsewhere = Some((now, observed.pid));
+                            self.elsewhere = Some((now, process));
                             now
                         }
                     };
@@ -484,7 +494,7 @@ impl Watch {
                 // B44: an API that exits again and again, or does not serve, under a supervisor that
                 // runs fails the version by the same numbers as a service that does.
                 if let Some(a) = &h.api {
-                    if let Some(failed) = self.api_step(now, observed.pid, a, t) {
+                    if let Some(failed) = self.api_step(now, process, a, t) {
                         return failed;
                     }
                 }
@@ -523,12 +533,23 @@ impl Watch {
 }
 
 impl Watch {
+    /// One look, judged: what the service manager and the supervisor say, and when the process they name began.
+    ///
+    /// ⚠ The start is read before the supervisor is asked: one that then answers had not ended, so it is that one's start.
+    fn judge(&mut self, now: &dyn Fn() -> u64, observed: Result<pointer::Observed>, says: &dyn Fn() -> Option<serde_json::Value>, born: &dyn Fn(u32) -> Option<u64>, t: &Tuning) -> Verdict {
+        let start = |o: &pointer::Observed| o.pid.and_then(born);
+        let before = observed.as_ref().ok().map(start);
+        let (observed, health) = seen(observed, says);
+        self.born = before.unwrap_or_else(|| start(&observed));
+        self.step(now(), observed, health, t)
+    }
+
     /// B44: count the API's exits the supervisor reports, each once, and judge them and its time not
-    /// served by the watch's numbers. A new supervisor process (another PID) counts from its first
+    /// served by the watch's numbers. A new supervisor process, with the id of the last one too, counts from its first
     /// exit again; its exits before the watch began count by their age, within the window.
-    fn api_step(&mut self, now: u64, pid: Option<u32>, a: &ApiCounts, t: &Tuning) -> Option<Verdict> {
+    fn api_step(&mut self, now: u64, process: Option<Process>, a: &ApiCounts, t: &Tuning) -> Option<Verdict> {
         let counted = match self.api_seen {
-            Some((seen_pid, n)) if seen_pid == pid && n <= a.exits => n,
+            Some((seen, n)) if same(seen, process) && n <= a.exits => n,
             _ => 0,
         };
         let new = (a.exits - counted) as usize;
@@ -537,7 +558,7 @@ impl Watch {
                 self.api_exits.push(now as i64 - *age as i64);
             }
         }
-        self.api_seen = Some((pid, a.exits));
+        self.api_seen = Some((process, a.exits));
         self.api_exits.retain(|&at| (now as i64 - at) < t.crash_window_secs as i64);
         if self.api_exits.len() as u32 >= t.crash_limit {
             return Some(Verdict::Failed(format!("its API exited {} times within {}", self.api_exits.len(), span(t.crash_window_secs))));
@@ -547,6 +568,11 @@ impl Watch {
             _ => None,
         }
     }
+}
+
+/// Whether two looks named the same process, or both named none.
+fn same(a: Option<Process>, b: Option<Process>) -> bool {
+    a.zip(b).map_or(a.is_none() && b.is_none(), |(a, b)| a.is(&b))
 }
 
 /// FR-20.20: the watch's test of a confirmation: the supervisor has run `clean_secs` in one process,
@@ -631,8 +657,8 @@ fn watch_until(t: &Tuning, expected: &str, at_least: u64, left: &dyn Fn() -> boo
         if STOP.load(Ordering::SeqCst) || left() {
             return Verdict::Wait;
         }
-        let (observed, h) = seen(pointer::observe(), &|| status_at(&rt, &crate::ipc::default_endpoint()));
-        match w.step(started.elapsed().as_secs(), observed, h, t) {
+        let says = || status_at(&rt, &crate::ipc::default_endpoint());
+        match w.judge(&|| started.elapsed().as_secs(), pointer::observe(), &says, &crate::birth::born, t) {
             Verdict::Wait => std::thread::sleep(Duration::from_secs(1)),
             v => return v,
         }
@@ -1033,7 +1059,7 @@ const STAYS_DOWN: u32 = 15;
 
 /// B47 mend 5 (F1): the run of the supervisor at `endpoint`: its process and its start by its own
 /// account (`pid`, `now` less `uptimeSecs`), asked within 3 s; with no answer, the process the service
-/// manager names, with no start; None when the service does not run.
+/// manager names, with no start of its own; None when the service does not run.
 fn supervisor_run(endpoint: &str, now: i64) -> Option<install::SupervisorRun> {
     let answered = (|| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
@@ -1041,16 +1067,21 @@ fn supervisor_run(endpoint: &str, now: i64) -> Option<install::SupervisorRun> {
         supervisor_run_from(&answer.status?, now)
     })();
     answered.or_else(|| {
-        let o = pointer::observe().ok().filter(|o| o.running)?;
-        Some(install::SupervisorRun { pid: o.pid?, started: None })
+        run_named(&pointer::observe().ok()?, &crate::birth::born)
     })
+}
+
+/// The run of the supervisor that the service manager names, which gave no answer itself: told by when its process began.
+fn run_named(o: &pointer::Observed, born: &dyn Fn(u32) -> Option<u64>) -> Option<install::SupervisorRun> {
+    let pid = o.pid.filter(|_| o.running)?;
+    Some(install::SupervisorRun { pid, started: None, born: born(pid) })
 }
 
 /// [`supervisor_run`] from the supervisor's status.
 fn supervisor_run_from(status: &serde_json::Value, now: i64) -> Option<install::SupervisorRun> {
     let pid = u32::try_from(status["pid"].as_u64()?).ok()?;
     let up = i64::try_from(status["uptimeSecs"].as_u64()?).ok()?;
-    Some(install::SupervisorRun { pid, started: Some(now.saturating_sub(up)) })
+    Some(install::SupervisorRun { pid, started: Some(now.saturating_sub(up)), born: crate::birth::born(pid) })
 }
 
 /// The supervisor's status, asked within 5 s, or `None` with no answer.
@@ -6520,6 +6551,87 @@ mod tests {
         assert!(!w.within_hint(680, Some(43), Some((1, 180))));
     }
 
+    /// One look of the watch at the process 41 that began at `born`, `says` its supervisor's status.
+    fn look_at_41(w: &mut Watch, now: u64, o: Result<Observed>, born: Option<u64>, says: Option<serde_json::Value>) -> Verdict {
+        w.judge(&|| now, o, &|| says.clone(), &|pid| born.filter(|_| pid == 41), &T)
+    }
+
+    /// FR-20.156 (#1911): a crashed service whose next process is given the id of the last one is started again all the same. With no
+    /// start to tell them by, on Windows the crash that was seen tells; elsewhere nothing does, as before.
+    #[test]
+    fn a_crash_is_counted_though_the_next_process_has_the_same_id() {
+        for born in [None, Some(1)] {
+            let mut w = Watch::new(V);
+            for n in 0..3 {
+                assert_eq!(look_at_41(&mut w, 20 * n, Ok(up_win(41)), born.map(|b| b + n), None), Verdict::Wait);
+                assert_eq!(look_at_41(&mut w, 20 * n + 10, Ok(WIN_CRASHED), None, None), Verdict::Wait);
+            }
+            assert!(matches!(look_at_41(&mut w, 60, Ok(up_win(41)), born.map(|b| b + 3), None), Verdict::Failed(why) if why.contains("restarted 3 times")), "{born:?}");
+        }
+        // A systemd that keeps no count, and nothing seen between: the start alone tells.
+        for (born, failed) in [(Some(1), true), (None, false)] {
+            let mut w = Watch::new(V);
+            let last = (0..4).map(|n| look_at_41(&mut w, n, Ok(up(41)), born.map(|b| b + n), None)).last().unwrap();
+            assert_eq!(matches!(last, Verdict::Failed(_)), failed, "{last:?}");
+        }
+        // One process looked at again and again was started once.
+        let mut w = Watch::new(V);
+        assert!((0..9).all(|n| look_at_41(&mut w, n, Ok(up(41)), Some(1), None) == Verdict::Wait));
+    }
+
+    /// FR-20.156 (#1911): the exits of the API under a supervisor that was started again with the id of the last one are counted from its
+    /// first, and those of one supervisor once, whoever names it.
+    #[test]
+    fn the_apis_exits_under_a_new_supervisor_with_the_same_id_are_counted() {
+        let says = |ago: &[u64]| Some(serde_json::json!({ "pid": 41, "uptimeSecs": 30, "homeVersion": V, "apiWatch": { "exits": ago.len(), "exitSecsAgo": ago } }));
+        let mut w = Watch::new(V);
+        assert_eq!(look_at_41(&mut w, 40, Ok(up_win(41)), Some(1), says(&[20, 10])), Verdict::Wait);
+        assert_eq!(look_at_41(&mut w, 41, Err(anyhow::anyhow!("the service manager is away")), Some(1), says(&[21, 11])), Verdict::Wait, "each once");
+        let last = look_at_41(&mut w, 80, Ok(up_win(41)), Some(2), says(&[8, 4]));
+        assert!(matches!(&last, Verdict::Failed(why) if why.contains("its API exited 4 times")), "{last:?}");
+        // With no start: by the id alone.
+        let mut w = Watch::new(V);
+        assert_eq!(look_at_41(&mut w, 40, Ok(up_win(41)), None, says(&[20, 10])), Verdict::Wait);
+        assert_eq!(look_at_41(&mut w, 80, Ok(up_win(41)), None, says(&[8, 4])), Verdict::Wait);
+    }
+
+    /// FR-20.156 (#1911): a stop of another process with the same id, at the same checkpoint, has its own hint.
+    #[test]
+    fn a_second_stop_under_the_same_process_id_has_its_own_hint() {
+        let mut w = Watch::new(V);
+        w.born = Some(1);
+        assert!(w.within_hint(0, Some(41), Some((1, 180))));
+        assert!(!w.within_hint(200, Some(41), Some((1, 180))), "the same stop, past its hint");
+        w.born = Some(2);
+        assert!(w.within_hint(200, Some(41), Some((1, 180))), "the second one's own");
+        assert!(!w.within_hint(380, Some(41), Some((1, 180))), "and its own end");
+    }
+
+    /// FR-20.156 (#1911): the run of a supervisor is told from the one judged by when its process began: a person's start after a failed return
+    /// is seen whatever id it was given, with no answer of it and soon after too. With no start read, or one recorded by a helper from
+    /// before it, the id tells as it did.
+    #[test]
+    fn a_new_run_with_the_id_of_the_one_judged_is_not_that_one() {
+        let named = |born: Option<u64>| run_named(&up_win(41), &move |_| born).unwrap();
+        let answered = |started: i64, born: Option<u64>| install::SupervisorRun { pid: 41, started: Some(started), born };
+        let after = |judged: &install::SupervisorRun, run: &install::SupervisorRun| {
+            // As the state keeps it.
+            let judged = serde_json::from_str(&serde_json::to_string(judged).unwrap()).unwrap();
+            install::Returned { verdict: Some(install::ReturnVerdict { judged: Some(judged), ..Default::default() }), ..Default::default() }.started_after_verdict(run)
+        };
+        for judged in [named(Some(1)), answered(1_000, Some(1))] {
+            assert!(after(&judged, &named(Some(2))) && after(&judged, &answered(1_100, Some(2))), "started by a person since: {judged:?}");
+            assert!(!after(&judged, &named(Some(1))) && !after(&judged, &answered(1_001, Some(1))), "that one: {judged:?}");
+            assert!(!after(&judged, &named(None)) && !after(&judged, &answered(1_001, None)), "{judged:?}");
+        }
+        assert!(!after(&named(None), &named(Some(2))));
+        // The night's start in its own process (Linux) is a later run by its own account, and by the service manager's word alone the same.
+        assert!(after(&answered(1_000, Some(1)), &answered(9_000, Some(1))) && !after(&answered(9_000, Some(1)), &named(Some(1))));
+        assert_eq!(run_named(&DOWN, &|_| Some(1)), None);
+        // A state from before says nothing of it, and an older helper reads past it.
+        assert_eq!(serde_json::to_value(answered(5, None)).unwrap(), serde_json::json!({ "pid": 41, "started": 5 }));
+    }
+
     /// A version, the mongod its home carries, and the compatibility versions that mongod opens.
     type Home = (&'static str, &'static str, &'static [&'static str]);
 
@@ -7531,7 +7643,7 @@ mod tests {
     }
 
     /// B47 mend 5 (F1): a supervisor's run, where the test does not turn on which.
-    const ANY_RUN: install::SupervisorRun = install::SupervisorRun { pid: 1, started: None };
+    const ANY_RUN: install::SupervisorRun = install::SupervisorRun { pid: 1, started: None, born: None };
 
     /// B47: 1.1.0 confirmed over 1.0.0, its way back open, both whole on disk.
     fn back_open() -> (tempfile::TempDir, Root, UpdateState) {
@@ -7998,7 +8110,7 @@ mod tests {
         // start after the verdict, and wakes the helper; the first start that serves applies the steps
         // again, once.
         assert_eq!(r.verdict.as_ref().unwrap().judged, None);
-        let person = install::SupervisorRun { pid: 5100, started: Some(due + 50) };
+        let person = install::SupervisorRun { pid: 5100, started: Some(due + 50), born: None };
         assert!(crate::updates::mark_wake_due(Some(&s), "1.1.0", &person, None), "woken to watch it");
         assert!(named_again(&root, data.path(), "1.1.0"));
         served(&root, data.path(), "1.1.0");
@@ -8042,7 +8154,7 @@ mod tests {
         let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
         back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
         let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
-        let judged = install::SupervisorRun { pid: 4200, started: Some(75) };
+        let judged = install::SupervisorRun { pid: 4200, started: Some(75), born: None };
         let world = Recorded { service: Some("1.0.0".into()), supervisor: Some(judged.clone()), ..Recorded::on(&root) };
         let crashes = || Verdict::Failed("its API exited 3 times within 10 minutes".into());
         assert_eq!(back_watch(&root, &mark, &world, &mut |_| crashes(), &|| 80).unwrap(), BackEnd::Returned(crashes()));
@@ -8061,7 +8173,7 @@ mod tests {
         }
         assert!(UpdateState::load(&root).unwrap().return_live().is_some_and(install::Returned::person_needed), "the alarm stands");
         // A person starts it again, and it crash-loops too: watched, failed, named by the verdict.
-        let again = install::SupervisorRun { pid: 4300, started: Some(1_000) };
+        let again = install::SupervisorRun { pid: 4300, started: Some(1_000), born: None };
         assert!(crate::updates::mark_wake_due(Some(&s), "1.1.0", &again, None));
         let world = Recorded { service: Some("1.1.0".into()), supervisor: Some(again.clone()), ..Recorded::on(&root) };
         assert_eq!(return_started_again(&root, &world, &mut |_| crashes(), &|| 1_700).unwrap(), Some(crashes()));
@@ -8072,7 +8184,7 @@ mod tests {
         assert!(!crate::updates::mark_wake_due(Some(&s), "1.1.0", &again, None), "woken no more for it");
         assert_eq!(return_started_again(&root, &world, &mut |_| panic!("watched once"), &|| 1_800).unwrap(), None);
         // A start that runs clean by the full numbers ends it.
-        let fixed = install::SupervisorRun { pid: 4400, started: Some(2_000) };
+        let fixed = install::SupervisorRun { pid: 4400, started: Some(2_000), born: None };
         assert!(crate::updates::mark_wake_due(Some(&s), "1.1.0", &fixed, None));
         let world = Recorded { service: Some("1.1.0".into()), supervisor: Some(fixed.clone()), ..Recorded::on(&root) };
         assert_eq!(return_started_again(&root, &world, &mut |_| Verdict::Confirmed, &|| 2_700).unwrap(), Some(Verdict::Confirmed));
