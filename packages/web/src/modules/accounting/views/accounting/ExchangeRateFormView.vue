@@ -30,11 +30,10 @@
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.rate"
+          <DecimalField
+            v-model="form.rate"
             :label="$t('accounting.rate')"
-            type="number"
-            step="0.000001"
+            blank
             :rules="[rules.required]"
             density="compact"
           />
@@ -79,6 +78,7 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const { t } = useI18n()
 const route = useRoute()

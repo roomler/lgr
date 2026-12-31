@@ -186,7 +186,7 @@
         <v-card-title>{{ $t('pos.openSession') }}</v-card-title>
         <v-card-text>
           <v-select v-model="sessionWarehouseId" :items="warehouses" item-title="name" item-value="id" :label="$t('warehouse.warehouse')" class="mb-2" />
-          <v-text-field v-model.number="openingBalance" :label="$t('pos.openingBalance')" type="number" />
+          <DecimalField v-model="openingBalance" :label="$t('pos.openingBalance')" :decimals="2" blank />
         </v-card-text>
         <v-card-actions>
           <v-spacer />
@@ -292,6 +292,7 @@ import { createDeviceReads, READ_DEADLINE_MS, type DeviceSeen } from '../device-
 import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 // FR-30.23: the drag library comes with the picker, when it opens, and not with the screen.
 const LineColumnPickerDialog = defineAsyncComponent(() => import('ui-shared/components/LineColumnPickerDialog.vue'))
@@ -663,6 +664,7 @@ async function finishKept(sale: KeptSale) {
 }
 
 async function doOpenSession() {
+  if (!figuresRead()) return
   if (!sessionWarehouseId.value) return
   loading.value = true
   const body = {

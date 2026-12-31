@@ -18,7 +18,7 @@
             <div v-if="markOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mark">{{ $t('servers.lastNumbers.mark', { n: markOf(s)?.last }) }}{{ markOf(s)?.at ? ` ${$t('servers.lastNumbers.markAt', { at: fmtDate(markOf(s)?.at) })}` : '' }}</div>
           </v-col>
           <v-col cols="12" sm="6">
-            <v-text-field v-model.number="siteNumbers[s.prefix + '|' + s.year]" type="number" :min="0" density="compact" hide-details :data-test="'last-' + s.prefix" />
+            <DecimalField v-model="siteNumbers[s.prefix + '|' + s.year]" blank :min="0" density="compact" hide-details :data-test="'last-' + s.prefix" />
           </v-col>
         </v-row>
         <!-- AC 49: what each fiscal device says, beside the last receipt this database recorded on it. -->
@@ -92,6 +92,8 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
 import { driveRefusal, type DriveRefusal } from './last-numbers-drive'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * Whether the org's legal numbering waits for the last numbers issued at the site, and recording
@@ -105,6 +107,7 @@ const props = defineProps<{ onServer?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const { t, te } = useI18n()
+const { figuresRead } = useFigures()
 const { showSnackbar } = useSnackbar()
 const appStore = useAppStore()
 
@@ -164,6 +167,7 @@ async function reload() {
 }
 
 async function saveLastNumbers(withoutDrive = false) {
+  if (!figuresRead()) return
   if (!lastNumbers.value) return
   lastNumbersBusy.value = true
   try {

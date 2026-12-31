@@ -88,7 +88,7 @@
               />
             </v-col>
             <v-col cols="12" md="2">
-              <v-text-field v-model.number="device.tcpPort" :label="t('pos.device.port')" type="number" density="compact" />
+              <DecimalField v-model="device.tcpPort" :label="t('pos.device.port')" blank density="compact" />
             </v-col>
           </v-row>
         </v-tabs-window-item>
@@ -273,8 +273,8 @@
               <v-card variant="outlined" data-testid="report-fmReportByNumber">
                 <v-card-title class="text-subtitle-1">{{ t('pos.device.reports.fmByNumber') }}</v-card-title>
                 <v-card-text>
-                  <v-text-field v-model.number="reportParams.fmStartNumber" :label="t('pos.device.reports.startNumber')" type="number" :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
-                  <v-text-field v-model.number="reportParams.fmEndNumber" :label="t('pos.device.reports.endNumber')" type="number" :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
+                  <DecimalField v-model="reportParams.fmStartNumber" :label="t('pos.device.reports.startNumber')" blank :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
+                  <DecimalField v-model="reportParams.fmEndNumber" :label="t('pos.device.reports.endNumber')" blank :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
                   <v-switch v-model="reportParams.fmNumberDetailed" :label="t('pos.deviceReport.detailed')" :disabled="!has('fmReportByNumber')" density="compact" hide-details color="primary" />
                   <p v-if="!has('fmReportByNumber')" class="text-caption text-medium-emphasis mt-2" data-testid="why-fmReportByNumber">
                     <v-icon icon="mdi-information-outline" size="small" class="mr-1" />{{ why('fmReportByNumber') }}
@@ -443,8 +443,11 @@ import { grantOfViewer, runsDevices } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
 import { zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { clockOffsetKind, formatClockStep, type ClockHeld } from 'config/fiscal-clock'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const { t, te } = useI18n()
+const { figuresRead } = useFigures()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
@@ -926,6 +929,7 @@ async function printFmReportByDate() {
 }
 
 async function printFmReportByNumber() {
+  if (!figuresRead()) return
   reportLoading.fmReportNumber = true
   try {
     await fmReportOn(deviceId.value, {

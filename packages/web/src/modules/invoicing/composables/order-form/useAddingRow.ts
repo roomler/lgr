@@ -30,6 +30,8 @@ export interface AddingRowDeps {
   lineOf: (node: TreeNode) => LineRow
   allocOf: (node: TreeNode) => AllocRow
   staged: StagedChanges
+  /** Is every figure on the page one (#1882)? The row is not added with a text in its quantity. */
+  figuresRead: () => boolean
   /** Opens the row in its supplier's tree. */
   openRow: (node: TreeNode) => void
   t: Translate
@@ -90,6 +92,7 @@ export function useAddingRow(deps: AddingRowDeps): AddingRowEditor {
     const a = adding.value
     const parent = a ? deps.tree().index.get(a.parentId) : undefined
     if (!a || !parent) return
+    if (!deps.figuresRead()) return
     const p = draftProblems.value
     if (p.warehouse || p.client || p.qty) {
       draft.showErrors = true

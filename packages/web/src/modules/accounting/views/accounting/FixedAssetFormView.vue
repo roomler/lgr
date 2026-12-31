@@ -64,20 +64,22 @@
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.purchasePrice"
+          <DecimalField
+            v-model="form.purchasePrice"
             :label="$t('accounting.purchasePrice')"
-            type="number"
+            :min-decimals="2"
+            blank
             :suffix="currency"
             :rules="[rules.required]"
             density="compact"
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.salvageValue"
+          <DecimalField
+            v-model="form.salvageValue"
             :label="$t('accounting.salvageValue')"
-            type="number"
+            :min-decimals="2"
+            blank
             :suffix="currency"
             density="compact"
           />
@@ -91,10 +93,10 @@
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.usefulLifeYears"
+          <DecimalField
+            v-model="form.usefulLifeYears"
             :label="$t('accounting.usefulLife')"
-            type="number"
+            blank
             :suffix="$t('accounting.years')"
             :rules="[rules.required]"
             density="compact"
@@ -184,10 +186,10 @@
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.taxDepreciationRate"
+          <DecimalField
+            v-model="form.taxDepreciationRate"
             :label="$t('accounting.fixedAssetBooks.tax.rate')"
-            type="number"
+            blank
             suffix="%"
             :hint="rateHint"
             persistent-hint
@@ -197,10 +199,10 @@
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.taxUsefulLifeMonths"
+          <DecimalField
+            v-model="form.taxUsefulLifeMonths"
             :label="$t('accounting.fixedAssetBooks.tax.months')"
-            type="number"
+            blank
             :suffix="$t('accounting.fixedAssetBooks.tax.monthsUnit')"
             :hint="hints.years !== undefined ? $t('accounting.fixedAssetBooks.tax.inYears', { years: number(hints.years) }) : ''"
             persistent-hint
@@ -210,10 +212,11 @@
           />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field
-            v-model.number="form.taxValue"
+          <DecimalField
+            v-model="form.taxValue"
             :label="$t('accounting.fixedAssetBooks.tax.value')"
-            type="number"
+            :min-decimals="2"
+            blank
             :suffix="currency"
             :hint="$t('accounting.fixedAssetBooks.tax.valueHint')"
             :error-messages="taxError('taxValue')"
@@ -369,6 +372,7 @@ import EntityLink from 'ui-shared/components/EntityLink.vue'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import { DEPRECIATION_METHODS, FIXED_ASSET_STATUSES, TAX_CATEGORIES, dayOf, taxSchedule, type TaxField } from 'config/fixed-asset-tax'
 import { useAccountingStore } from '../../store/accounting.store'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 import {
   analyticLinks, assetCurrency, bookPlan, emptyForm, formOf, isImportedAsset, payloadOf, rateAfterCategoryChange, refusalKey,
   statusLabelKey, taxErrorKey, taxFieldProblems, taxHints, taxValueAfterCategoryChange, type AnalyticLink, type FixedAssetForm,

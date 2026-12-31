@@ -51,13 +51,12 @@
                   <td>{{ l.description }}</td>
                   <td class="text-end text-no-wrap">{{ l.left }} {{ l.unit || '' }}</td>
                   <td class="text-end">
-                    <v-text-field
+                    <DecimalField
                       v-if="l.left > 0"
-                      v-model.number="l.take"
-                      type="number"
+                      v-model="l.take"
+                      blank
                       min="0"
                       :max="l.left"
-                      step="any"
                       density="compact"
                       variant="outlined"
                       hide-details
@@ -145,6 +144,8 @@ import { canPickPart } from '../../cash-register/storno'
 import { paymentMethodKey } from '../../composables/usePaymentMethods'
 import { stornoHoldOfDialog } from '../../cash-register/till-word'
 import { useTillWordHold } from '../../cash-register/use-till-word-hold'
+import DecimalField from '../DecimalField.vue'
+import { useFigures } from '../../composables/typed-figures'
 
 export interface StornoTarget {
   id: string
@@ -174,6 +175,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const { formatCurrency } = useCurrency()
 
 const reason = ref<string>('customer_return')
@@ -294,6 +296,7 @@ useTillWordHold(() => stornoHoldOfDialog({
 const attempt = createIdempotentAction()
 
 async function submit() {
+  if (!figuresRead()) return
   if (!props.sale || (needsSession.value && !targetSession.value)) return
   submitting.value = true
   error.value = ''

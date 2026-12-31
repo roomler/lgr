@@ -96,10 +96,10 @@
           <v-checkbox v-model="list.noSupplier" :label="$t('warehouse.supplierFacts.noSupplier')" hide-details density="compact" data-testid="filter-no-supplier" />
         </v-col>
         <v-col cols="6" md="auto">
-          <v-text-field v-model="list.stockMin" :label="$t('warehouse.supplierFacts.stockFrom')" type="number" hide-details density="compact" class="stock-bound" data-testid="filter-stock-min" />
+          <DecimalField :model-value="list.stockMin" @update:model-value="(value: number) => { list.stockMin = String(value) }" @cleared="list.stockMin = ''" :label="$t('warehouse.supplierFacts.stockFrom')" hide-details density="compact" class="stock-bound" data-testid="filter-stock-min" />
         </v-col>
         <v-col cols="6" md="auto">
-          <v-text-field v-model="list.stockMax" :label="$t('warehouse.supplierFacts.stockTo')" type="number" hide-details density="compact" class="stock-bound" data-testid="filter-stock-max" />
+          <DecimalField :model-value="list.stockMax" @update:model-value="(value: number) => { list.stockMax = String(value) }" @cleared="list.stockMax = ''" :label="$t('warehouse.supplierFacts.stockTo')" hide-details density="compact" class="stock-bound" data-testid="filter-stock-max" />
         </v-col>
         <v-col cols="12" md class="d-flex align-center flex-wrap ga-2">
           <v-chip
@@ -133,6 +133,7 @@ import { useI18n } from 'vue-i18n'
 import TagInput from '../TagInput.vue'
 import { useProductTypes } from '../../composables/useProductTypes'
 import type { ProductList } from '../../composables/product-list/useProductList'
+import DecimalField from '../DecimalField.vue'
 
 defineProps<{
   list: ProductList

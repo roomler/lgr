@@ -27,9 +27,9 @@
           <v-btn icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="emit('find')" />
           <ContactEditButton :contact-id="state.contactId" :org-url="orgUrl" size="x-small" @updated="(c) => emit('contact-updated', c)" />
         </div>
-        <v-text-field
-          v-model.number="state.quantity"
-          type="number"
+        <DecimalField
+          v-model="state.quantity"
+          blank
           min="0"
           :max="state.free"
           :label="$t('invoicing.qty')"
@@ -46,7 +46,7 @@
           color="primary"
           variant="flat"
           :disabled="!state.contactId || !(state.quantity > 0) || state.quantity > state.free"
-          @click="emit('submit')"
+          @click="figuresRead() && emit('submit')"
         >
           {{ $t('invoicing.reserve') }}
         </v-btn>
@@ -65,6 +65,8 @@ import { useI18n } from 'vue-i18n'
 import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import type { ClientChangeState } from '../../composables/order-form/useStagedReservations'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const props = defineProps<{
   state: ClientChangeState
@@ -75,6 +77,7 @@ const props = defineProps<{
   orgUrl: string
 }>()
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 /** A deactivated contact is marked, and choosable only as the client the reservation holds now. */
 const itemProps = inactiveContactItemProps(() => t('common.inactive'), () => [props.state.contactId])
 const emit = defineEmits<{

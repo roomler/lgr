@@ -25,7 +25,7 @@
             <div v-for="fs in line.freeStock" :key="fs.warehouseId" class="d-flex align-center ga-2 mb-1">
               <v-chip size="x-small" variant="tonal">{{ sugLookup.warehouses?.[fs.warehouseId] || fs.warehouseId }}</v-chip>
               <span class="text-caption">{{ $t('invoicing.freeQty') }}: {{ fs.available }}</span>
-              <v-text-field v-model.number="fs._qty" type="number" min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
+              <DecimalField v-model="fs._qty" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
               <v-btn size="x-small" color="primary" variant="tonal" :loading="acting" @click="reserveFromStock(line, fs)">{{ $t('invoicing.reserve') }}</v-btn>
             </div>
           </div>
@@ -40,7 +40,7 @@
                 <template v-if="inc.expectedDate"> · {{ formatDate(inc.expectedDate) }}</template>
               </span>
               <v-icon v-if="inc.late" size="14" color="error" :title="$t('invoicing.lateDelivery')">mdi-clock-alert-outline</v-icon>
-              <v-text-field v-model.number="inc._qty" type="number" min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
+              <DecimalField v-model="inc._qty" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
               <v-btn size="x-small" color="primary" variant="tonal" :loading="acting" @click="reserveFromOrder(line, inc)">{{ $t('invoicing.reserve') }}</v-btn>
             </div>
           </div>
@@ -58,7 +58,7 @@
                 <template v-if="p.requestedDeliveryDate"> · {{ formatDate(p.requestedDeliveryDate) }}</template>
                 · {{ $t('invoicing.releasableQty') }}: {{ p.releasable }}
               </span>
-              <v-text-field v-model.number="p._qty" type="number" min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
+              <DecimalField v-model="p._qty" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
               <v-btn size="x-small" color="warning" variant="tonal" :loading="acting" @click="preempt(line, p)">{{ $t('invoicing.preempt') }}</v-btn>
             </div>
           </div>
@@ -83,7 +83,7 @@
         <div v-if="!generateRows.length" class="text-medium-emphasis pa-2">{{ $t('invoicing.noShortages') }}</div>
         <div v-for="row in generateRows" :key="row.internalOrderLineId" class="d-flex align-center ga-2 mb-2 flex-wrap">
           <div style="min-width: 200px" class="flex-grow-1 text-body-2">{{ row.description }}</div>
-          <v-text-field v-model.number="row.quantity" type="number" min="0" :label="$t('invoicing.qty')" density="compact" variant="outlined" hide-details style="max-width: 110px" />
+          <DecimalField v-model="row.quantity" blank min="0" :label="$t('invoicing.qty')" density="compact" variant="outlined" hide-details style="max-width: 110px" />
           <v-autocomplete
             v-model="row.supplierId"
             :items="supplierOptions"
@@ -150,6 +150,8 @@ import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact
 import { reservationErrorMessage } from '../../composables/reservation-errors'
 import { asDraftOrder, defaultDraftFor, pickDraftsFor, type DraftOrder } from '../../composables/order-generate'
 import type { Warehouse } from '../../composables/order-form/useOrderFormBase'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const props = defineProps<{
   /** The order's own warehouse, if it has one. */
@@ -167,6 +169,7 @@ const emit = defineEmits<{
   knownSupplier: [entry: { _id: string; companyName: string }]
 }>()
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const route = useRoute()
 const router = useRouter()
 const { showSuccess, showError } = useSnackbar()
@@ -236,6 +239,7 @@ async function coverAction(fn: () => Promise<any>) {
   }
 }
 function reserveFromStock(line: any, fs: any) {
+  if (!figuresRead()) return
   return coverAction(() => createReservation({
     source: 'stock',
     productId: line.productId,
@@ -246,6 +250,7 @@ function reserveFromStock(line: any, fs: any) {
   }))
 }
 function reserveFromOrder(line: any, inc: any) {
+  if (!figuresRead()) return
   return coverAction(() => createReservation({
     source: 'order',
     productId: line.productId,
@@ -259,6 +264,7 @@ function reserveFromOrder(line: any, inc: any) {
   }))
 }
 async function preempt(line: any, p: any) {
+  if (!figuresRead()) return
   if (!(await askConfirm({ text: t('invoicing.preemptConfirm', { number: p.reservationNumber }), confirm: t('invoicing.preempt') }))) return
   return coverAction(() => preemptReservation(p.reservationId, {
     internalOrderId: orderId(),
@@ -327,6 +333,7 @@ async function openGenerateDialog(lineId?: string) {
 }
 
 async function submitGenerate() {
+  if (!figuresRead()) return
   const lines = generateRows.value
     .filter((r) => r.quantity > 0 && r.supplierId)
     .map((r) => ({

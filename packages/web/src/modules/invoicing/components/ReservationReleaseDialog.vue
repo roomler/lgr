@@ -10,10 +10,10 @@
         <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mb-3" role="alert">{{ error }}</v-alert>
         <template v-if="outcome.releasable > 0">
           <!-- FR-22.37: part of it, or all of it — the dialog says how much can go, and starts at all of it. -->
-          <v-text-field
+          <DecimalField
             ref="qtyRef"
-            v-model.number="amount"
-            type="number"
+            v-model="amount"
+            blank
             min="0"
             :max="outcome.releasable"
             :label="$t('invoicing.reservations.releaseQuantity')"
@@ -52,6 +52,8 @@ import { cancelReservation } from '../api/reservations'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { releaseOutcome } from '../composables/reservation-form'
 import { reservationErrorMessage } from '../composables/reservation-errors'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * FR-22.37: release a reservation, or part of it (`POST /reservations/:id/cancel {quantity}`).
@@ -71,6 +73,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; released: [reservation: any] }>()
 
 const { t, te } = useI18n()
+const { figuresRead } = useFigures()
 const { showSuccess } = useSnackbar()
 const unitLabel = (u?: string) => (u && te(`warehouse.uomShort.${u}`) ? t(`warehouse.uomShort.${u}`) : u || '')
 
@@ -100,6 +103,7 @@ function close() {
 }
 
 async function release() {
+  if (!figuresRead()) return
   if (!outcome.value.valid || !props.reservation) return
   saving.value = true
   error.value = ''

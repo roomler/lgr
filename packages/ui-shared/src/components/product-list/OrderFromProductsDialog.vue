@@ -114,17 +114,17 @@
                     <td class="text-end">{{ row.minStockLevel ? fmt(row.minStockLevel) : '–' }}</td>
                   </template>
                   <td class="order-qty-col">
-                    <v-text-field
-                      v-model="row.quantity"
-                      type="number"
+                    <DecimalField
+                      :model-value="row.quantity"
                       min="0"
-                      step="any"
                       density="compact"
                       variant="outlined"
                       hide-details
                       :error="!validQuantity(row.quantity)"
                       :aria-label="$t('productOrders.dialog.quantity')"
                       data-testid="order-qty"
+                      @update:model-value="(value: number) => { row.quantity = String(value) }"
+                      @cleared="row.quantity = ''"
                     />
                   </td>
                   <template v-if="kind === 'supplier'">

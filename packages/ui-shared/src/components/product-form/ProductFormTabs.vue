@@ -110,7 +110,7 @@
           </div>
         </v-col>
         <v-col cols="12" sm="6" :md="seesCosts ? 2 : 3">
-          <v-text-field v-model.number="form.taxRate" :label="$t('warehouse.taxRate')" type="number" suffix="%" data-testid="product-tax-rate" />
+          <DecimalField v-model="form.taxRate" :label="$t('warehouse.taxRate')" blank suffix="%" data-testid="product-tax-rate" />
         </v-col>
         <v-col v-if="seesCosts" cols="12" sm="6" md="3">
           <DecimalField
@@ -288,7 +288,7 @@
               <TagInput v-model="tier.tags" type="contact" :org-url="orgUrl()" />
             </td>
             <td v-if="visibleFilters.minQty">
-              <v-text-field v-model.number="tier.minQuantity" type="number" density="compact" hide-details variant="plain" class="tier-min-qty" />
+              <DecimalField v-model="tier.minQuantity" blank density="compact" hide-details variant="plain" class="tier-min-qty" />
             </td>
             <td v-if="visibleFilters.validity">
               <v-text-field v-model="tier.validFrom" type="date" density="compact" hide-details variant="plain" class="tier-date" />
@@ -307,10 +307,10 @@
       <v-switch v-model="form.trackInventory" :label="$t('warehouse.trackInventory')" color="primary" />
       <v-row v-if="form.trackInventory">
         <v-col cols="12" md="4">
-          <v-text-field v-model.number="form.minStockLevel" :label="$t('warehouse.minStockLevel')" type="number" min="0" />
+          <DecimalField v-model="form.minStockLevel" :label="$t('warehouse.minStockLevel')" blank min="0" />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field v-model.number="form.maxStockLevel" :label="$t('warehouse.maxStockLevel')" type="number" min="0" />
+          <DecimalField v-model="form.maxStockLevel" :label="$t('warehouse.maxStockLevel')" blank min="0" />
         </v-col>
         <v-col cols="12" md="4">
           <v-select

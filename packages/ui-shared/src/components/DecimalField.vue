@@ -6,7 +6,8 @@
     step="any"
     inputmode="decimal"
     class="decimal-field"
-    :error="wrong.marked.value"
+    :rules="checks"
+    :error="error || wrong.marked.value"
     :title="wrong.marked.value ? $t('typedFigure.notNumber', { text: wrong.text.value }) : undefined"
     @update:model-value="onType"
     @update:focused="onFocused"
@@ -17,8 +18,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { formatUpTo, isGrouped, plainFigure, readFigure, roundTo } from '../composables/price-precision'
+import { computed, ref, watch } from 'vue'
+import { QTY_DECIMALS, formatUpTo, isGrouped, plainFigure, readFigure, roundTo } from '../composables/price-precision'
 import { insertedText, shownIn } from '../composables/typed-insert'
 import { useTypedText } from '../composables/typed-figures'
 import { decimalFieldText } from './decimal-field-text'
@@ -47,17 +48,27 @@ import { decimalFieldText } from './decimal-field-text'
  *   - No spin buttons, so the mouse wheel over a focused field changes nothing (the style below).
  *   - An emptied field is 0, and says so with `cleared` too: a parent for which an empty field means "no figure" (a
  *     goods receipt's product column, where a blank changes nothing on the article) takes that instead. Left, the
- *     field then shows what the parent holds: blank for no figure.
+ *     field then shows what the parent holds: blank for no figure. With `blank` it is no figure at all, '', as a
+ *     plain number field says it: an optional figure, or one its form asks for.
+ *   - `rules` are asked of the figure (`''` for none), never of the text: „1 234,50" is not more than 2000.
  *
  * Every other attribute goes to the `v-text-field` (label, density, variant, suffix, disabled, `aria-label`, …).
  */
 const props = defineProps<{
   modelValue?: number | string | null
-  /** Decimal places kept of what is typed, and shown at rest. */
-  decimals: number
+  /** Decimal places kept of what is typed, and shown at rest. Not given: a plain figure, eight kept and shown as it is. */
+  decimals?: number
   /** Show at least this many at rest, and more only when the figure has them (up to `decimals`). */
   minDecimals?: number
+  /** Emptied, it holds nothing: `''` is told, never a 0 nobody typed. */
+  blank?: boolean
+  // Vuetify's own type of a rule is looser than the figure this one is handed.
+  rules?: readonly ((figure: any) => any)[]
+  error?: boolean
 }>()
+
+const places = () => props.decimals ?? QTY_DECIMALS
+const least = () => props.minDecimals ?? (props.decimals === undefined ? 0 : undefined)
 
 const emit = defineEmits<{
   'update:modelValue': [value: number]
@@ -69,18 +80,18 @@ const emit = defineEmits<{
 
 const field = ref<{ focus?: () => void; $el?: HTMLElement } | null>(null)
 /** The caret into the field, for a parent that puts it there (the product form's first price, `ProductFormTabs`). */
-defineExpose({ focus: () => field.value?.focus?.() })
+defineExpose({ focus: () => field.value?.focus?.(), select: () => input()?.select() })
 
 const isBlank = (value: unknown) => value === null || value === undefined || value === ''
 
 /** The figure as the field shows it at rest. */
-function atRest(value: unknown, decimals: number): string {
-  return decimalFieldText(value, decimals, { minDecimals: props.minDecimals })
+function atRest(value: unknown): string {
+  return decimalFieldText(value, places(), { minDecimals: least() })
 }
 
-const text = ref(atRest(props.modelValue, props.decimals))
+const text = ref(atRest(props.modelValue))
 /** The figure the text stands for: what was typed last, or what the parent last handed in. */
-let held = roundTo(props.modelValue, props.decimals)
+let held = roundTo(props.modelValue, places())
 /** The figure a listener to `change` knows: the one handed in, or the one last entered. */
 let told = held
 /** The person has typed since the field took focus. */
@@ -90,7 +101,7 @@ const typedFigures = new Set<number>()
 /** The field has the focus: a figure handed in is shown plain, and padded once the field is left (#1260). */
 let focused = false
 
-watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => {
+watch(() => [props.modelValue, places()] as const, ([value, decimals]) => {
   const next = roundTo(value, decimals)
   // The parent handing back the figure just typed is no reason to rewrite the text under the cursor.
   if (typing && next === held) return
@@ -98,12 +109,14 @@ watch(() => [props.modelValue, props.decimals] as const, ([value, decimals]) => 
   if (!(focused && typedFigures.has(next))) told = next
   wrong.clear()
   asText.value = false
-  text.value = decimalFieldText(value, decimals, { minDecimals: props.minDecimals, focused })
+  text.value = decimalFieldText(value, decimals, { minDecimals: least(), focused })
 })
 
 const input = () => field.value?.$el?.querySelector('input') ?? null
 /** What stands in the field is no figure (#1882): it stays, the model keeps what it held, and nothing is saved with it. */
 const wrong = useTypedText(() => field.value?.$el, tell)
+/** A text that is no figure is marked for that (`figuresRead` stops the form): no rule can judge it. */
+const checks = computed(() => props.rules?.map((rule) => (shown: unknown) => wrong.text.value ? true : rule(readFigure(shown) ?? '')))
 /** The field shows a text a number field cannot: „1 234,50", „3,,50". It takes text until it holds a figure and is left. */
 const asText = ref(false)
 /** The sign in the field was typed as a comma, and stands there as a point. */
@@ -130,10 +143,12 @@ function onType(value: unknown) {
     return
   }
   wrong.clear()
-  held = roundTo(figure ?? 0, props.decimals)
+  held = roundTo(figure ?? 0, places())
   typedFigures.add(held)
-  emit('update:modelValue', held)
-  if (!typed.trim()) emit('cleared')
+  const none = !typed.trim()
+  // As `v-model.number` gives it: the forms' types know no '' for a figure either way.
+  emit('update:modelValue', none && props.blank ? ('' as unknown as number) : held)
+  if (none) emit('cleared')
 }
 
 /** The field takes text from here on, `shown` in it. */
@@ -148,7 +163,7 @@ function takeNumber(el: HTMLInputElement | null) {
   if (!asText.value) return
   asText.value = false
   // Emptied is said as empty, as a number field says it: a 0 would take the line off the till's cart.
-  text.value = text.value.trim() && formatUpTo(held, props.decimals)
+  text.value = text.value.trim() && formatUpTo(held, places())
   if (!el) return
   el.type = 'number'
   el.value = text.value
@@ -209,7 +224,7 @@ function onChange(e: Event) {
   const el = input()
   takeNumber(el)
   // „12." where decimals are written with a comma: the field shows it, and gives nothing for it.
-  if (el?.validity.badInput) el.value = text.value = formatUpTo(held, props.decimals)
+  if (el?.validity.badInput) el.value = text.value = formatUpTo(held, places())
 }
 
 /** The figure typed is entered, if the browser did not say so. */
@@ -233,7 +248,7 @@ function onFocused(isFocused: boolean) {
   tell()
   // Left: padded at rest, what was typed and a figure handed in while it had the focus alike. A parent that took the
   // emptied field as no figure holds none: the field shows that, not a 0 nobody will store.
-  text.value = isBlank(props.modelValue) ? '' : atRest(held, props.decimals)
+  text.value = isBlank(props.modelValue) ? '' : atRest(held)
 }
 </script>
 

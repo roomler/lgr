@@ -33,9 +33,9 @@
                 <td>{{ src.fromWarehouseName }}</td>
                 <td class="text-end">{{ roundLevel(src.available) }}</td>
                 <td style="width:140px">
-                  <v-text-field
-                    v-model.number="src.transferQuantity"
-                    type="number"
+                  <DecimalField
+                    v-model="src.transferQuantity"
+                    blank
                     min="0"
                     :max="src.available"
                     density="compact"
@@ -86,6 +86,8 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { roundLevel } from '../composables/price-precision'
+import DecimalField from './DecimalField.vue'
+import { useFigures } from '../composables/typed-figures'
 
 const props = defineProps<{
   modelValue: boolean
@@ -105,6 +107,7 @@ const emit = defineEmits<{
   'confirm': [proposals: any[]]
   'issueWithout': []
 }>()
+const { figuresRead } = useFigures()
 
 // Deep-copy proposals so user can edit transferQuantity without mutating parent
 const editableProposals = ref<any[]>([])
@@ -136,6 +139,7 @@ const allCovered = computed(() => {
 const anyTransfer = computed(() => editableProposals.value.some((_, i) => proposalTotal(i) > 0))
 
 function confirmTransfers() {
+  if (!figuresRead()) return
   // Filter out sources with 0 transfer quantity
   const cleaned = editableProposals.value.map(p => ({
     ...p,

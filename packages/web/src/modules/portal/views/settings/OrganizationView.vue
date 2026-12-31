@@ -191,7 +191,7 @@
             <div class="text-subtitle-2 mb-2">{{ $t('settings.vatRates') }}</div>
             <v-row v-for="(rate, i) in form.vatRates" :key="i" class="align-center">
               <v-col cols="4"><v-text-field v-model="rate.name" :label="$t('common.name')" density="compact" /></v-col>
-              <v-col cols="3"><v-text-field v-model.number="rate.rate" :label="$t('settings.ratePercent')" type="number" suffix="%" density="compact" /></v-col>
+              <v-col cols="3"><DecimalField v-model="rate.rate" :label="$t('settings.ratePercent')" blank suffix="%" density="compact" /></v-col>
               <!-- #816: the org's default VAT rate (what a new document line starts from) is the ticked row's; one at most. -->
               <v-col cols="3">
                 <v-checkbox
@@ -458,6 +458,8 @@ import { typedLinesAllowedOf } from 'config/zero-lines'
 import { lineRoundingOf } from 'config/line-rounding'
 import { paymentMethodKey } from 'ui-shared/composables/usePaymentMethods'
 import { resizeImage, ImageResizeError, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT } from 'ui-shared/composables/useImageResize'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import {
   isValidActivityCode, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
 } from 'config/party-identity'
@@ -467,6 +469,7 @@ import {
 } from './org-save-payload'
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const store = useSettingsStore()
 const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()
@@ -688,6 +691,7 @@ async function sendTestDigest() {
 }
 
 async function save() {
+  if (!figuresRead()) return
   // FR-27.7: Enter in a field submits the form; a role that only reads the settings has no Save to send.
   if (!isAdmin.value) return
   const { valid } = (await formRef.value?.validate()) ?? { valid: true }

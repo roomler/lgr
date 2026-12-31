@@ -8,16 +8,29 @@ import { answerConfirm, askConfirm, confirmState } from 'ui-shared/composables/c
  *
  * - UI source calls no `confirm`, `alert` or `prompt` of the browser: their „OK" / „Отказ" both read as cancelling, and
  *   they speak the browser's language, not the session's.
- * - The raw `type="number"` inputs only get fewer: a new one is a `DecimalField` (the ceiling is lowered as forms move).
+ * - No raw `type="number"` input: a figure is a `DecimalField` (#1882; 92 raw ones when FR-31 counted them).
+ * - What saves a `DecimalField` asks first whether every figure is one.
  * - The four daily grids type their quantities, prices and discounts into `DecimalField`s.
  */
 
 const PACKAGES = resolve(import.meta.dir, '../../..')
-/**
- * Raw number inputs in UI source after FR-31 B2 (92 when the audit counted them). Lower it as forms move; never raise.
- * 73 since the last prices moved to `DecimalField` (owner, 2026-12-07: a price shows four decimals on every screen).
- */
-const RAW_NUMBER_INPUTS_CEILING = 73
+/** Forms whose figures are a parent's to ask about: the parent that saves them, by a gate of its own. */
+const ASKED_BY_THE_PARENT: Record<string, string> = {
+  'ui-shared/src/components/CurrencyInput.vue': 'web/src/modules/payroll/views/payroll/EmployeeFormView.vue',
+  'ui-shared/src/components/GRProductUpdateCell.vue': 'web/src/modules/inventory/views/MovementFormView.vue',
+  'ui-shared/src/components/cash-register/RegisterTerminal.vue': 'web/src/modules/invoicing/pos/views/PosTerminalView.vue',
+  'ui-shared/src/components/product-form/ProductFormTabs.vue': 'ui-shared/src/components/product-form/NewProductDialog.vue',
+  'web/src/modules/accounting/components/JournalDocumentCard.vue': 'web/src/modules/accounting/views/accounting/JournalEntryFormView.vue',
+  'web/src/modules/inventory/components/MovementCostField.vue': 'web/src/modules/inventory/views/MovementFormView.vue',
+  'web/src/modules/invoicing/components/deliveries/DeliveryLinesEditor.vue': 'web/src/modules/invoicing/components/deliveries/DeliveryCreateDialog.vue',
+  'web/src/modules/invoicing/components/document-form/CashSaleTerminal.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+  'web/src/modules/invoicing/components/document-form/DocumentLineTable.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+  'web/src/modules/invoicing/components/document-form/DocumentTotalsCard.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+  'web/src/modules/invoicing/components/document-form/DocumentUpperSection.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+}
+/** A filter of a list: nothing is saved by it. */
+const SAVES_NOTHING = ['ui-shared/src/components/product-list/ProductFilterBar.vue']
+const asks = (text: string) => /<EntityFormShell|useAfterScans\(|figuresRead\(\)/.test(text)
 
 function* sources(dir: string, ext: RegExp): Generator<string> {
   for (const name of readdirSync(dir)) {
@@ -76,11 +89,17 @@ describe('no browser dialogs (FR-31.17)', () => {
 })
 
 describe('decimal fields (FR-31.16)', () => {
-  it('raw number inputs only get fewer', () => {
-    const count = uiFiles(/\.vue$/)
-      .filter(f => f.rel !== 'ui-shared/src/components/DecimalField.vue')
-      .reduce((n, f) => n + (f.text.match(/type="number"/g)?.length ?? 0), 0)
-    expect(count).toBeLessThanOrEqual(RAW_NUMBER_INPUTS_CEILING)
+  it('no raw number input, on any page', () => {
+    const raw = uiFiles(/\.vue$/).filter(f => /<v-text-field\b(?:"[^"]*"|[^">])*\stype="number"/.test(f.text)).map(f => f.rel)
+    expect(raw).toEqual([])
+  })
+
+  it('a form with a figure does not act over a text that is none', () => {
+    const files = uiFiles(/\.vue$/)
+    const text = (rel: string) => files.find(f => f.rel === rel)?.text ?? ''
+    const typed = files.filter(f => /<(DecimalField|CurrencyInput)\b/.test(f.text)).map(f => f.rel)
+    expect(typed.length).toBeGreaterThan(40)
+    expect(typed.filter(rel => !asks(text(rel)) && !SAVES_NOTHING.includes(rel) && !asks(text(ASKED_BY_THE_PARENT[rel] ?? '')))).toEqual([])
   })
 
   it('the four daily grids type quantities, prices and discounts into DecimalFields', () => {

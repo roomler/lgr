@@ -139,10 +139,10 @@
                   </template>
                   <template v-else>
                     <td data-col="qty">
-                      <v-text-field
+                      <DecimalField
                         v-if="node.kind === 'line'"
-                        v-model.number="lineOf(node).quantity"
-                        type="number"
+                        v-model="lineOf(node).quantity"
+                        blank
                         min="0"
                         class="order-tree__num"
                         density="compact"
@@ -382,6 +382,7 @@ import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import PriceSelectButton from 'ui-shared/components/PriceSelectButton'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import ScanMissed from 'ui-shared/components/ScanMissed.vue'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
@@ -424,6 +425,7 @@ import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact
 // The customer order (ORDI). What it shares with the supplier order's form is `useOrderFormBase` and
 // `components/order-form` (FR-32.23); what is its own is here and in `composables/order-form`.
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 /** The client picker's items: a deactivated contact is marked, and choosable only as the client the order holds. */
 const clientItemProps = inactiveContactItemProps(() => t('common.inactive'), () => [form.contactId])
 const route = useRoute()
@@ -725,6 +727,7 @@ async function onSave() { if (await save()) await backToList() }
  * (Confirm, Print, Convert): the form stays on what it saved. Otherwise it is „Запази", and the list follows.
  */
 async function save(quiet = false): Promise<boolean> {
+  if (!figuresRead()) return false
   if (partyOnly.value) return saveParty()
   const { valid } = formRef.value ? await checkForm(formRef.value) : { valid: true }
   if (!valid) return false
