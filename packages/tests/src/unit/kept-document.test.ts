@@ -266,6 +266,21 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
       f.unmount()
     })
 
+    it('no answer at all: the save that goes on after its wait names it no more, and a late answer writes nothing', async () => {
+      const f = await open('credit_note', '')
+      await pick(f, 'inv1')
+      let go = () => {}
+      held.inv2 = new Promise((r) => { go = r })
+      await pick(f, 'inv2')
+      await f.doc.onSave()
+      expect(f.doc.refusal.value).toContain(words)
+      go()
+      await some()
+      held.inv2 = undefined
+      expect(state(f)).toEqual(['', '', rows('inv1')])
+      f.unmount()
+    })
+
     it('a note opened from it, and a kept one: said, by the number that was kept with it', async () => {
       broken.add('inv1')
       const kept = { entityType: 'creditNote', formData: note(), record: { sourceUnread: true, unreadInvoice: 'N-9' } }
@@ -302,6 +317,13 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
       expect(await opened((f) => { f.form.lines[0].description = 'a text' })).toEqual(['a text', 'art', ''])
       expect(await opened((f) => f.doc.openProductPicker(0))).toEqual(['', 'art', ''])
       expect(await opened((f) => { f.form.lines.length = 0 })).toEqual(['art', ''])
+    })
+
+    it('not read: what the person put on the first line stays, and so does a line whose Details are open', async () => {
+      broken.add('art')
+      expect(await opened(async (f) => { f.form.lines[0].productId = 'two'; await f.doc.onProductSelected(0, article('two')) })).toEqual(['two', ''])
+      expect(await opened(async (f) => { await f.doc.onProductScanned(article('two'), f.form.lines[0], true); f.doc.openProductPicker(0) })).toEqual(['', 'two', ''])
+      broken.clear()
     })
 
     it('not read: no empty line is left over the one scanned meanwhile', async () => {

@@ -241,12 +241,14 @@ export function useLineScan(opts: LineScanOptions) {
     burst ??= { ...start(at, e.timeStamp), before }
     if (at.field === 'number') burst.field = 'number'
     const { fields, changes } = burst
-    if (at.input && !fields.has(at.input)) fields.set(at.input, textOf(at.input))
-    const line = at.input && opts.lineOf(at.input)
-    if (line) changes.before(line)
     if (early) {
+      // Not entered, so there is nothing to take back: what came on that line meanwhile was emptied (#1914).
       notEntered(e)
       burst.held = true
+    } else {
+      if (at.input && !fields.has(at.input)) fields.set(at.input, textOf(at.input))
+      const line = at.input && opts.lineOf(at.input)
+      if (line) changes.before(line)
     }
     burst.typed += e.key
     burst.last = e.timeStamp

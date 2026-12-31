@@ -69,6 +69,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     // Every save, issue and print asks here first, so a line's price still waiting for its quantity's typing to stop
     // is looked up now (FR-31.5): what is saved is the price of the quantity on the screen.
     await flushPriceLookups()
+    if (s.reader.unanswered()) return false
     // The date and the form are both asked, one after the other and never short-circuited, so every
     // field that is wrong says so on the one press of Save (a bill with no supplier invoice number
     // AND no date).

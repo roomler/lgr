@@ -91,7 +91,7 @@ export function useFormState(config: DocumentTypeConfig) {
 
   const isEdit = computed(() => !!route.params.id)
   /** #1808: `load.ts#loadDocument`, which is built after the guard that asks for it. */
-  const reader = { load: async (): Promise<unknown> => undefined, keptBack: () => {} }
+  const reader = { load: async (): Promise<unknown> => undefined, keptBack: () => {}, unanswered: () => false }
 
   // ── refs / collections ──
   const formRef = ref<any>()

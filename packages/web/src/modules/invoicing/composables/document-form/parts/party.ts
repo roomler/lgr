@@ -23,7 +23,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread, awaitsArticle, unreadInvoice, productPickerOpen, productPickerRowIdx, feedback } = s
+  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread, awaitsArticle, unreadInvoice, productPickerOpen, productPickerRowIdx, feedback, reader } = s
   const { syncDocLevelFromLines } = lines
   const { priceAsks, priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -170,6 +170,14 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     onRelatedInvoiceSearch('')
     toldUnread = unreadInvoice.value.number ? t('invoicing.invoiceNotRead', { number: unreadInvoice.value.number }) : t('invoicing.invoiceNotReadNoNumber')
     feedback.refused(toldUnread)
+  }
+
+  /** A save that waited its ten seconds goes on: an invoice with no answer by then is not named either (#1915). */
+  reader.unanswered = () => {
+    const { id, failed } = unreadInvoice.value ?? {}
+    if (!id || failed || isEdit.value || form.relatedInvoiceId !== id) return false
+    invoiceNotRead(id)
+    return true
   }
 
   // ── related-invoice autofill (credit / debit) ──
@@ -363,7 +371,8 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       // A blank form, as „Нов" opens; with a line below it, the one that waited goes: an empty row holds a save back.
       awaitsArticle.value = false
       const [first, next] = form.lines
-      if (next && !first.productId && !first.description?.trim() && !+first.unitPrice) form.lines.shift()
+      const chosenFor = productPickerOpen.value && productPickerRowIdx.value === 0
+      if (next && !chosenFor && !first.productId && !first.description?.trim() && !+first.unitPrice) form.lines.shift()
       return false
     }
   }

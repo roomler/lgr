@@ -861,6 +861,19 @@ for (const when of ['before it was read', 'after its reading failed']) {
   })
 }
 
+test('credit note: its invoice read, then left: what is kept is not read again, a line taken off stays off', async ({ page }) => {
+  const { customers, articles, invoice } = await world()
+  await loginForApp(page)
+  await page.goto('/invoicing/invoices/new?type=credit_note')
+  await choose(page, forms.invoice, customers[0].name)
+  await pickInvoice(page, invoice.number)
+  await expect(forms.invoice.row(page)).toContainText(articles[0].name)
+  await page.waitForLoadState('networkidle')
+  await leaveAndKeep(page)
+  const records = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('lgr_pending_changes_')).flatMap((k) => JSON.parse(localStorage.getItem(k)!)).map((e: any) => !!e.record?.sourceUnread))
+  expect(records).toEqual([false])
+})
+
 /** The lines the page shows: whose article, at what price (a receipt: at what cost). */
 const lineRows = (page: Page) => page.locator('tbody tr:has([data-testid="product-field"])')
 const PRICE = '[data-testid="price-plain"] input, [data-testid="price-combobox"] input, td[data-col="unitCost"] input'
