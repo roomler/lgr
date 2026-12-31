@@ -79,6 +79,8 @@ describe('roundTo: the figure as it is written', () => {
   it('a figure printed with an exponent is rounded as the double it is', () => {
     expect(roundTo(1e-7, 4)).toBe(0)
     expect(roundTo(1.5e21, 4)).toBe(1.5e21)
+    // A code scanned over „10" in a quantity: 15 digits, which 8 places would shift past 1e21.
+    expect([roundTo(103809958169491, 8), roundTo(-1e13, 8), roundTo(1e19, 2), roundTo(9999999999999.5, 8)]).toEqual([103809958169491, -1e13, 1e19, 9999999999999.5])
   })
 
   it('reads a number handed over as text', () => {

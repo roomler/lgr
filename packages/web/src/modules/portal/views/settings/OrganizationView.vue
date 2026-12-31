@@ -189,7 +189,7 @@
           <v-switch v-model="form.vatEnabled" :label="$t('settings.vatEnabled')" color="primary" class="mb-2" />
           <div v-if="form.vatEnabled">
             <div class="text-subtitle-2 mb-2">{{ $t('settings.vatRates') }}</div>
-            <v-row v-for="(rate, i) in form.vatRates" :key="i" class="align-center">
+            <v-row v-for="(rate, i) in form.vatRates" :key="rowKey(rate)" class="align-center">
               <v-col cols="4"><v-text-field v-model="rate.name" :label="$t('common.name')" density="compact" /></v-col>
               <v-col cols="3"><DecimalField v-model="rate.rate" :label="$t('settings.ratePercent')" blank suffix="%" density="compact" /></v-col>
               <!-- #816: the org's default VAT rate (what a new document line starts from) is the ticked row's; one at most. -->
@@ -459,6 +459,7 @@ import { lineRoundingOf } from 'config/line-rounding'
 import { paymentMethodKey } from 'ui-shared/composables/usePaymentMethods'
 import { resizeImage, ImageResizeError, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT } from 'ui-shared/composables/useImageResize'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { rowKey } from 'ui-shared/composables/row-key'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 import {
   isValidActivityCode, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,

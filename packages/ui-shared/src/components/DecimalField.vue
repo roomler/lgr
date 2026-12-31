@@ -234,7 +234,17 @@ function tell() {
 
 function onFocused(isFocused: boolean) {
   focused = isFocused
-  if (isFocused) return typedFigures.clear()
+  if (isFocused) {
+    typedFigures.clear()
+    // A zero is there to be typed over: „150" typed behind a padded „0.00" is 0.0015, and 0 where two decimals are kept.
+    // Plain as well as selected: a second click takes the selection away, and „0150" is 150.
+    const el = input()
+    if (el && held === 0 && text.value && !wrong.text.value) {
+      el.value = text.value = '0'
+      el.select()
+    }
+    return
+  }
   comma = false
   typing = false
   if (wrong.text.value) {

@@ -114,6 +114,13 @@ test('the till opens and closes on the cash on the screen, or not at all', async
     await expect(float).toHaveValue('0.00')
     await expect(box(opening)).not.toHaveClass(marked)
     await expect(start).toBeEnabled()
+    // Clicked into and typed at once, with nothing selected first: the figure, not decimals behind the zero.
+    await float.blur()
+    await expect(float).toHaveValue('0.00')
+    await float.click()
+    await page.keyboard.type('150')
+    await float.blur()
+    await expect(float).toHaveValue('150.00')
     await type(page, float, '1 234,50')
     await press(page, start)
     await expect(opening).toBeHidden()

@@ -114,7 +114,7 @@
             </v-tabs-window-item>
 
             <v-tabs-window-item value="deductions">
-              <v-row v-for="(ded, i) in form.deductions" :key="i" class="align-center">
+              <v-row v-for="(ded, i) in form.deductions" :key="rowKey(ded)" class="align-center">
                 <v-col cols="3"><v-text-field v-model="ded.type" :label="$t('common.type')" /></v-col>
                 <v-col cols="3"><v-text-field v-model="ded.name" :label="$t('common.name')" /></v-col>
                 <v-col cols="2"><DecimalField v-model="ded.amount" :label="$t('common.amount')" :min-decimals="2" blank /></v-col>
@@ -127,7 +127,7 @@
             </v-tabs-window-item>
 
             <v-tabs-window-item value="benefits">
-              <v-row v-for="(ben, i) in form.benefits" :key="i" class="align-center">
+              <v-row v-for="(ben, i) in form.benefits" :key="rowKey(ben)" class="align-center">
                 <v-col cols="4"><v-text-field v-model="ben.name" :label="$t('common.name')" /></v-col>
                 <v-col cols="3"><v-text-field v-model="ben.type" :label="$t('common.type')" /></v-col>
                 <v-col cols="3"><DecimalField v-model="ben.value" :label="$t('common.value')" :min-decimals="2" blank /></v-col>
@@ -168,6 +168,7 @@ import ResponsiveBtn from 'ui-shared/components/ResponsiveBtn'
 import CurrencyInput from 'ui-shared/components/CurrencyInput'
 import TagInput from 'ui-shared/components/TagInput.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { rowKey } from 'ui-shared/composables/row-key'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const { t } = useI18n()

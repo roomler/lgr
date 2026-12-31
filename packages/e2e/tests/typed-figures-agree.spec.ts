@@ -239,7 +239,7 @@ const FORMS: Form[] = [
   },
   {
     name: 'a supplier order', path: (id) => `/orders/supplier-orders/${id}/edit`, rows: (page) => page.locator('tbody tr').filter({ has: page.locator('.decimal-field') }),
-    fields: [{ name: 'price', at: (row) => row.locator('.decimal-field input'), not: none, stored: (l) => l.expectedUnitPrice }],
+    fields: [{ name: 'price', at: (row) => row.getByLabel('Expected Price'), not: none, stored: (l) => l.expectedUnitPrice }],
     make: async (w) => idOf((await ok(await apiPost(w.api, '/invoicing/orders', {
       issueDate: today(), currency: 'EUR', tags: [], supplierGroups: [{ supplierId: w.supplier, lines: w.products.map((productId, i) => ({
         productId, description: `E2E agree ${i}`, quantity: 2, unit: 'pcs', expectedUnitPrice: 3, allocations: [{ warehouseId: w.warehouse, quantity: 2 }] })) }],

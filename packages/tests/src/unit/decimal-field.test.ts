@@ -86,6 +86,11 @@ describe('a typed figure in every kind of number field (#1882)', () => {
     expect(await (await field({ ...SALARY, modelValue: 5 })).type('')).toMatchObject({ holds: 0, shows: '0.00', marked: false })
   })
 
+  it('a code scanned over a figure is the figure on the screen, never the digit it began with', async () => {
+    const f = await field(PLAIN)
+    expect(await f.type('103809958169491')).toMatchObject({ holds: 103809958169491, shows: '103809958169491', marked: false })
+  })
+
   it('a figure filled in by the program clears a mark, and is never told back', async () => {
     const f = await field(MONEY)
     await f.type('3,,50')

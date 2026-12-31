@@ -159,7 +159,7 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `close-${size}`)
     await dialog.getByTestId('unsent-sale-print').click()
     await expect(dialog.getByTestId('unsent-sale')).toHaveCount(0)
-    await expect(counted).toHaveValue('41')
+    await expect(counted).toHaveValue('41.00')
   })
 }
 
