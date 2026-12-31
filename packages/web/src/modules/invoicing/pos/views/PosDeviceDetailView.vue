@@ -282,7 +282,7 @@
                 </v-card-text>
                 <v-card-actions>
                   <v-spacer />
-                  <v-btn color="primary" :disabled="!has('fmReportByNumber')" :loading="reportLoading.fmReportNumber" @click="printFmReportByNumber">{{ t('common.print') }}</v-btn>
+                  <v-btn color="primary" :disabled="!has('fmReportByNumber')" :loading="reportLoading.fmReportNumber" @click="figuresRead() && printFmReportByNumber()">{{ t('common.print') }}</v-btn>
                 </v-card-actions>
               </v-card>
             </v-col>
@@ -929,7 +929,6 @@ async function printFmReportByDate() {
 }
 
 async function printFmReportByNumber() {
-  if (!figuresRead()) return
   reportLoading.fmReportNumber = true
   try {
     await fmReportOn(deviceId.value, {

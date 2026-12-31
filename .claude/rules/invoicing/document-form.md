@@ -130,6 +130,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - **The app asks, never the browser** (FR-31.17): `await askConfirm({ text, confirm: t('common.delete'), danger: true })`
   (`ui-shared/composables/confirm.ts`). ⚠ `unit/fields-and-dialogs.test.ts` fails on `confirm(`, `alert(` or
   `prompt(` of the browser, and on a new raw `type="number"` input: a figure is a `DecimalField`, which takes a comma.
+  ⚠ Without `blank` an emptied one tells its form 0: an optional figure, or one the form asks for, needs it (#1882).
 - ⚠ **A typed text that is no figure is never replaced in silence** (#1882; the reader, `config/price-precision#readFigure`:
   null for nothing, NaN for „3,,50"). `DecimalField`, `PriceCombobox` and `TaxRateCombobox` keep it, marked. `EntityFormShell`
   and `useAfterScans` do not run an action over one; a dialog (the Print dialog's new delivery too) or a page with its own button asks

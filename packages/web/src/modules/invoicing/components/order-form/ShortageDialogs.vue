@@ -25,7 +25,7 @@
             <div v-for="fs in line.freeStock" :key="fs.warehouseId" class="d-flex align-center ga-2 mb-1">
               <v-chip size="x-small" variant="tonal">{{ sugLookup.warehouses?.[fs.warehouseId] || fs.warehouseId }}</v-chip>
               <span class="text-caption">{{ $t('invoicing.freeQty') }}: {{ fs.available }}</span>
-              <DecimalField v-model="fs._qty" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
+              <DecimalField v-model="fs._qty" :aria-label="$t('invoicing.qty')" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
               <v-btn size="x-small" color="primary" variant="tonal" :loading="acting" @click="reserveFromStock(line, fs)">{{ $t('invoicing.reserve') }}</v-btn>
             </div>
           </div>
@@ -40,7 +40,7 @@
                 <template v-if="inc.expectedDate"> · {{ formatDate(inc.expectedDate) }}</template>
               </span>
               <v-icon v-if="inc.late" size="14" color="error" :title="$t('invoicing.lateDelivery')">mdi-clock-alert-outline</v-icon>
-              <DecimalField v-model="inc._qty" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
+              <DecimalField v-model="inc._qty" :aria-label="$t('invoicing.qty')" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
               <v-btn size="x-small" color="primary" variant="tonal" :loading="acting" @click="reserveFromOrder(line, inc)">{{ $t('invoicing.reserve') }}</v-btn>
             </div>
           </div>
@@ -58,7 +58,7 @@
                 <template v-if="p.requestedDeliveryDate"> · {{ formatDate(p.requestedDeliveryDate) }}</template>
                 · {{ $t('invoicing.releasableQty') }}: {{ p.releasable }}
               </span>
-              <DecimalField v-model="p._qty" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
+              <DecimalField v-model="p._qty" :aria-label="$t('invoicing.qty')" blank min="0" density="compact" variant="underlined" hide-details style="max-width: 100px" />
               <v-btn size="x-small" color="warning" variant="tonal" :loading="acting" @click="preempt(line, p)">{{ $t('invoicing.preempt') }}</v-btn>
             </div>
           </div>

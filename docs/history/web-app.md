@@ -411,6 +411,18 @@ never applied (`tryRestore` runs on mount).
 - "Take the payment again" saves the screen first.
 - Tests: `unit/kept-record-names.test.ts`, `unit/kept-record.test.ts`, `e2e/tests/kept-is-what-acts.spec.ts`.
 
+## Every number field reads a typed figure (#1882, FR-31.16, 2026-12-31)
+
+- The third part of #1882. In 65 plain number fields „3,,50" was shown and taken as 3.50, a payment and the till's cash among them.
+  They are `DecimalField`s now, and each save asks `figuresRead()` first. No raw number input is left (`unit/fields-and-dialogs.test.ts`).
+- `DecimalField` learned what those fields needed: `blank` (emptied, it holds `''`, as `v-model.number` gave it, not 0), no `decimals`
+  (a plain figure: eight kept, shown as it is), and `rules` asked of the figure, never of its text.
+- Payments, the till's cash, a bank statement's balance and a salary keep two decimals and show them. An entry's debit and credit,
+  an asset's values, deductions and benefits keep what is typed, as before, and show two at least.
+- A figure with its currency („12.50лв") is no figure here either: it stays, marked.
+- Tests: `unit/decimal-field.test.ts` (each kind of field), `e2e/typed-figures-dialogs.spec.ts` (the payment dialog and the till's
+  opening and closing cash, by keyboard alone).
+
 ## A code over a typed figure, a marked price put right, a late answer under it (#1882, #1892, 2026-12-30)
 
 - The two changes below went out as one, after a review of the first. A code scanned while „1 234,5" stood in a field stored 0 with

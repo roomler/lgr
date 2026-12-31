@@ -193,7 +193,7 @@
                   <td class="text-end">{{ fmt(expected[m]) }}</td>
                   <td class="text-end">
                     <DecimalField
-                      v-model="counted[m]"
+                      v-model="counted[m]" :aria-label="$t(`pos.close.method.${m}`)"
                       :decimals="2"
                       blank
                       density="compact"

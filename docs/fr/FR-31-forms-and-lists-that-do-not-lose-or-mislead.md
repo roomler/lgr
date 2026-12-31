@@ -316,12 +316,13 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - The mouse wheel over a focused field changes nothing. A decimal comma and a decimal point are both accepted, on Windows and on Linux.
 - A loaded figure is not rewritten by opening and saving the form.
 - The keyboard grid of the document line table works as before: its e2e tests pass unmodified.
-- The count of raw number inputs in UI source only goes down.
+- No raw number input is left in UI source (#1882; 92 when the audit counted them).
 - Thousands apart are read in every number field, the price's list and the tax rate (#1882): by both signs („1.234,50", „1,234.50"), or by a space or an apostrophe between groups of three. „1.234" and „1,234" alone are 1.234.
 - A text that is no figure („3,,50") stays in a `DecimalField`, the price's list and the tax rate, and is marked. Save, Confirm and the sale do not run, and name the line and the field; nor does a Print that makes a delivery. An empty field does what it did.
 - What a field shows is what the cart or the document holds and what is stored, whatever was typed and taken back on the way (#1882).
 - A code scanned over a figure still being typed („1 234,5", „2,5") adds its article and leaves the figure, in every document and at the till (#1882).
 - A marked price or rate is right again once it is typed as it was before, emptied (the line's own shows), or picked from its list (#1882).
+- Every other number field of every form reads the same way (#1882): the payment dialog, the till's opening and counted cash, orders, reservations, journal entries, payroll, settings. A form whose field holds a text that is no figure sends nothing and names the field. Emptied, such a field is no figure, as before.
 
 **FR-31.17 — No browser dialogs (MUST).** The three actions of §1.8 ask through the app's dialog, whose buttons name the action in the session's language. UI source calls no `confirm`, `alert` or `prompt` of the browser.
 

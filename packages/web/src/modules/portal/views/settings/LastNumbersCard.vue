@@ -18,7 +18,7 @@
             <div v-if="markOf(s) !== null" class="text-caption text-medium-emphasis" data-test="last-numbers-mark">{{ $t('servers.lastNumbers.mark', { n: markOf(s)?.last }) }}{{ markOf(s)?.at ? ` ${$t('servers.lastNumbers.markAt', { at: fmtDate(markOf(s)?.at) })}` : '' }}</div>
           </v-col>
           <v-col cols="12" sm="6">
-            <DecimalField v-model="siteNumbers[s.prefix + '|' + s.year]" blank :min="0" density="compact" hide-details :data-test="'last-' + s.prefix" />
+            <DecimalField v-model="siteNumbers[s.prefix + '|' + s.year]" :aria-label="seriesLabel(s)" blank :min="0" density="compact" hide-details :data-test="'last-' + s.prefix" />
           </v-col>
         </v-row>
         <!-- AC 49: what each fiscal device says, beside the last receipt this database recorded on it. -->
