@@ -600,7 +600,8 @@ const { held: keptHere, stays: saleStays, mine: keptMine, others: keptOthers, fi
 const notMade = new Set<string>()
 function sayNotMade(text: string, color = 'error') { notMade.add(text); showSnackbar(text, color, 15000) }
 function takeBackNotMade() {
-  for (const text of [t('pos.scanNotRun'), t('linePrice.notRun'), ...notMade]) withdraw(text)
+  // The last is a code's or a price's request that got no answer: "Try again" is no word for a sale that is recorded.
+  for (const text of [t('pos.scanNotRun'), t('linePrice.notRun'), ...notMade, t('common.unexpectedError')]) withdraw(text)
   notMade.clear()
 }
 

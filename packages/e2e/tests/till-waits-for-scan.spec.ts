@@ -29,15 +29,15 @@ type Sent = { key: string; lines: [name: string, quantity: number, unitPrice: nu
 async function wire(page: Page) {
   const held = { lookup: false, options: false, sale: false }
   /** What the server answers with an error. */
-  const fails = { lookup: false, options: false }
-  const failed = { status: 500, json: { message: SERVER_ERROR } }
+  const fails = { lookup: false, options: false, words: SERVER_ERROR }
+  const failed = () => ({ status: 500, json: fails.words ? { message: fails.words } : {} })
   const waiting: { what: string; go: () => void }[] = []
   const sent: Sent[] = []
   let lose = 0
   let refuse: object | null = null
   const hold = async (what: keyof typeof held) => { if (held[what]) await new Promise<void>((go) => waiting.push({ what, go })) }
-  await page.route(/\/catalog\/lookup\?/, async (route) => { await hold('lookup'); if (fails.lookup) return route.fulfill(failed); await route.continue().catch(() => {}) })
-  await page.route(/\/pricing\/options\?/, async (route) => { await hold('options'); if (fails.options) return route.fulfill(failed); await route.continue().catch(() => {}) })
+  await page.route(/\/catalog\/lookup\?/, async (route) => { await hold('lookup'); if (fails.lookup) return route.fulfill(failed()); await route.continue().catch(() => {}) })
+  await page.route(/\/pricing\/options\?/, async (route) => { await hold('options'); if (fails.options) return route.fulfill(failed()); await route.continue().catch(() => {}) })
   await page.route(/\/session\/[^/]+\/transaction$/, async (route) => {
     if (route.request().method() !== 'POST') return route.continue()
     const body = route.request().postDataJSON()
@@ -398,6 +398,18 @@ test('what was said of a sale that did not go is gone once it is sent again: rec
   await pay(page).click()
   await sold(page)
   await expect(said(page, 'Connect the fiscal printer to sell')).toBeHidden({ timeout: 1000 })
+
+  // A code's request that got no answer says "Try again": not beside a recorded sale.
+  await scan(page, articles[0].sku)
+  await expect(line(page, 0)).toBeVisible()
+  Object.assign(net.fails, { lookup: true, words: '' })
+  await scan(page, articles[1].sku)
+  await expect(said(page, 'Something went wrong')).toBeVisible()
+  await pay(page).click()
+  await expect.poll(() => net.sent.at(-1)!.lines).toEqual([['A', 1, 10]])
+  await sold(page)
+  await expect(said(page, 'Sale completed')).toBeVisible()
+  await expect(said(page, 'Something went wrong')).toHaveCount(0)
 })
 
 test('a figure that was none is not said any more once it was read, though an error stood before it', async ({ page }) => {
