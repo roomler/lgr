@@ -446,7 +446,7 @@ never applied (`tryRestore` runs on mount).
 - A credit or debit note filled from one invoice, then another picked that could not be read: the second press of Save stored the first one's lines under
   the second one's number (without the right to read it, the first press). The field is empty now, the form says which invoice it was, and Save asks.
 - The server cannot tell such a note: a line says its article and not its invoice, and a debit note may charge articles its invoice has not.
-- Tests: `e2e/save-waits-for-price.spec.ts` (18 more), `unit/kept-document.test.ts` (4 more), `unit/scan-burst.test.ts`.
+- Tests: `e2e/save-waits-for-price.spec.ts` (18 more), `unit/kept-document.test.ts` (7 more), `unit/scan-burst.test.ts`.
 
 ## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
 
