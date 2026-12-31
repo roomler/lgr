@@ -158,7 +158,7 @@ everything at once let `mongod` go first, under the API's last writes.
     runs the migrations of every release skipped, and only the 20-minute deadline judges those.
   - ⚠ No `apiWatch` (a supervisor from before B44) is unknown, never clean: read it with
     `helper::under_watch`, and never count an exit twice (the helper keeps the count it has seen
-    per supervisor PID).
+    per supervisor process).
   - ⚠ The counts and `underWatch` start again at every start of the process, not only at a switch:
     a reboot, a crash's or an operator's restart, and on Linux the night's re-exec in place. A
     reload in place (setup) keeps them (`process_api_watch`).

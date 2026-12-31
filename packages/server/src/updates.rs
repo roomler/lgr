@@ -43,6 +43,7 @@
 //!   this supervisor runs, or a way back a person asked, the supervisor wakes the helper whenever none
 //!   runs, so a helper ended inside a watch takes it up again ([`mark_wake_due`]).
 
+use crate::birth::Process;
 use crate::install::{self, LastAttempt, Root, UpdateState};
 use crate::restart_that_follows as follows;
 use crate::serving::Serving;
@@ -680,7 +681,7 @@ pub fn left_to_the_supervisor(state: Option<&UpdateState>, running: &str, watche
 pub fn spawn_wake(root: Option<Root>, serving: Arc<Serving>, data: PathBuf) -> Option<tokio::task::JoinHandle<()>> {
     let root = root.filter(|_| Elsewhere::here().is_none())?;
     // B47 mend 5 (F1): this run of the supervisor, as the helper records the one it judged.
-    let own = install::SupervisorRun { pid: std::process::id(), started: Some(install::now_secs()) };
+    let own = install::SupervisorRun { pid: std::process::id(), started: Some(install::now_secs()), born: crate::birth::born(std::process::id()) };
     Some(tokio::spawn(wake_while_marked(root, serving, data, own)))
 }
 
@@ -1347,6 +1348,8 @@ pub struct Updates {
     /// FR-20.150: a backup shut a gate since the last wake.
     backup_seen: AtomicBool,
     backups: Mutex<BackupsSeen>,
+    /// When a process began (`birth::born`; a test's own).
+    born: fn(u32) -> Option<u64>,
 }
 
 /// #1883: what the looks at the API made of its backups.
@@ -1355,20 +1358,21 @@ struct BackupsSeen {
     /// The last look: it said that none is at work.
     none: bool,
     /// The API (its process) in which one was at work at the last look.
-    at_work_in: Option<u64>,
+    at_work_in: Option<Process>,
     /// One ended by itself since this was last asked: it is long, and does not hang.
     ended: bool,
 }
 
 impl BackupsSeen {
-    /// ⚠ One that is gone with its process did not end.
-    fn look(&mut self, api: &serde_json::Value) {
+    /// ⚠ One that is gone with its process did not end, though the next API has that process's id (FR-20.156).
+    fn look(&mut self, api: &serde_json::Value, born: fn(u32) -> Option<u64>) {
+        let serves = api["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).map(|pid| Process { pid, born: born(pid) });
         let secs = api["backupsInWorkSecs"].as_array();
         self.none = secs.is_some_and(Vec::is_empty);
         if self.none {
-            self.ended |= self.at_work_in.take().is_some_and(|pid| api["pid"].as_u64() == Some(pid));
+            self.ended |= self.at_work_in.take().zip(serves).is_some_and(|(before, now)| before.is(&now));
         } else if secs.is_some() {
-            self.at_work_in = api["pid"].as_u64();
+            self.at_work_in = serves;
         }
     }
 }
@@ -1384,7 +1388,7 @@ impl Updates {
     pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), serving: Arc<Serving>, root: Option<Root>) -> Self {
         let deferrals_file = Deferrals::file(&registrar.data);
         let desktop_file = registrar.data.join("state").join("update-desktop-need.json");
-        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)), wake: crate::pointer::wake_helper, backup_seen: Default::default(), backups: Default::default() }
+        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)), wake: crate::pointer::wake_helper, backup_seen: Default::default(), backups: Default::default(), born: crate::birth::born }
     }
 
     /// `gates`, and whether a backup shut one of them kept for the next look, whoever asked: the helper that was woken
@@ -1449,7 +1453,7 @@ impl Updates {
     fn facts(&self, api: &serde_json::Value, local: Option<(time::Date, u32)>, candidate: Option<&str>) -> GateFacts {
         // #1883: from the file, since the helper asks beside the loop.
         let (deferrals, tonight) = (Deferrals::load(&self.registrar.data), local.and_then(|(d, m)| window_day(d, m, self.settings.window)));
-        self.backups_seen().look(api);
+        self.backups_seen().look(api, self.born);
         GateFacts {
             auto: self.settings.auto,
             in_window: local.is_some_and(|(_, m)| in_window(m, self.settings.window)),
@@ -2190,7 +2194,7 @@ mod tests {
     /// FR-20.146 (row 72): the supervisor's own way back wakes a run to be marked, and none once it is marked and watched alone.
     #[test]
     fn the_own_way_back_wakes_a_run_for_its_mark_and_none_after_it() {
-        let own = install::SupervisorRun { pid: 1, started: Some(1) };
+        let own = install::SupervisorRun { pid: 1, started: Some(1), born: None };
         let state = UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() };
         let wakes = |s: &UpdateState, alone: bool, since: Option<Duration>| any_mark_wakes(Some(s), follows::owed(Some(s), "2.0.0", "1.0.0").as_ref(), "1.0.0", &own, alone, &|| Some("1.0.0".into()), since);
         assert!(wakes(&state, true, None) && wakes(&state, true, Some(MARK_WAKE_EVERY)));
@@ -2700,7 +2704,7 @@ mod tests {
     #[test]
     fn the_helper_is_woken_while_a_mark_stands() {
         // B47 mend 5 (F1): the run of the supervisor that asks.
-        let me = install::SupervisorRun { pid: 4100, started: Some(1_000) };
+        let me = install::SupervisorRun { pid: 4100, started: Some(1_000), born: None };
         let good = UpdateState { current: "0.1.16".into(), last_known_good: "0.1.16".into(), ..Default::default() };
         assert!(!mark_wake_due(Some(&good), "0.1.16", &me, None));
         assert!(!mark_wake_due(None, "0.1.16", &me, None));
@@ -2740,7 +2744,7 @@ mod tests {
         // B47 mend 3 (F-F, row 73): the return failed too: both said to have failed, a person needed,
         // and no wake while the version gone back to still runs, since a run has nothing to do.
         // B47 mend 5 (F1): judged under the supervisor that ran 0.1.17 then (`judged`), which runs on.
-        let judged = install::SupervisorRun { pid: 4200, started: Some(900) };
+        let judged = install::SupervisorRun { pid: 4200, started: Some(900), born: None };
         let both = returned.return_judged(2, Err("its API exited 3 times within 10 minutes".into()), 3).return_judged_by(2, Some(judged.clone()));
         let w = way_back_of(Some(&both), "0.1.16", None);
         let said = w["returned"]["said"].as_str().unwrap();
@@ -2753,12 +2757,12 @@ mod tests {
         for since in [None, Some(MARK_WAKE_EVERY), Some(Duration::from_secs(86_400))] {
             assert!(!mark_wake_due(Some(&both), "0.1.17", &judged, since), "the supervisor judged wakes nobody");
         }
-        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(960) }, None));
-        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: None }, None), "named by the service manager alone");
+        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(960), born: None }, None));
+        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: None, born: None }, None), "named by the service manager alone");
         // A start after the verdict (another process; the same process id on another boot): woken, so
         // the helper watches it by the full numbers and ends the record only if it runs clean.
         assert!(mark_wake_due(Some(&both), "0.1.17", &me, None));
-        assert!(mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(5_000) }, None));
+        assert!(mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(5_000), born: None }, None));
         // A verdict with no supervisor running (nothing ran): any start is after it.
         let none_ran = returned.return_judged(2, Err("it has not been running for 180 seconds".into()), 3);
         assert!(mark_wake_due(Some(&none_ran), "0.1.17", &judged, None));
@@ -3019,6 +3023,36 @@ mod tests {
             assert_eq!(look("1.0.0", Some("5.0.0"), day + 1, 12, (7, &[])).1, 0, "{day}");
         }
         assert_eq!(Deferrals::load(&dir.path().join("data")), d);
+    }
+
+    /// FR-20.156 (#1911): a backup that hangs and dies with its API did not end, though the next API is given the same process id. One
+    /// that the same API is done with did; so did one where the start of the API cannot be read, as before.
+    #[tokio::test]
+    async fn a_backup_that_died_with_its_api_did_not_end_though_the_next_api_has_its_process_id() {
+        static BORN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let (u, _) = owing(dir.path(), |_| Ok(()));
+        let root = Root(dir.path().join("offer"));
+        let u = Updates { root: Some(root.clone()), born: |_| Some(BORN.load(Ordering::SeqCst)).filter(|&at| at > 0), ..u };
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let c = candidate("2.0.0");
+        let mut d = Deferrals::default();
+        let mut look = |day: u8, hour: u32, born: u64, backups: &[u64]| {
+            BORN.store(born, Ordering::SeqCst);
+            let night = (hour == 23).then_some(Night { day: date(2026, 12, day), began: 0 });
+            let api = serde_json::json!({ "pid": 4711, "posOpen": 0, "fiscalInFlight": 0, "tillTurn": { "held": false }, "backupsInWorkSecs": backups });
+            let gates = u.met(Gates::of(&u.facts(&api, Some((date(2026, 12, day), hour * 60)), None), Some(Ok(()))));
+            let held = u.look_at_the_offer("1.0.0", Some(date(2026, 12, day)), Some(&c), None, &wake_gate(&gates, None), night, &mut d, &mut None);
+            (matches!(held.step, OfferStep::Wake(_)), d.by_backup.len())
+        };
+        assert_eq!(look(1, 23, 1, &[2400]), (false, 1));
+        assert_eq!(look(2, 12, 2, &[]).1, 1, "gone with its API");
+        assert_eq!(look(2, 23, 2, &[2400]), (false, 2));
+        assert_eq!(look(3, 12, 3, &[]).1, 2, "and again");
+        assert_eq!(look(3, 23, 3, &[2400]), (true, 2), "not waited for a third whole night");
+        assert_eq!(look(4, 12, 3, &[]).1, 0, "the same API is done with it");
+        assert_eq!(look(5, 23, 0, &[2400]), (false, 1));
+        assert_eq!(look(6, 12, 4, &[]).1, 0, "a start that cannot be read: by the id alone");
     }
 
     /// #1883: a try that ended since the backup folder does not answer: that night is over for the version, its window counts and names the
