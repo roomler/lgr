@@ -457,6 +457,10 @@ test('eight lines on a laptop: the turning button stays in sight, and so does th
   await expect.poll(() => net.waits('sale')).toBe(1)
   await expect(pay(page)).toBeInViewport({ ratio: 1 })
   await expect(search(page)).toBeFocused()
+  // The next scan takes the page up to the search.
+  await page.keyboard.type(articles[0].sku)
+  await page.keyboard.press('Enter')
+  await expect(missed(page)).toBeInViewport()
   net.letGo('sale')
   await expect(page.getByTestId('sale-unknown')).toBeVisible({ timeout: 15000 })
   await expect(page.getByTestId('sale-unknown')).toBeInViewport({ ratio: 1 })

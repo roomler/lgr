@@ -81,11 +81,7 @@ export function useSnackbar() {
   /** A message no longer true (the action it refused has now succeeded): out of the line, shown or waiting. */
   function withdraw(text: string) {
     snackbar.queue = snackbar.queue.filter((m) => m.message !== text)
-    if (!snackbar.visible || snackbar.message !== text) return
-    // At once: what is said right after this waits behind an error, as ever.
-    const next = snackbar.queue.shift()
-    if (next) show(next)
-    else snackbar.visible = false
+    if (snackbar.visible && snackbar.message === text) snackbar.visible = false
   }
 
   return { showFirst, snackbar, showSnackbar, showError, showSuccess, hideSnackbar, withdraw }
