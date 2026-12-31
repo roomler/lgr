@@ -111,7 +111,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     is refused, 503 `drive_silent` or 409 `drive_missing`, before anything is written. `withoutDrive: true` goes on, only
     where the refusal said `goOn` (missing, or silent for `driveLimits.stillMs`), and is in the audit. ⚠ `missing` is only `ENOENT`,
     `ENOTDIR`, the data's own disk or no mark of this server there; any other error is `silent`: a share that is down answers
-    `EUNKNOWN` on Windows. ⚠ A new reader of `legalMarkFloor` that lets numbers be issued has to look at `withoutDrive`.
+    `EUNKNOWN` on Windows. A copy there that is damaged is no answer either. ⚠ The card asks `quietly()`: a 503 is otherwise said over
+    its own words by the client, in English, and stays. ⚠ A new reader of `legalMarkFloor` that lets numbers be issued has to look at `withoutDrive`.
   - Entries past a real counter's range (УНП > 9 999 999) are damage, dropped, never a floor;
 - the journal below **lgrai.app's watermark** (`linkAlarmsTick`; `/self`'s `mirrors`): the other
   mark kept outside, by global. A healthy master is never behind the pages it sent. ⚠ This is the

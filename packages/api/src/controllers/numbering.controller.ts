@@ -62,7 +62,8 @@ export const numberingController = new Elysia({ prefix: '/org/:orgId/numbering' 
   /** Whether legal numbering waits here, why, the series a person must give, and the mirror's when linked. */
   .get(
     '/last-numbers',
-    async ({ params: { orgId }, user, status }) => {
+    async ({ params: { orgId }, user, status, server, request }) => {
+      allowLongRequest(server, request)   // FR-20.154: a drive that is slow and alive takes its ten seconds for each page that is open
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       const home: any = await OrgHome.findOne({ orgId }, { seriesFrozen: 1 }).lean()

@@ -38,6 +38,7 @@
         <!-- FR-20.154: the backup drive gave no numbers. Going on without them is a yes of its own, never the same click. -->
         <v-alert v-if="drive" type="warning" variant="tonal" density="compact" class="mt-3" data-test="last-numbers-drive">
           <p class="text-high-emphasis">{{ drive.text }}</p>
+          <p v-if="drive.reason" class="mt-2 text-high-emphasis" data-test="last-numbers-drive-reason">{{ drive.reason }}</p>
           <template v-if="drive.goOn">
             <p class="mt-2 text-high-emphasis">{{ $t('servers.lastNumbers.drive.risk') }}</p>
             <v-checkbox v-model="withoutDriveYes" :label="$t('servers.lastNumbers.drive.yes')" density="compact" hide-details data-test="last-numbers-drive-yes" />
@@ -86,7 +87,7 @@
 import { formatDateTime } from 'ui-shared/format'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { httpClient } from 'ui-shared/composables/useHttpClient'
+import { httpClient, quietly } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
@@ -167,7 +168,8 @@ async function saveLastNumbers(withoutDrive = false) {
   lastNumbersBusy.value = true
   try {
     const series = lastNumbers.value.series.map(s => ({ prefix: s.prefix, year: s.year, last: Math.max(0, Math.floor(Number(siteNumbers.value[`${s.prefix}|${s.year}`] ?? s.last))) }))
-    await httpClient.post(`${appStore.orgUrl()}/numbering/last-numbers`, { series, ...(withoutDrive ? { withoutDrive } : {}) })
+    // `quietly`: the card says each failure itself, in its own place. The client would lay the server's English over it, until it is closed.
+    await httpClient.post(`${appStore.orgUrl()}/numbering/last-numbers`, { series, ...(withoutDrive ? { withoutDrive } : {}) }, quietly())
     drive.value = null
     showSnackbar(t('servers.lastNumbers.saved'), 'success')
     announceHomeChanged()

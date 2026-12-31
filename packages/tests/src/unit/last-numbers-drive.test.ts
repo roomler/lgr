@@ -26,6 +26,10 @@ describe('the backup drive\'s numbers are not known (FR-20.154)', () => {
       expect(new Set([silent.text, still.text, missing.text]).size).toBe(3)
       for (const { text } of [silent, still, missing]) expect([text.includes(FOLDER), text.includes(nothing)]).toEqual([true, true])
       expect(silent.text).toContain(minute)
+      // Past the minute too: a healthy drive may be busy with a long copy.
+      expect(still.text).toMatch(/backup may be running|записва архив|eine Sicherung darauf|запишува бекап/)
+      const reasons = ['no_answer', 'no_rights', 'not_found', 'no_numbers'].map(reason => driveRefusal({ code: 'drive_silent', goOn: true, folder: FOLDER, reason, ...{ detail: 'EPERM: raw' } }, t)!.reason!)
+      expect([new Set(reasons).size, reasons.some(r => r.includes('raw'))]).toEqual([4, false])
       for (const key of ['risk', 'yes', 'goOn']) expect(t(`servers.lastNumbers.drive.${key}`).length).toBeGreaterThan(10)
     }
   })
@@ -33,7 +37,8 @@ describe('the backup drive\'s numbers are not known (FR-20.154)', () => {
   it('any other answer is none of the drive\'s: an older server\'s, and one that says nothing of going on', () => {
     const t = words(en)
     for (const data of [null, undefined, {}, { code: 'mark_unreadable' }, { code: 'not_frozen', goOn: true }]) expect(driveRefusal(data, t)).toBeNull()
-    expect(driveRefusal({ code: 'drive_missing', folder: FOLDER }, t)!.goOn).toBe(false)
+    expect(driveRefusal({ code: 'drive_missing', folder: FOLDER }, t)).toMatchObject({ goOn: false, reason: null })
+    expect(driveRefusal({ code: 'drive_silent', reason: 'of a newer server' }, t)!.reason).toBeNull()
   })
 
   it('the page sends the yes only from its own button, once it was ticked', () => {

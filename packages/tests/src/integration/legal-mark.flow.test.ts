@@ -554,6 +554,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     localDisk.sameAsData = () => new Promise<boolean>(resolve => { release = resolve })
     const first = await s.unlock()
     await refused(s, first, 'drive_silent', false)
+    expect(first.json.reason).toBe('no_answer')
     expect(first.json.message).toMatch(/did not answer.*Try again in a minute/s)
     await refused(s, await s.unlock(YES), 'drive_silent', false)
     await Bun.sleep(700)
@@ -597,11 +598,14 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     expect(await next(s)).toBe(126)
   }, 60_000)
 
-  it('a drive that is not there, one that left its empty folder on the system disk, a new one: refused, and gone on only by a yes', async () => {
-    for (const [gone, why] of [
-      [unplug, 'is not there'],
-      [() => { localDisk.sameAsData = async () => true }, 'own disk'],
-      [() => rmSync(join(drive, 'LGR'), { recursive: true }), 'no numbers of this server'],
+  it('a drive that is not there, one that left its empty folder on the system disk, a new one, one whose copy is damaged: refused, and gone on only by a yes', async () => {
+    for (const [gone, why, reason] of [
+      [unplug, 'is not there', 'not_found'],
+      [() => { localDisk.sameAsData = async () => true }, 'own disk', 'not_found'],
+      [() => rmSync(join(drive, 'LGR'), { recursive: true }), 'no numbers of this server', 'no_numbers'],
+      // What a power cut leaves: nothing in it, or half of it.
+      [() => writeFileSync(driveCopy(), ''), 'no numbers of this server', 'no_numbers'],
+      [() => writeFileSync(driveCopy(), readFileSync(driveCopy(), 'utf8').slice(0, 60)), 'no numbers of this server', 'no_numbers'],
     ] as const) {
       const s = await wentBack()
       gone()
@@ -609,6 +613,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
       await refused(s, answer, 'drive_missing', true)
       expect(answer.json.message).toContain('are missing')
       expect(answer.json.detail).toContain(why)
+      expect(answer.json.reason).toBe(reason)
       expect((await s.unlock(YES)).status).toBe(200)
       expect(saidYes(await entry(s))[0].newValue).toBe(`the numbers were not there (${drive})`)
       expect(await next(s)).toBe(122)
@@ -625,6 +630,14 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     rmSync(driveCopy())
     mkdirSync(driveCopy())
     await refused(s, await s.unlock(), 'drive_silent', false)
+  }, 60_000)
+
+  it('a folder that this server may not read: silent, and the reason says so', async () => {
+    const s = await wentBack()
+    localDisk.sameAsData = async () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }) }
+    const answer = await s.unlock()
+    await refused(s, answer, 'drive_silent', false)
+    expect(answer.json.reason).toBe('no_rights')
   }, 60_000)
 
   it('the yes sent once the drive answers again: its numbers count, and the audit says no yes', async () => {

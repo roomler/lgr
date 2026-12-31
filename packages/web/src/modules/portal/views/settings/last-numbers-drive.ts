@@ -7,11 +7,14 @@ import type { useI18n } from 'vue-i18n'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
-export interface DriveRefusal { text: string; goOn: boolean }
+/** `reason`: why, in the person's language; the server's own English (`detail`) is for its log and an older page. */
+export interface DriveRefusal { text: string; reason: string | null; goOn: boolean }
+const REASONS = ['no_answer', 'no_rights', 'not_found', 'no_numbers']
 
 /** What the page says of a refusal; null when it is none of the drive's. */
-export function driveRefusal(data: { code?: string; folder?: string; goOn?: boolean } | null | undefined, t: Translate): DriveRefusal | null {
+export function driveRefusal(data: { code?: string; folder?: string; goOn?: boolean; reason?: string } | null | undefined, t: Translate): DriveRefusal | null {
   const goOn = data?.goOn === true
   const said = data?.code === 'drive_missing' ? 'missing' : data?.code === 'drive_silent' ? (goOn ? 'stillSilent' : 'silent') : null
-  return said && { text: t(`servers.lastNumbers.drive.${said}`, { folder: data?.folder ?? '' }), goOn }
+  const why = REASONS.find(r => r === data?.reason)
+  return said && { text: t(`servers.lastNumbers.drive.${said}`, { folder: data?.folder ?? '' }), reason: why ? t(`servers.lastNumbers.drive.reason.${why}`) : null, goOn }
 }

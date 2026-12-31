@@ -6871,8 +6871,14 @@
       },
       "drive": {
         "silent": "The backup drive ({folder}) did not answer. It may be busy with a backup, or its connection may be down. Nothing was changed. Try again in a minute.",
-        "stillSilent": "The backup drive ({folder}) still does not answer. Nothing was changed. Check that it is switched on and connected, then try again.",
+        "stillSilent": "The backup drive ({folder}) still does not answer. A backup may be running on it: then wait until it ends and try again. Otherwise check that the drive is switched on and connected. Nothing was changed.",
         "missing": "The backup drive ({folder}) is not connected, or this server's last numbers are not on it. Nothing was changed. Connect the drive, then try again.",
+        "reason": {
+          "no_answer": "Reason: the drive gave no answer.",
+          "no_rights": "Reason: this server is not allowed to read the drive. Check the rights on the folder, or the user and the password of the network share.",
+          "not_found": "Reason: there is no backup drive at this place.",
+          "no_numbers": "Reason: the drive is there, but holds no numbers of this server."
+        },
         "risk": "The last numbers kept on the backup drive are missing. If this server's own disk was put back to an earlier state, a number that was already given to a customer may be given a second time. Check the numbers above against the last printed documents.",
         "yes": "I know this, and go on without the numbers from the backup drive",
         "goOn": "Resume without the backup drive"

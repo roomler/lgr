@@ -23,6 +23,11 @@ then counts, whatever was said. A server with no backup drive is asked nothing.
   On Ubuntu: a disk pulled out while mounted `EIO` at its numbers, one unmounted leaves the empty folder.
 - The silence is counted by every look, the minute's check too: a share that has been down all morning is offered at the first try, and still never by
   the same click. One answer in between ends it.
+- The refusal carries a `reason` (`no_answer`, `no_rights`, `not_found`, `no_numbers`), which the page says in the person's language; the server's English
+  `detail` is for its log. Past the minute the page still says that a backup may be running: a healthy drive under a long copy is silent too.
+- The card's request is made `quietly()`: the client says each answer of 500 and above over the page until it is closed, so the server's English
+  "Nothing was changed" stood there after the yes too (the review of #1905). The card says every other failure itself, once.
+- Reading the last numbers may take longer than 30 s as well: two pages open at a drive that is slow and alive were cut at 29 s, with no card and no word.
 - Gone on without the drive, and it comes back with higher numbers: the next minute's check locks the numbering again, as it always did.
 - Two administrators at once: the second is told that nothing waits. Before, both went through or one got a 500.
 - Only the unlock changed. The start's and the minute's check count a silent drive as not there and lock by the mark beside the database; the page's
