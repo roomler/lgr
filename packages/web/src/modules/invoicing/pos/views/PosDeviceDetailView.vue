@@ -270,7 +270,7 @@
 
             <!-- Fiscal Memory Report by Number -->
             <v-col v-if="runs" cols="12" md="6" lg="4">
-              <v-card variant="outlined" data-testid="report-fmReportByNumber">
+              <v-card variant="outlined" data-testid="report-fmReportByNumber" data-figures-apart>
                 <v-card-title class="text-subtitle-1">{{ t('pos.device.reports.fmByNumber') }}</v-card-title>
                 <v-card-text>
                   <DecimalField v-model="reportParams.fmStartNumber" :label="t('pos.device.reports.startNumber')" blank :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
@@ -282,7 +282,7 @@
                 </v-card-text>
                 <v-card-actions>
                   <v-spacer />
-                  <v-btn color="primary" :disabled="!has('fmReportByNumber')" :loading="reportLoading.fmReportNumber" @click="figuresRead() && printFmReportByNumber()">{{ t('common.print') }}</v-btn>
+                  <v-btn color="primary" :disabled="!has('fmReportByNumber')" :loading="reportLoading.fmReportNumber" @click="apartRead() && printFmReportByNumber()">{{ t('common.print') }}</v-btn>
                 </v-card-actions>
               </v-card>
             </v-col>
@@ -447,7 +447,7 @@ import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const { t, te } = useI18n()
-const { figuresRead } = useFigures()
+const { apartRead } = useFigures()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()

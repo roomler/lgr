@@ -20,7 +20,7 @@
     <v-form ref="formRef" :disabled="!writes" @submit.prevent="handleSubmit">
       <ProductTabBar :active-tab="urlTab" :is-new="!isEdit" :product-id="(route.params.id as string) || ''" />
       <!-- Edit, Price and Settings: ONE form with the New Product dialog of every document line (owner, 2026-12-14). -->
-      <ProductFormTabs :pf="pf" :tab="formTab" />
+      <ProductFormTabs :pf="pf" :tab="formTab" @update:tab="showTab" />
     </v-form>
   </EntityFormShell>
 </template>
@@ -71,6 +71,7 @@ const { form, priceTiers } = pf
 
 // The address names the tab: `edit|pricing|settings`, the form's own names. The article's other tabs are other pages.
 const urlTab = computed(() => (route.params.tab as string) || 'edit')
+const showTab = (tab: ProductFormTab) => router.replace({ params: { ...route.params, tab } })
 const formTab = computed<ProductFormTab>(() => PRODUCT_FORM_TABS.find(x => x.value === urlTab.value)?.value ?? 'edit')
 
 /**
@@ -144,7 +145,7 @@ async function handleSubmit() {
   if (!valid) {
     // What must be filled is on the Edit tab. Asked from another tab, the save did nothing and said nothing: the
     // field that stops it is shown instead.
-    if (urlTab.value !== 'edit' && pf.editTabIncomplete()) router.replace({ params: { ...route.params, tab: 'edit' } })
+    if (urlTab.value !== 'edit' && pf.editTabIncomplete()) showTab('edit')
     return
   }
   loading.value = true

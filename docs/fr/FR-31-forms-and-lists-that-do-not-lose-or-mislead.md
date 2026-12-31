@@ -323,6 +323,9 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - A code scanned over a figure still being typed („1 234,5", „2,5") adds its article and leaves the figure, in every document and at the till (#1882).
 - A marked price or rate is right again once it is typed as it was before, emptied (the line's own shows), or picked from its list (#1882).
 - Every other number field of every form reads the same way (#1882): the payment dialog, the till's opening and counted cash, orders, reservations, journal entries, payroll, settings. A form whose field holds a text that is no figure sends nothing and names the field. Emptied, such a field is no figure, as before.
+- What holds a save back is shown: its tab or its folded card opens, and the cursor is in the field (#1882).
+- A field that holds a text that is no figure is not taken away over it: an order's lines do not fold, and a switch that hides the field does not turn (#1882). A figure the form's Save does not send (a device report's number) holds back its own button only.
+- A zero is typed over: a click into „0.00" and 150 is 150, wherever the click fell, also a second one (#1882).
 
 **FR-31.17 — No browser dialogs (MUST).** The three actions of §1.8 ask through the app's dialog, whose buttons name the action in the session's language. UI source calls no `confirm`, `alert` or `prompt` of the browser.
 

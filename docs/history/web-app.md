@@ -420,8 +420,14 @@ never applied (`tryRestore` runs on mount).
 - Payments, the till's cash, a bank statement's balance and a salary keep two decimals and show them. An entry's debit and credit,
   an asset's values, deductions and benefits keep what is typed, as before, and show two at least.
 - A figure with its currency („12.50лв") is no figure here either: it stays, marked.
+- The third review found what the first form of it broke. A field at rest on 0.00, clicked and typed into, took 150 as 0.0015, or as 0
+  (the till's opening cash): `DecimalField#overZero`. A code scanned over a figure became 1: `roundTo` gave NaN from 1e13 at eight places.
+  A removed deduction left its wrong text to its neighbour: rows are keyed by `rowKey`.
+- A text that holds a save back is shown: `way-to-field.ts` opens the tab or the folded card. A text is not folded away, nor switched
+  off, with its field: „3,,50" in an order's allocation, folded, was saved as 3 (`OrderTree#show`, `useFigures#staysOver`).
+- `unit/fields-and-dialogs.test.ts` reads each save of a form, not each file.
 - Tests: `unit/decimal-field.test.ts` (each kind of field), `e2e/typed-figures-dialogs.spec.ts` (the payment dialog and the till's
-  opening and closing cash, by keyboard alone).
+  opening and closing cash, by keyboard alone; a zero clicked into; what is on another tab, folded or switched off; a report's number).
 
 ## A code over a typed figure, a marked price put right, a late answer under it (#1882, #1892, 2026-12-30)
 

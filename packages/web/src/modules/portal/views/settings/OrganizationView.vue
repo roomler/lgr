@@ -186,8 +186,10 @@
       <v-card class="mb-4">
         <v-card-title>{{ $t('settings.taxConfig') }}</v-card-title>
         <v-card-text>
-          <v-switch v-model="form.vatEnabled" :label="$t('settings.vatEnabled')" color="primary" class="mb-2" />
-          <div v-if="form.vatEnabled">
+          <div @click.capture="staysOver($event, '[data-under=vat]')">
+            <v-switch v-model="form.vatEnabled" :label="$t('settings.vatEnabled')" color="primary" class="mb-2" />
+          </div>
+          <div v-if="form.vatEnabled" data-under="vat">
             <div class="text-subtitle-2 mb-2">{{ $t('settings.vatRates') }}</div>
             <v-row v-for="(rate, i) in form.vatRates" :key="rowKey(rate)" class="align-center">
               <v-col cols="4"><v-text-field v-model="rate.name" :label="$t('common.name')" density="compact" /></v-col>
@@ -470,7 +472,7 @@ import {
 } from './org-save-payload'
 
 const { t } = useI18n()
-const { figuresRead } = useFigures()
+const { figuresRead, staysOver } = useFigures()
 const store = useSettingsStore()
 const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()

@@ -91,6 +91,36 @@ describe('a typed figure in every kind of number field (#1882)', () => {
     expect(await f.type('103809958169491')).toMatchObject({ holds: 103809958169491, shows: '103809958169491', marked: false })
   })
 
+  it('a zero is shown plain and selected when the cursor comes, and stays so when it is clicked again; nothing else is', async () => {
+    /** The field with an input of its own: how often its text was selected. */
+    const over = async (given: Record<string, unknown>, more = {}) => {
+      const f = await field(given)
+      const el = { value: f.result.text.value, readOnly: false, type: 'number', validity: { badInput: false }, picks: 0, select() { this.picks++ }, dispatchEvent() {}, ...more }
+      f.result.field.value = { $el: { querySelector: () => el } }
+      const click = async () => { const picks = el.picks; f.result.onClick(); await Bun.sleep(1); return el.picks - picks }
+      return { ...f, el, click }
+    }
+    for (const kind of [MONEY, ENTRY, SALARY, { modelValue: 0, decimals: 8, minDecimals: 4 }]) {
+      const { result, el, click, told } = await over(kind)
+      expect(await click(), 'a click that leaves no cursor in it').toBe(0)
+      result.onFocused(true)
+      expect([el.value, result.text.value, el.picks]).toEqual(['0', '0', 1])
+      expect(await click()).toBe(1)
+      result.onType('0.')
+      expect(await click(), 'a zero the person goes on from is theirs').toBe(0)
+      result.onType('0')
+      result.onFocused(false)
+      expect(Number(result.text.value)).toBe(0)
+      expect(told.every((n) => n === 0)).toBe(true)
+    }
+    for (const [given, more] of [[{ ...MONEY, modelValue: 5 }, {}], [{ ...PLAIN, modelValue: '' }, {}], [MONEY, { readOnly: true }]] as const) {
+      const { result, el, click } = await over(given, more)
+      const stood = result.text.value
+      result.onFocused(true)
+      expect([await click(), el.picks, result.text.value]).toEqual([0, 0, stood])
+    }
+  })
+
   it('a figure filled in by the program clears a mark, and is never told back', async () => {
     const f = await field(MONEY)
     await f.type('3,,50')

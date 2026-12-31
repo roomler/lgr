@@ -14,6 +14,7 @@
     @beforeinput="onBeforeinput"
     @input="onInput"
     @change="onChange"
+    @click="onClick"
   />
 </template>
 
@@ -232,17 +233,27 @@ function tell() {
   if (!wrong.text.value && held !== told) input()?.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+/**
+ * A zero nobody has typed is there to be typed over: „150" typed behind a padded „0.00" is 0.0015, and 0 where two decimals
+ * are kept. So it is shown plain and selected once the cursor comes.
+ */
+function overZero() {
+  const el = input()
+  if (!el || el.readOnly || typing || held !== 0 || !text.value || wrong.text.value) return
+  el.value = text.value = '0'
+  el.select()
+}
+
+/** Clicked again, it stays so. ⚠ Not in the click itself: the browser takes the selection away after it, and „150" typed before the zero is 1500. */
+function onClick() {
+  setTimeout(() => { if (focused) overZero() })
+}
+
 function onFocused(isFocused: boolean) {
   focused = isFocused
   if (isFocused) {
     typedFigures.clear()
-    // A zero is there to be typed over: „150" typed behind a padded „0.00" is 0.0015, and 0 where two decimals are kept.
-    // Plain as well as selected: a second click takes the selection away, and „0150" is 150.
-    const el = input()
-    if (el && held === 0 && text.value && !wrong.text.value) {
-      el.value = text.value = '0'
-      el.select()
-    }
+    overZero()
     return
   }
   comma = false

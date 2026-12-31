@@ -30,6 +30,43 @@ const ASKED_BY_THE_PARENT: Record<string, string> = {
 }
 /** A filter of a list: nothing is saved by it. */
 const SAVES_NOTHING = ['ui-shared/src/components/product-list/ProductFilterBar.vue']
+/** A write of a form with figures that sends none of them. */
+const SENDS_NO_FIGURE: Record<string, string[]> = {
+  // The preview of what would be ordered: a read, by POST.
+  'ui-shared/src/components/product-list/OrderFromProductsDialog.vue': ['open'],
+  'web/src/modules/accounting/views/accounting/ReconciliationView.vue': ['importFile', 'matchSelected', 'unmatch'],
+  'web/src/modules/portal/views/settings/LastNumbersCard.vue': ['lock'],
+  'web/src/modules/portal/views/settings/OrganizationView.vue': ['sendTestDigest'],
+}
+/** What asks in each form that asks for itself: one gone is seen here, and one that is new. */
+const ASKING = [
+  'StockTransferDialog: confirmTransfers',
+  'StornoDialog: submit',
+  'OrderFromProductsDialog: submit',
+  'GroupCostsView: save',
+  'JournalEntriesView: save, saveAndPost',
+  'ReconciliationView: addLine, completeReconciliation',
+  'ProductSuppliersTab: save',
+  'CashSaleInvoiceDialog: submit',
+  'RecordPaymentDialog: save',
+  'ReservationCreateDialog: submit',
+  'ReservationQuantityDialog: save',
+  'ReservationReleaseDialog: release',
+  'ClientChangeDialog: (template)',
+  'ShortageDialogs: reserveFromStock, reserveFromOrder, preempt, submitGenerate',
+  'CloseSessionDialog: submit',
+  'PosDeviceDetailView: (template)',
+  'PosSessionsView: printDeviceReport',
+  'PosTerminalView: doOpenSession, completeSale',
+  'InternalOrderFormView: onSave',
+  'OrderFormView: onSave',
+  'EmployeeFormView: save',
+  'EmployeesView: save',
+  'InvitesView: handleCreate',
+  'LastNumbersCard: saveLastNumbers',
+  'LinkedInviteDialog: send',
+  'OrganizationView: save',
+]
 const asks = (text: string) => /<EntityFormShell|useAfterScans\(|figuresRead\(\)/.test(text)
 
 function* sources(dir: string, ext: RegExp): Generator<string> {
@@ -88,6 +125,16 @@ describe('no browser dialogs (FR-31.17)', () => {
   })
 })
 
+/** The functions of a component, each: does it ask whether the figures are read, and does it send anything to the server. */
+function savesOf(text: string) {
+  const script = text.match(/<script setup[^>]*>([\s\S]*?)<\/script>/)?.[1].replace(/\r/g, '') ?? ''
+  const asksHere = /\b(?:figuresRead|apartRead)\(\)/g
+  const functions = [...script.matchAll(/^(?:async )?function (\w+)[^\n]*\n[\s\S]*?^\}/gm)].map(([body, name]) => ({
+    name, asks: new RegExp(asksHere).test(body), writes: /\bhttpClient\.(post|put|patch)\b/.test(body),
+  }))
+  return { inTemplate: (text.slice(0, text.indexOf('<script setup')).match(asksHere) ?? []).length, functions }
+}
+
 describe('decimal fields (FR-31.16)', () => {
   it('no raw number input, on any page', () => {
     const raw = uiFiles(/\.vue$/).filter(f => /<v-text-field\b(?:"[^"]*"|[^">])*\stype="number"/.test(f.text)).map(f => f.rel)
@@ -100,6 +147,21 @@ describe('decimal fields (FR-31.16)', () => {
     const typed = files.filter(f => /<(DecimalField|CurrencyInput)\b/.test(f.text)).map(f => f.rel)
     expect(typed.length).toBeGreaterThan(40)
     expect(typed.filter(rel => !asks(text(rel)) && !SAVES_NOTHING.includes(rel) && !asks(text(ASKED_BY_THE_PARENT[rel] ?? '')))).toEqual([])
+  })
+
+  // Per save, not per file: a reconciliation is completed by one function and a line of it added by another (#1882).
+  it('each save of such a form asks, and one that sends a figure is not left out', () => {
+    const asking: string[] = []
+    const silent: string[] = []
+    for (const f of uiFiles(/\.vue$/).filter(f => /<(DecimalField|CurrencyInput|PriceCombobox|TaxRateCombobox)\b/.test(f.text))) {
+      const { inTemplate, functions } = savesOf(f.text)
+      const names = [...Array(inTemplate).fill('(template)'), ...functions.filter(fn => fn.asks).map(fn => fn.name)]
+      if (names.length) asking.push(`${f.rel.match(/(\w+)\.vue$/)![1]}: ${names.join(', ')}`)
+      if (/<EntityFormShell/.test(f.text)) continue
+      silent.push(...functions.filter(fn => fn.writes && !fn.asks && !SENDS_NO_FIGURE[f.rel]?.includes(fn.name)).map(fn => `${f.rel}: ${fn.name}`))
+    }
+    expect(silent).toEqual([])
+    expect(asking.sort()).toEqual([...ASKING].sort())
   })
 
   it('the four daily grids type quantities, prices and discounts into DecimalFields', () => {

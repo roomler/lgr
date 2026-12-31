@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useWayTo } from './way-to-field'
 import { useSnackbar } from './useSnackbar'
 
 /**
@@ -15,6 +16,8 @@ interface TypedText {
   /** Takes what is typed and not yet entered: a list takes its text when it is left, and Ctrl+S leaves nothing. */
   enter?: () => void
   root: () => HTMLElement | null | undefined
+  /** The cursor into it, its tab or its folded card opened first. */
+  bring: () => void
 }
 
 const fields = new Set<TypedText>()
@@ -23,7 +26,8 @@ const fields = new Set<TypedText>()
 export function useTypedText(root: () => HTMLElement | null | undefined, enter?: () => void) {
   const text = ref('')
   const marked = ref(false)
-  const field: TypedText = { text: () => text.value, mark: () => { marked.value = true }, enter, root }
+  const bring = useWayTo(root)
+  const field: TypedText = { text: () => text.value, mark: () => { marked.value = true }, enter, root, bring }
   fields.add(field)
   onBeforeUnmount(() => { fields.delete(field) })
   return {
@@ -53,30 +57,54 @@ export function placeOf(root: HTMLElement): { line: string; field: string } {
   return { line, field: named || words(head) }
 }
 
-/** Which figure was none, as it was said last: untrue once every figure is read (#1897). */
-let refused = ''
+/** Which figure was none, as it was said last: untrue once that one is read, or gone (#1897). */
+let refused: { said: string; field: TypedText } | null = null
+
+/** A figure on the form that its Save does not send (a report's number): it is asked about by its own button alone. */
+const APART = '[data-figures-apart]'
 
 export function useFigures() {
   const { t } = useI18n()
   const { showSnackbar, withdraw } = useSnackbar()
 
-  /** Is every figure typed on the page (in the dialog over it, if one is) a figure? If not: which, marked, the cursor in it. */
-  function figuresRead(): boolean {
+  /**
+   * Is every figure typed on the page (in the dialog over it, if one is) a figure? If not: which, marked, the cursor in it.
+   * `mine`: only of these fields, for what acts on a part of the page, or is about to take that part away (a fold, a switch).
+   */
+  function figuresRead(mine = (root: HTMLElement) => !root.closest(APART)): boolean {
     const over = [...document.querySelectorAll('.v-dialog.v-overlay--active')].at(-1) ?? document
-    const here = [...fields].flatMap((f) => { const root = f.root(); return root && over.contains(root) ? [{ ...f, root }] : [] })
-    for (const f of here) f.enter?.()
-    const wrong = here.filter((f) => f.text())
+    const here = [...fields].flatMap((f) => { const root = f.root(); return root && over.contains(root) && mine(root) ? [{ field: f, root }] : [] })
+    for (const { field } of here) field.enter?.()
+    const wrong = here.filter(({ field }) => field.text())
       .sort((a, b) => (a.root.compareDocumentPosition(b.root) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
-    if (refused) withdraw(refused)
-    refused = ''
+    if (refused && (wrong.length || !fields.has(refused.field) || !refused.field.text())) {
+      withdraw(refused.said)
+      refused = null
+    }
     if (!wrong.length) return true
-    for (const f of wrong) f.mark()
-    const { line, field } = placeOf(wrong[0].root)
-    refused = t('typedFigure.notRun', { where: line ? t('typedFigure.onLine', { line, field }) : field, text: wrong[0].text() })
-    showSnackbar(refused, 'warning', 8000)
-    wrong[0].root.querySelector('input')?.focus()
+    for (const { field } of wrong) field.mark()
+    const [first] = wrong
+    const { line, field } = placeOf(first.root)
+    const said = t('typedFigure.notRun', { where: line ? t('typedFigure.onLine', { line, field }) : field, text: first.field.text() })
+    refused = { said, field: first.field }
+    showSnackbar(said, 'warning', 8000)
+    first.field.bring()
     return false
   }
 
-  return { figuresRead }
+  /** The same of the fields kept apart from the form's own (`data-figures-apart`), for the button that sends them. */
+  const apartRead = () => figuresRead((root) => !!root.closest(APART))
+
+  /**
+   * For a switch that takes its fields off the form (`@click.capture` around it): over a text that is no figure it stays as
+   * it is. Gone with its field, the text went without a word, and the 3 of „3,,50" was saved.
+   */
+  function staysOver(e: Event, under: string) {
+    if (figuresRead((root) => !!root.closest(under))) return
+    // Before the switch hears of it: a box ticked by the browser and not by its form shows one thing and says another.
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
+  return { figuresRead, apartRead, staysOver }
 }

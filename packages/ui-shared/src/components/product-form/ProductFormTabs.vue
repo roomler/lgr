@@ -1,7 +1,7 @@
 <template>
   <!-- The product form's three tabs (owner, 2026-12-14: one form for the Products page and the New Product dialog of a
        document line). The host draws the tab bar and the frame, holds the `v-form` around this, and saves. -->
-  <v-tabs-window :model-value="tab" class="pt-2">
+  <v-tabs-window :model-value="tab" class="pt-2" @update:model-value="emit('update:tab', $event as ProductFormTab)">
     <!-- Basic Info: SKU, Name, Description / Type, Category, Unit / Tariff code, Code, Barcode / Tags / Active -->
     <v-tabs-window-item value="edit">
       <v-row data-testid="product-basic-line-1">
@@ -137,7 +137,7 @@
             :color="visibleFilters[f] ? 'primary' : undefined"
             :variant="visibleFilters[f] ? 'flat' : 'outlined'"
             size="x-small"
-            @click="visibleFilters[f] = !visibleFilters[f]"
+            @click="toggleColumn(f)"
           >
             {{ $t('warehouse.filter.' + f) }}
           </v-chip>
@@ -287,7 +287,7 @@
             <td v-if="visibleFilters.tags">
               <TagInput v-model="tier.tags" type="contact" :org-url="orgUrl()" />
             </td>
-            <td v-if="visibleFilters.minQty">
+            <td v-if="visibleFilters.minQty" data-under="minQty">
               <DecimalField v-model="tier.minQuantity" blank density="compact" hide-details variant="plain" class="tier-min-qty" />
             </td>
             <td v-if="visibleFilters.validity">
@@ -304,8 +304,10 @@
 
     <!-- Inventory Settings -->
     <v-tabs-window-item value="settings">
-      <v-switch v-model="form.trackInventory" :label="$t('warehouse.trackInventory')" color="primary" />
-      <v-row v-if="form.trackInventory">
+      <div @click.capture="staysOver($event, '[data-under=tracked]')">
+        <v-switch v-model="form.trackInventory" :label="$t('warehouse.trackInventory')" color="primary" />
+      </div>
+      <v-row v-if="form.trackInventory" data-under="tracked">
         <v-col cols="12" md="4">
           <DecimalField v-model="form.minStockLevel" :label="$t('warehouse.minStockLevel')" blank min="0" />
         </v-col>
@@ -314,15 +316,16 @@
         </v-col>
         <v-col cols="12" md="4">
           <v-select
-            v-model="form.costingMethod"
+            :model-value="form.costingMethod"
             :label="$t('warehouse.costingMethod')"
             :items="costingMethodItems"
             clearable
             :hint="$t('warehouse.costingMethodHint')"
             persistent-hint
+            @update:model-value="setCosting"
           />
         </v-col>
-        <v-col v-if="seesCosts && form.costingMethod === 'standard'" cols="12" md="4">
+        <v-col v-if="seesCosts && form.costingMethod === 'standard'" cols="12" md="4" data-under="costing">
           <!-- A price like the others: eight decimals, four at least shown (`price-precision.ts`). -->
           <DecimalField v-model="form.standardCost" :decimals="PRICE_DECIMALS" :min-decimals="PRICE_MIN_DECIMALS" :label="$t('warehouse.standardCost')" data-testid="standard-cost" />
         </v-col>
@@ -339,6 +342,7 @@ import { rowKey } from '../../composables/row-key'
 import { contactTitle } from '../../composables/useContactSearch'
 import { PERCENT_DECIMALS, PRICE_DECIMALS, PRICE_MIN_DECIMALS } from '../../composables/price-precision'
 import { FILTER_KEYS, type ProductFormApi } from '../../composables/product-form/useProductForm'
+import { useFigures } from '../../composables/typed-figures'
 import type { ProductFormTab } from '../../composables/product-form/tabs'
 import TagInput from '../TagInput.vue'
 import DecimalField from '../DecimalField.vue'
@@ -359,6 +363,17 @@ const {
   sellingPricePercent, rules, margin, unlinkedCategory, categoryGiven, onTierPercentChange, onTierFinalPriceChange,
   onSellingPriceChange, onSellingPercentChange, onPurchasePriceChange,
 } = props.pf
+
+const emit = defineEmits<{ 'update:tab': [tab: ProductFormTab] }>()
+
+const { figuresRead, staysOver } = useFigures()
+// What takes a field off the form leaves it there over a text that is no figure (#1882).
+function setCosting(method: typeof form.costingMethod) {
+  if (figuresRead((root) => !!root.closest('[data-under=costing]'))) form.costingMethod = method
+}
+function toggleColumn(f: (typeof FILTER_KEYS)[number]) {
+  if (figuresRead((root) => !!root.closest(`[data-under=${f}]`))) visibleFilters[f] = !visibleFilters[f]
+}
 
 const nameRef = ref<any>()
 const purchaseRef = ref<any>()
