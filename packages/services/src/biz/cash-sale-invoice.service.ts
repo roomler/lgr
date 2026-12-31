@@ -16,7 +16,7 @@ import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-li
 import { heldOn, notBeingVoided } from './invoice-payment.js'
 import { loadNewParty } from './inactive-contact.js'
 import { invoiceTotalsOf } from './document-amounts.js'
-import { calendarDate, documentDay, documentDaySpan } from './local-day.js'
+import { calendarDate, documentDay, documentDayWindow } from './local-day.js'
 import { orgTimeZone } from './org-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import { roundMoney } from 'config/pos-totals'
@@ -1118,9 +1118,9 @@ export async function cashSaleCandidates(orgId: string, invoiceId: string): Prom
   if (why) return { eligible: false, code: why.code, reason: why.message, day, considered: 0, candidates: [] }
 
   // The sales of the org's day, by the moment one was rung or by the stored day it keeps (#1919).
-  const sales: any[] = (await Invoice.find(
-    { orgId, type: 'cash_sale', status: 'paid', issueDate: documentDaySpan(day, zone) } as any,
-  ).sort({ issueDate: 1, _id: 1 }).limit(500).lean().exec()).filter((s: any) => documentDay(s.issueDate, zone) === day)
+  const sales: any[] = await Invoice.find(
+    { orgId, type: 'cash_sale', status: 'paid', issueDate: documentDayWindow(day, day, zone) } as any,
+  ).sort({ issueDate: 1, _id: 1 }).limit(500).lean().exec()
   const live: any[] = sales.length
     ? await Invoice.find(
         { orgId, type: 'invoice', [CASH_SALE_REF_ID]: { $in: sales.map(s => s._id) }, status: { $nin: RELEASED } } as any,

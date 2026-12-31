@@ -39,7 +39,7 @@ let tzBefore: string | undefined
 
 beforeAll(async () => {
   tzBefore = process.env.TZ
-  process.env.TZ = 'UTC'
+  process.env.TZ = process.env.SERVER_TZ || 'UTC'
   await setupTestDB()
   app = new Elysia().onError(spaErrorHandler({}) as any).use(createApiApp()) as any
 }, 60_000)

@@ -3,7 +3,8 @@ import { Invoice } from 'db/models'
 import { listContactId } from './list-contact-filter.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO } from './sale-counting.js'
 import { signedAmount } from './money-sign.js'
-import { endOfDate } from './local-day.js'
+import { documentDayWindow } from './local-day.js'
+import { orgTimeZone } from './org-day.js'
 
 /**
  * Invoice KPI summary ($facet): outstanding / overdue / paid-30d / drafts.
@@ -57,9 +58,7 @@ export async function getInvoiceSummary(
     match.tags = { $in: tagList }
   }
   if (f.startDate || f.endDate) {
-    match.issueDate = {}
-    if (f.startDate) match.issueDate.$gte = new Date(f.startDate)
-    if (f.endDate) match.issueDate.$lte = endOfDate(String(f.endDate))
+    match.issueDate = documentDayWindow(f.startDate, f.endDate, await orgTimeZone(orgId))
   }
 
   // FR-30.16: only the statuses a tile counts (outstanding, overdue, paid, drafts). Every other document (voided,

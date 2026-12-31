@@ -23,6 +23,8 @@ export interface FilterOperator<V> {
   $lte?: V
   $in?: V[]
   $nin?: V[]
+  /** A range of the field left out: `documentDayWindow` west of UTC. */
+  $not?: { $gt: V; $lt: V }
   $regex?: string
   /** Regex flags for `$regex` (e.g. 'i'). */
   $options?: string

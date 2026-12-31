@@ -5,6 +5,7 @@ import type { ProductExportColumn } from 'config/product-export'
 import { hasNoReorderLevels, reorderPosition, toOrderQuantity } from 'config/reorder-quantity'
 import { invoiceDocI18n } from 'reporting/invoice-doc.i18n'
 import { getRepos } from '../context.js'
+import { documentDay } from './local-day.js'
 import { getProductsSupplyTotals, type SupplyTotals } from './product-supply.service.js'
 import { getSupplierFacts, type SupplierFact } from './product-suppliers.service.js'
 import { getRecordedSupplierNames, type RecordedSupplierName } from './recorded-suppliers.service.js'
@@ -97,6 +98,8 @@ export interface CellContext {
   yes: string
   no: string
   warehouseNames: ReadonlyMap<string, string>
+  /** The org's zone: a last purchase known only from a movement is the moment it was booked (#1919). */
+  zone: string
 }
 
 const NUMBER_LOCALE: Readonly<Record<string, string>> = { en: 'en-US', bg: 'bg-BG', de: 'de-DE', mk: 'mk-MK' }
@@ -158,7 +161,7 @@ export function cellOf(col: ProductExportColumn, p: Partial<IProduct> & { id: st
     case 'reserved': return figure(supply.reserved)
     case 'onOrder': return figure(supply.incoming)
     case 'suppliers': return supplierNames(facts, side.recorded.get(p.id) ?? [])
-    case 'lastPurchase': return facts[0]?.lastPurchasedAt ?? null
+    case 'lastPurchase': return documentDay(facts[0]?.lastPurchasedAt, ctx.zone) || null
     case 'lastCost': return price(facts[0]?.lastUnitPrice)
     case 'minStockLevel': return figure(p.minStockLevel)
     case 'maxStockLevel': return figure(p.maxStockLevel)

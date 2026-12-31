@@ -22,6 +22,7 @@ import {
 } from './daily-digest.types.js'
 import { ROOM, noRoomText, roomText, type RoomStrings } from './daily-digest.room.js'
 import { bytes, fmt } from './daily-digest.text.js'
+import { documentDay, zoneOrBulgarian } from '../local-day.js'
 
 // ── i18n ×4 (FR-11.17) ──────────────────────────────────────────────────────
 
@@ -616,7 +617,7 @@ function renderServer(v: DigestServer, L: DigestStrings): string {
   ].join('\n')
 }
 
-function renderBackups(b: DigestBackups, L: DigestStrings): string {
+function renderBackups(b: DigestBackups, L: DigestStrings, zone: string): string {
   const banner = (text: string, bad: boolean) =>
     `<p style="margin:6px 0 10px;padding:10px 12px;${bad
       ? 'background:#fdecea;border-left:4px solid #c62828;color:#8e1b1b;font-weight:bold'
@@ -668,10 +669,10 @@ function renderBackups(b: DigestBackups, L: DigestStrings): string {
   } else if (b.lastRestore.result === 'pass') {
     const extra = b.lastRestore.collections ? ` · ${b.lastRestore.collections} collections` : ''
     const secs = b.lastRestore.seconds ? ` · ${b.lastRestore.seconds}s` : ''
-    out.push(line(L.backupRestore, `${esc(humanDate(b.lastRestore.at.slice(0, 10)))}${extra}${secs}`))
+    out.push(line(L.backupRestore, `${esc(humanDate(documentDay(b.lastRestore.at, zone)))}${extra}${secs}`))
   } else {
     out.push(line(L.backupRestore,
-      `<b>${esc(L.backupRestoreFailed)}</b> · ${esc(humanDate(b.lastRestore.at.slice(0, 10)))}`, `${S.note};${S.bad}`))
+      `<b>${esc(L.backupRestoreFailed)}</b> · ${esc(humanDate(documentDay(b.lastRestore.at, zone)))}`, `${S.note};${S.bad}`))
   }
 
   // ── This org's own Layer-2 bundle ────────────────────────────────────────
@@ -988,7 +989,7 @@ export function renderDigestHtml(data: DailyDigestData): string {
 
   out.push(guard(data.server, L, v => renderServer(v, L)))
 
-  out.push(guard(data.backups, L, b => renderBackups(b, L)))
+  out.push(guard(data.backups, L, b => renderBackups(b, L, zoneOrBulgarian(data.timezone))))
 
   out.push(`<hr style="border:0;border-top:1px solid #eee;margin:20px 0 8px">`)
   out.push(`<div style="${S.muted}">${esc(data.orgName)} · ${esc(L.generated)} ${esc(data.generatedAt.slice(0, 16).replace('T', ' '))} · ${esc(data.timezone)}</div>`)

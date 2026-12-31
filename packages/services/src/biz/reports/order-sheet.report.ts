@@ -20,6 +20,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { documentDayExpr } from '../local-day.js'
 import { periodRange, reportZone } from './report-zone.js'
 
 export const ORDER_STATUS_OPTIONS = [
@@ -118,7 +119,7 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
         // The supplier's form (the registry's `links`).
         supplierId: { $toString: '$supplierGroups.supplierId' },
         productId: { $toString: '$line.productId' },
-        date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate', timezone: zone } },
+        date: documentDayExpr('$issueDate', zone),
         orderNumber: 1,
         status: 1,
         currency: 1,

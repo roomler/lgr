@@ -19,6 +19,8 @@ import { mirrorLines, reversalShape } from '../movement-revert.service.js'
 import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
 import { createNumberedMovement } from '../movement-number.js'
 import { inTransaction } from '../transaction.js'
+import { documentDay } from '../local-day.js'
+import { orgTimeZone } from '../org-day.js'
 import { averagesOf } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
 import { unmarkByHand } from './doc-keep.js'
@@ -87,7 +89,6 @@ export interface DocDeleteOptions {
 }
 
 const r2 = (v: number) => +v.toFixed(2)
-const dstr = (d: any) => (d ? new Date(d).toISOString().slice(0, 10) : undefined)
 
 /** Products the commit created: exact when recorded, else the analysis' new-product drafts by name. */
 async function resolveCreatedProducts(orgId: string, doc: any): Promise<any[]> {
@@ -110,6 +111,7 @@ async function productIsInUse(orgId: string, productId: string, ownMovementIds: 
 
 /** Build the manifest for one document. Reads only. */
 async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise<DocDeletePlan> {
+  const zone = await orgTimeZone(orgId)
   const plan: DocDeletePlan = {
     docFileId: String(doc._id), docNumber: doc.docNumber, docType: doc.docType, docDate: doc.docDate,
     originalName: doc.originalName, status: doc.status, version: doc.version,
@@ -146,7 +148,7 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
       }
       if (action === 'void' && inv.direction === 'outgoing' && isImportedDocument(inv) && /^\d+$/.test(String(inv.reference ?? '')) && String(inv.invoiceNumber).endsWith(`-${inv.reference}`)) plan.warnings.push(numberStaysTaken(inv.invoiceNumber))
       plan.invoices.push({
-        id: String(inv._id), number: inv.invoiceNumber, status: inv.status, total: inv.total, issueDate: dstr(inv.issueDate),
+        id: String(inv._id), number: inv.invoiceNumber, status: inv.status, total: inv.total, issueDate: documentDay(inv.issueDate, zone) || undefined,
         action,
       })
       continue
@@ -172,7 +174,7 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
         }
       }
       plan.movements.push({
-        id: String(mv._id), number: mv.movementNumber, type: mv.type, status: mv.status, date: dstr(mv.date), lineCount: (mv.lines || []).length,
+        id: String(mv._id), number: mv.movementNumber, type: mv.type, status: mv.status, date: documentDay(mv.date, zone) || undefined, lineCount: (mv.lines || []).length,
         action,
       })
       continue

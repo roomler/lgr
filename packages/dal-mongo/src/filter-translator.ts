@@ -54,6 +54,7 @@ function translateOperator(key: string, op: FilterOperator<any>): Record<string,
   if (op.$lte !== undefined) result.$lte = op.$lte
   if (op.$in !== undefined) result.$in = op.$in.map(v => coerceId(key, v))
   if (op.$nin !== undefined) result.$nin = op.$nin.map(v => coerceId(key, v))
+  if (op.$not !== undefined) result.$not = op.$not
   if (op.$regex !== undefined) result.$regex = op.$regex
   // Dropping this turned every `buildSearchFilter` regex without `lowered` (`$options: 'i'`)
   // into a CASE-SENSITIVE match: 'болт' never found „Болт".

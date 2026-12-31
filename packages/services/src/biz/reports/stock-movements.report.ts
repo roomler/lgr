@@ -20,6 +20,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { documentDayExpr } from '../local-day.js'
 import { periodRange, reportZone } from './report-zone.js'
 
 export const MOVEMENT_TYPE_OPTIONS = [
@@ -176,7 +177,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
         $project: {
           _id: 0,
           movementId: { $toString: '$_id' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: zone } },
+          date: documentDayExpr('$date', zone),
           movementNumber: 1, type: 1, status: 1,
           fromWarehouse: 1, toWarehouse: 1, contactName: 1, contactId: 1,
           lineCount: 1,
@@ -194,7 +195,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           _id: 0,
           movementId: { $toString: '$_id' },
           productId: { $toString: '$lines.productId' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: zone } },
+          date: documentDayExpr('$date', zone),
           movementNumber: 1, type: 1, status: 1,
           sku: { $ifNull: ['$product.sku', ''] },
           productName: { $ifNull: ['$product.name', ''] },

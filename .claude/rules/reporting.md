@@ -471,8 +471,8 @@ sale (`cashSaleRef`), so the column read only the latter and stood empty.
   raw moment**: the PDF (`base.pdf.ts#fmtDate`) and the sheet (`toExcelDate`) print a calendar day and name a moment's
   UTC day, so a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
 - **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
-  or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
-  as its own day.
+  or imported entry falls on the day before. The registers, stock movements and order sheet do not (`periodRange`, #1919);
+  the ledgers, sales history, profitability, warehouse operations, the books and the digest still do.
 
 ## A printed date is the organisation's day (2026-12-31, #1919)
 

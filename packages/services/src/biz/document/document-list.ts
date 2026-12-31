@@ -9,9 +9,9 @@ import { grantOf } from '../access/evaluate.js'
 import { billsWithStockReceipts, isSupplierBill } from '../bill-stock-receipt.service.js'
 import { invoicedCashSaleIds, invoicingByCashSale } from '../cash-sale-invoice.service.js'
 import { printsOnPayment } from '../cash-register/payment-receipt.service.js'
-import { REGISTER_TYPES } from '../cash-register/pos-union.js'
 import { listContactId } from '../list-contact-filter.js'
-import { BULGARIAN_TIME_ZONE, endOfDate, localDayWindow } from '../local-day.js'
+import { documentDayWindow } from '../local-day.js'
+import { orgTimeZone } from '../org-day.js'
 import { productIdsForList } from '../product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT } from '../sale-counting.js'
 import { buildSearchFilter } from '../search.utils.js'
@@ -22,13 +22,6 @@ import { buildSearchFilter } from '../search.utils.js'
  */
 
 const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card', 'cash_on_delivery', 'other']
-
-/** A list's type filter names cash-register documents only: a cash sale, a storno, or both. */
-export function onlyRegisterTypes(type: unknown): boolean {
-  const asked: any = type
-  const list = typeof asked === 'string' ? [asked] : Array.isArray(asked?.$in) ? asked.$in : []
-  return list.length > 0 && list.every((t: string) => (REGISTER_TYPES as readonly string[]).includes(t))
-}
 
 /**
  * Filter documents by payment method. A document matches when any of its recorded
@@ -83,12 +76,6 @@ export async function withLineArticles(orgId: string, lines: any[] | undefined):
     const p: any = byId.get(String(l.productId))
     return { ...l, productName: p?.name ?? '', productSku: p?.sku ?? '' }
   })
-}
-
-/** The org's time zone, which a cash-register document's day is counted in. */
-async function timeZoneOf(orgId: string): Promise<string> {
-  const org: any = await getRepos().orgs.findById(orgId)
-  return org?.settings?.timezone || BULGARIAN_TIME_ZONE
 }
 
 /** What `GET /invoices` reads: the list's query, within the kinds the session reads. */
@@ -156,19 +143,9 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
     if (cond) (filter.$and ||= []).push(cond)
   }
   if (query.startDate || query.endDate) {
-    // A cash-register document carries the moment of sale, so it is counted in the org's days,
-    // as the journal counts it: `new Date(endDate)` is 00:00 UTC and lost the last day's till
-    // sales. Every other document keeps a date-only issueDate.
-    const window = onlyRegisterTypes(filter.type)
-      ? localDayWindow(query.startDate, query.endDate, await timeZoneOf(orgId))
-      : null
-    if (window) filter.issueDate = window
-    else {
-      filter.issueDate = {}
-      if (query.startDate) filter.issueDate.$gte = new Date(query.startDate as string)
-      // The last day whole (#1355): `new Date(endDate)` is its first instant.
-      if (query.endDate) filter.issueDate.$lte = endOfDate(String(query.endDate))
-    }
+    // The org's days, both whole, for a stored day and for a moment (a till's sale, a storno) alike, as the reports
+    // count them (#1919).
+    filter.issueDate = documentDayWindow(query.startDate, query.endDate, await orgTimeZone(orgId))
   }
   // FR-35: by delivery status (`none,partial`; unset is `none`: a document no delivery touched), and `deliveryRequired=open`:
   // the documents an org's payment methods require delivered (R6) that are not fully delivered yet.

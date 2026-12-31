@@ -10,7 +10,8 @@ import {
   NOTICE_REGISTER_VARIANTS, docNumberVariants, paymentCodeOf, pickLinkedEntry, pickRegisterEntry, type EntryCandidate,
 } from 'config/journal-header'
 import { buildSearchFilter } from './search.utils'
-import { endOfDate } from './local-day.js'
+import { documentDayExpr, documentDayWindow } from './local-day.js'
+import { orgTimeZone } from './org-day.js'
 
 /**
  * What the journal grid shows of an entry. Never its lines: an entry of the books carries a line per operation, and a
@@ -52,8 +53,10 @@ const flag = (v: unknown) => v === true || v === 'true' || v === '1'
  *
  * "Unpaid" compares two fields of the same entry, which no index can do: it reads the entries that are paid some way, and
  * no others. "Another month" compares the month an entry names with its own, on the few entries that name one.
+ *
+ * `zone` is the org's: an entry keeps a day, or the moment of the document it was booked from (#1919).
  */
-export function journalListFilter(orgId: string, q: JournalListQuery): Record<string, any> {
+export function journalListFilter(orgId: string, q: JournalListQuery, zone: string): Record<string, any> {
   // FR-25 R3: the shadow ledger is LGR's own posting, kept beside the books to be compared. A list shows it when asked.
   const filter: Record<string, any> = { orgId, ...(q.ledger === 'shadow' ? { ledger: 'shadow' } : BOOKS_LEDGER) }
   if (typeof q.search === 'string' && q.search.trim()) {
@@ -62,9 +65,7 @@ export function journalListFilter(orgId: string, q: JournalListQuery): Record<st
   if (typeof q.status === 'string' && q.status) filter.status = q.status
   if (typeof q.fiscalPeriodId === 'string' && q.fiscalPeriodId) filter.fiscalPeriodId = q.fiscalPeriodId
   if (q.startDate || q.endDate) {
-    filter.date = {}
-    if (q.startDate) filter.date.$gte = new Date(String(q.startDate))
-    if (q.endDate) filter.date.$lte = endOfDate(String(q.endDate))
+    filter.date = documentDayWindow(q.startDate, q.endDate, zone)
   }
 
   const exprs: Record<string, unknown>[] = []
@@ -79,8 +80,7 @@ export function journalListFilter(orgId: string, q: JournalListQuery): Record<st
   if (flag(q.notices)) filter.registerDocType = { $type: 'string', $in: [...NOTICE_REGISTER_VARIANTS] }
   if (flag(q.otherMonth)) {
     filter.reportingMonth = { $type: 'string' }
-    // Days are stored at UTC midnight, and `$dateToString` reads UTC.
-    exprs.push({ $ne: ['$reportingMonth', { $dateToString: { date: '$date', format: '%Y%m' } }] })
+    exprs.push({ $ne: ['$reportingMonth', documentDayExpr('$date', zone, '%Y%m')] })
   }
   if (exprs.length) filter.$expr = exprs.length === 1 ? exprs[0] : { $and: exprs }
   return filter
@@ -97,7 +97,7 @@ function asEntity<T extends { _id: unknown }>(doc: T) {
 
 /** A page of the journal, as the grid shows it. The shape of `IRepository#findAll`'s answer. */
 export async function listJournalEntries(orgId: string, q: JournalListQuery) {
-  const filter = journalListFilter(orgId, q)
+  const filter = journalListFilter(orgId, q, await orgTimeZone(orgId))
   const page = Math.max(0, Number(q.page) || 0)
   const asked = q.size === undefined || q.size === '' ? 10 : Number(q.size)
   const size = Number.isNaN(asked) ? 10 : asked

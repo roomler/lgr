@@ -56,7 +56,7 @@ Drafts use per-type DRAFT_* counters (DRAFT_INV/PRF/OFR/CN/DN/BILL); cash sales 
   Issued it is `sent` with `amountDue = total`, which is exactly what a receivable reader counts. Every
   reader of money or stock leaves the quotes out: stock booking (`movesNoStock`), the journal handler,
   the fenced import, `/payments` (422 `quote_takes_no_payment`), `getInvoiceSummary` (when no type is
-  named), both agings, the contact form's balance, `/stats/contact`, `checkOverdueInvoices`, and the
+  named), both agings, the contact form's balance, `/stats/contact`, and the
   contact ledger's TOTALS (its rows list them). Until this, every issued proforma never converted counted
   as owed on the dashboard and in the aging. A new reader of outgoing `sent` documents must do the same.
 
