@@ -115,8 +115,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     its own words by the client, in English, and stays. ⚠ A new reader of `legalMarkFloor` that lets numbers be issued has to look at `withoutDrive`.
   - **The drive's copy is believed only where it can know more** (FR-20.155, #1907, `knowsMore`): higher than the database, and kept whole since before
     this start. Else 409 `drive_unsure`, with the same yes. ⚠ Never believe a copy for agreeing with the database, nor for its age: the start's check writes
-    the put-back numbers onto a drive that holds none, and a second start then finds them "from before". ⚠ `kept` (`begun`, `until`, `again`) is on the
-    drive's file only, and `begun` is never moved. ⚠ Only while the numbering is locked is anybody asked. ⚠ Servers to 0.1.18 read this file: add beside
+    the put-back numbers onto a drive that holds none, and a second start then finds them "from before". `kept` holds `begun`, never
+    moved, `until` and `again`.
+    ⚠ Only on the drive: beside the database it would go back with the disk. ⚠ Only while the numbering is locked is anybody asked. ⚠ Servers to 0.1.18 read this file: add beside
     `orgs`, never change it or `v`. A damaged copy on the drive is kept aside, and not written over where that fails.
   - Entries past a real counter's range (УНП > 9 999 999) are damage, dropped, never a floor;
 - the journal below **lgrai.app's watermark** (`linkAlarmsTick`; `/self`'s `mirrors`): the other
