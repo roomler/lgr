@@ -35,10 +35,20 @@
           </div>
         </template>
         <v-checkbox v-model="lastNumbersConfirmed" :label="$t('servers.lastNumbers.confirm')" density="compact" hide-details class="mt-2" data-test="last-numbers-confirm" />
+        <!-- FR-20.154: the backup drive gave no numbers. Going on without them is a yes of its own, never the same click. -->
+        <v-alert v-if="drive" type="warning" variant="tonal" density="compact" class="mt-3" data-test="last-numbers-drive">
+          <p class="text-high-emphasis">{{ drive.text }}</p>
+          <p v-if="drive.reason" class="mt-2 text-high-emphasis" data-test="last-numbers-drive-reason">{{ drive.reason }}</p>
+          <template v-if="drive.goOn">
+            <p class="mt-2 text-high-emphasis">{{ $t('servers.lastNumbers.drive.risk') }}</p>
+            <v-checkbox v-model="withoutDriveYes" :label="$t('servers.lastNumbers.drive.yes')" density="compact" hide-details data-test="last-numbers-drive-yes" />
+            <v-btn v-cap="'numbering.manage'" color="warning" variant="flat" class="mt-2" :disabled="!lastNumbersConfirmed || !withoutDriveYes" :loading="lastNumbersBusy" data-test="last-numbers-drive-go-on" @click="saveLastNumbers(true)">{{ $t('servers.lastNumbers.drive.goOn') }}</v-btn>
+          </template>
+        </v-alert>
       </v-card-text>
       <v-card-actions>
         <v-spacer />
-        <v-btn v-cap="'numbering.manage'" color="primary" :disabled="!lastNumbersConfirmed" :loading="lastNumbersBusy" data-test="last-numbers-save" @click="saveLastNumbers">{{ $t('servers.lastNumbers.save') }}</v-btn>
+        <v-btn v-cap="'numbering.manage'" color="primary" :disabled="!lastNumbersConfirmed" :loading="lastNumbersBusy" data-test="last-numbers-save" @click="saveLastNumbers()">{{ $t('servers.lastNumbers.save') }}</v-btn>
       </v-card-actions>
     </v-card>
 
@@ -77,10 +87,11 @@
 import { formatDateTime } from 'ui-shared/format'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { httpClient } from 'ui-shared/composables/useHttpClient'
+import { httpClient, quietly } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
+import { driveRefusal, type DriveRefusal } from './last-numbers-drive'
 
 /**
  * Whether the org's legal numbering waits for the last numbers issued at the site, and recording
@@ -131,6 +142,8 @@ const markOf = (s: SeriesRow) => lastNumbers.value?.mark?.find(m => same(m, s))?
 const siteNumbers = ref<Record<string, number>>({})
 const lastNumbersConfirmed = ref(false)
 const lastNumbersBusy = ref(false)
+const drive = ref<DriveRefusal | null>(null)
+const withoutDriveYes = ref(false)
 const seriesLabel = (s: SeriesRow) => s.prefix.startsWith('UNP-')
   ? t('servers.lastNumbers.series.UNP', { device: s.prefix.slice(4) })
   : t(`servers.lastNumbers.series.${s.prefix}`, { year: s.year })
@@ -150,20 +163,24 @@ async function reload() {
   }
 }
 
-async function saveLastNumbers() {
+async function saveLastNumbers(withoutDrive = false) {
   if (!lastNumbers.value) return
   lastNumbersBusy.value = true
   try {
     const series = lastNumbers.value.series.map(s => ({ prefix: s.prefix, year: s.year, last: Math.max(0, Math.floor(Number(siteNumbers.value[`${s.prefix}|${s.year}`] ?? s.last))) }))
-    await httpClient.post(`${appStore.orgUrl()}/numbering/last-numbers`, { series })
+    // `quietly`: the card says each failure itself, in its own place. The client would lay the server's English over it, until it is closed.
+    await httpClient.post(`${appStore.orgUrl()}/numbering/last-numbers`, { series, ...(withoutDrive ? { withoutDrive } : {}) }, quietly())
+    drive.value = null
     showSnackbar(t('servers.lastNumbers.saved'), 'success')
     announceHomeChanged()
     lastNumbersConfirmed.value = false
     await reload()
     emit('changed')
   } catch (e: any) {
-    showSnackbar(e?.response?.data?.message ?? t('common.operationFailed'), 'error')
+    drive.value = driveRefusal(e?.response?.data, t)
+    if (!drive.value) showSnackbar(e?.response?.data?.message ?? t('common.operationFailed'), 'error')
   } finally {
+    withoutDriveYes.value = false
     lastNumbersBusy.value = false
   }
 }

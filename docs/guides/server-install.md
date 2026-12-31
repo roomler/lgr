@@ -743,6 +743,12 @@ status). If it does not already say numbering is locked, lock it yourself **befo
 Numbering resumes above the highest of three things: what you entered, what this server's mark says
 it issued, and, when linked, lgrai.app's copy. A number you missed is skipped, never given twice.
 
+If the backup drive does not answer, numbering stays locked and the page says so: try again in a minute.
+If the drive is not there, or still does not answer, the page says what is missing, and you can go on
+without its numbers by a second confirmation. Before you do, check the numbers against the last printed
+documents: after a system disk that was put back, the drive may be the only place that knows the last
+ones. The confirmation is kept in the audit trail.
+
 ## After a crash or a power cut
 
 A server that stops cleanly (`lgr-server stop`, an update, a shutdown) hands its background jobs to

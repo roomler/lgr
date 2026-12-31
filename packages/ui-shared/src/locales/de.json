@@ -6869,6 +6869,20 @@
         "same": "Seitdem wurde nichts gedruckt.",
         "behind": "Sein Zähler liegt unter dem dieser Datenbank: prüfen Sie, ob es dasselbe Gerät ist."
       },
+      "drive": {
+        "silent": "Das Sicherungslaufwerk ({folder}) hat nicht geantwortet. Vielleicht wird gerade eine Sicherung darauf geschrieben, oder die Verbindung ist unterbrochen. Es wurde nichts geändert. Versuchen Sie es in einer Minute erneut.",
+        "stillSilent": "Das Sicherungslaufwerk ({folder}) antwortet immer noch nicht. Vielleicht wird gerade eine Sicherung darauf geschrieben: Warten Sie dann, bis sie fertig ist, und versuchen Sie es erneut. Prüfen Sie sonst, ob das Laufwerk eingeschaltet und verbunden ist. Es wurde nichts geändert.",
+        "missing": "Das Sicherungslaufwerk ({folder}) ist nicht verbunden, oder die letzten Nummern dieses Servers sind nicht darauf. Es wurde nichts geändert. Verbinden Sie das Laufwerk und versuchen Sie es erneut.",
+        "reason": {
+          "no_answer": "Grund: Das Laufwerk hat nicht geantwortet.",
+          "no_rights": "Grund: Dieser Server darf das Laufwerk nicht lesen. Prüfen Sie die Rechte am Ordner oder Benutzer und Passwort der Netzwerkfreigabe.",
+          "not_found": "Grund: An dieser Stelle ist kein Sicherungslaufwerk.",
+          "no_numbers": "Grund: Das Laufwerk ist da, enthält aber keine Nummern dieses Servers."
+        },
+        "risk": "Die letzten Nummern, die auf dem Sicherungslaufwerk liegen, fehlen. Wurde die eigene Festplatte dieses Servers auf einen früheren Stand zurückgesetzt, kann eine Nummer, die schon ein Kunde hat, ein zweites Mal vergeben werden. Vergleichen Sie die Nummern oben mit den zuletzt gedruckten Belegen.",
+        "yes": "Ich weiß das und mache ohne die Nummern vom Sicherungslaufwerk weiter",
+        "goOn": "Ohne das Sicherungslaufwerk fortsetzen"
+      },
       "lock": {
         "title": "Gesetzliche Nummerierung",
         "intro": "Haben Sie diesen Server aus einem Disk-Image oder einem Snapshot wiederhergestellt oder seine Datenbank von Hand zurückgespielt? Sperren Sie die Nummerierung, bevor jemand verkauft. Sie bleibt gesperrt, bis hier die letzten am Standort vergebenen Nummern erfasst sind.",

@@ -32,6 +32,10 @@ describe('a route that may work for longer than 30 s', () => {
     expect(routes.filter(r => !ONLY_ON_LGRAI.some(o => r.endsWith(o)) && !mayBeLong(r.replace(/:\w+/g, 'a1')))).toEqual([])
   })
 
+  it('the last numbers, read as well as recorded: each open page waits its ten seconds at a drive that is slow and alive (#1891)', () => {
+    expect(longRoutes().filter(r => r.endsWith('/numbering/last-numbers'))).toHaveLength(2)
+  })
+
   it('and no other is', () => {
     for (const path of ['/api/org/a1/warehouse/product', '/api/org/a1/warehouse/product/a1', '/api/org/a1/warehouse/product/import/x', '/api/org/a1/files/upload', '/api/org/a1/backup', '/']) expect([path, mayBeLong(path)]).toEqual([path, false])
   })

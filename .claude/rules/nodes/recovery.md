@@ -107,6 +107,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     overwritten, and a new mark starts. Not READ (an AV or a backup tool holding it, a
     permission): left as it is and not written that minute, with the drive's copy still compared.
     The unlock refuses 503 `mark_unreadable` meanwhile, before it writes anything.
+  - **The unlock never goes on without the drive's numbers unasked** (FR-20.154, #1891): a drive that is set and gave none
+    is refused, 503 `drive_silent` or 409 `drive_missing`, before anything is written. `withoutDrive: true` goes on, only
+    where the refusal said `goOn` (missing, or silent for `driveLimits.stillMs`), and is in the audit. ⚠ `missing` is only `ENOENT`,
+    `ENOTDIR`, the data's own disk or no mark of this server there; any other error is `silent`: a share that is down answers
+    `EUNKNOWN` on Windows. A copy there that is damaged is no answer either. ⚠ The card asks `quietly()`: a 503 is otherwise said over
+    its own words by the client, in English, and stays. ⚠ A new reader of `legalMarkFloor` that lets numbers be issued has to look at `withoutDrive`.
   - Entries past a real counter's range (УНП > 9 999 999) are damage, dropped, never a floor;
 - the journal below **lgrai.app's watermark** (`linkAlarmsTick`; `/self`'s `mirrors`): the other
   mark kept outside, by global. A healthy master is never behind the pages it sent. ⚠ This is the

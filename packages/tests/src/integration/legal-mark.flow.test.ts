@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Elysia } from 'elysia'
@@ -12,10 +12,11 @@ import { config } from 'config'
 import { AuditLog, OrgHome, ReplOrg, Sequence } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { journalHwmTick, lockLegalSeries } from 'services/biz/home/series-lock.service'
-import { legalMarkFile, legalMarkOf, legalMarkTick } from 'services/biz/home/legal-mark.service'
+import { driveLimits, legalMarkFile, legalMarkOf, legalMarkTick } from 'services/biz/home/legal-mark.service'
 import { recordLastNumbers, legalSeriesOf } from 'services/biz/move/promote.service'
 import { generateUNP, getNextNumber, legalCounterKey } from 'services/biz/sequence.service'
 import { localDisk } from 'services/biz/backup/backup-destinations.service'
+import { atTheBackupFolder } from 'services/biz/backup/backup-folder'
 import { captureOn } from 'services/biz/replication/engine'
 import { numberingController } from '../../../api/src/controllers/numbering.controller'
 
@@ -37,6 +38,7 @@ const saved = {
   upload: config.upload.dir,
   localPath: config.backup.localPath,
   sameAsData: localDisk.sameAsData,
+  limits: { ...driveLimits },
 }
 let root = ''
 let drive = ''
@@ -69,6 +71,7 @@ afterEach(async () => {
   ;(config.upload as any).dir = saved.upload
   ;(config.backup as any).localPath = saved.localPath
   localDisk.sameAsData = saved.sameAsData
+  Object.assign(driveLimits, saved.limits)
   forgetAllHomes()
   if (root) rmSync(root, { recursive: true, force: true })
   await clearCollections()
@@ -80,6 +83,8 @@ function plugDrive() {
   ;(config.backup as any).localPath = drive
   localDisk.sameAsData = async () => false
 }
+/** The drive is gone, its folder with it. ⚠ Never an empty path: `rmSync('')` deletes the checkout. */
+const unplug = () => { if (drive) rmSync(drive, { recursive: true, force: true }) }
 const driveCopy = () => join(drive, 'LGR', 'State', `legal-mark-${NODE}.json`)
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 const markOf = (file: string, orgId: string, key = SALES) => read(file).orgs?.[orgId]?.[key]?.last
@@ -439,21 +444,21 @@ describe('the legal counters\' mark, outside the database (#549)', () => {
   }, 60_000)
 })
 
-describe('numbering locked by hand (#549, the runbook)', () => {
-  const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-  const app = new Elysia().use(numberingController)
-  const token = (u: any, orgId: string, role: string) => (signer as any).decorator.jwt.sign({ id: String(u._id), orgId, role, email: `${role}@lock.test`, username: role, firstName: 'Ана', lastName: 'Петрова', permissions: [] })
-  async function call(method: string, path: string, bearer: string, body?: unknown) {
-    const res = await app.handle(new Request(`http://localhost${path}`, {
-      method,
-      headers: { authorization: `Bearer ${bearer}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    }))
-    let json: any = null
-    try { json = await res.json() } catch { /* empty */ }
-    return { status: res.status, json }
-  }
+const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+const app = new Elysia().use(numberingController)
+const token = (u: any, orgId: string, role: string) => (signer as any).decorator.jwt.sign({ id: String(u._id), orgId, role, email: `${role}@lock.test`, username: role, firstName: 'Ана', lastName: 'Петрова', permissions: [] })
+async function call(method: string, path: string, bearer: string, body?: unknown) {
+  const res = await app.handle(new Request(`http://localhost${path}`, {
+    method,
+    headers: { authorization: `Bearer ${bearer}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  }))
+  let json: any = null
+  try { json = await res.json() } catch { /* empty */ }
+  return { status: res.status, json }
+}
 
+describe('numbering locked by hand (#549, the runbook)', () => {
   it('an admin locks it on the org\'s server, once; a member may not; the series and the mark are shown', async () => {
     const s = await homeHere()
     await issue(s.orgId, 4)
@@ -503,5 +508,168 @@ describe('numbering locked by hand (#549, the runbook)', () => {
     await OrgHome.deleteOne({ orgId: s.oid })
     forgetAllHomes()
     expect((await call('POST', `/org/${s.orgId}/numbering/lock`, admin, {})).status).toBe(404)
+  }, 60_000)
+})
+
+describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () => {
+  /** The drive's copy knows 125; the system disk went back to 120, the mark beside the database with it, and a person locked numbering. */
+  async function wentBack() {
+    plugDrive()
+    const s = await homeHere()
+    expect(await legalMarkTick()).toBe(0)
+    const atImage = readFileSync(legalMarkFile()!, 'utf8')
+    await issue(s.orgId, 5)
+    expect(await legalMarkTick()).toBe(0)
+    expect(markOf(driveCopy(), s.orgId)).toBe(125)
+    writeFileSync(legalMarkFile()!, atImage)
+    await putBack(s.oid, 120)
+    expect(await lockLegalSeries(s.orgId, 'restored', 'locked by hand')).toBe(true)
+    const series = await all(s.orgId, 121)
+    const by = async (who: any) => {
+      const bearer = await token(who, s.orgId, 'admin')
+      return (more: object = {}) => call('POST', `/org/${s.orgId}/numbering/last-numbers`, bearer, { series, ...more })
+    }
+    return { ...s, by, unlock: await by(s.admin) }
+  }
+  type Case = Awaited<ReturnType<typeof wentBack>>
+  const YES = { withoutDrive: true }
+  const next = async (s: Case) => Number((await getNextNumber(s.orgId, 'SALES_DOC')).split('-').at(-1))
+  const entries = async (s: Case) => (await AuditLog.find({ orgId: s.oid, entityName: 'last numbers issued at the site' }).lean()) as any[]
+  const saidYes = (e: any) => e.changes.filter((c: any) => c.field === 'resumed without the last numbers kept on the backup drive')
+  /** The unlock's entry, which is written behind the answer. */
+  async function entry(s: Case) {
+    for (let i = 0; i < 100 && !(await entries(s)).length; i++) await Bun.sleep(20)
+    return (await entries(s))[0]
+  }
+  /** Refused, and nothing of the try is left. */
+  async function refused(s: Case, answer: { status: number; json: any }, code: string, goOn: boolean) {
+    expect([answer.status, answer.json?.code, answer.json?.goOn, answer.json?.folder]).toEqual([code === 'drive_silent' ? 503 : 409, code, goOn, config.backup.localPath])
+    expect([(await frozen(s.oid))?.reason, (await Sequence.findOne({ orgId: s.oid, prefix: 'SALES_DOC', year }).lean() as any).lastNumber, (await entries(s)).length]).toEqual(['restored', 120, 0])
+  }
+
+  it('a drive that does not answer: refused, a yes too until a minute has passed; still silent then, it goes on by a yes, which the audit keeps', async () => {
+    const s = await wentBack()
+    Object.assign(driveLimits, { wholeMs: 200, stillMs: 600 })
+    let release!: (same: boolean) => void
+    localDisk.sameAsData = () => new Promise<boolean>(resolve => { release = resolve })
+    const first = await s.unlock()
+    await refused(s, first, 'drive_silent', false)
+    expect(first.json.reason).toBe('no_answer')
+    expect(first.json.message).toMatch(/did not answer.*Try again in a minute/s)
+    await refused(s, await s.unlock(YES), 'drive_silent', false)
+    await Bun.sleep(700)
+    // The yes is never taken as given: it is asked for, and then said.
+    await refused(s, await s.unlock(), 'drive_silent', true)
+    await refused(s, await s.unlock({ withoutDrive: false }), 'drive_silent', true)
+    expect((await s.unlock(YES)).status).toBe(200)
+    expect(await frozen(s.oid)).toBeUndefined()
+    const kept = await entry(s)
+    expect([String(kept.userId), saidYes(kept).map((c: any) => c.newValue)]).toEqual([String(s.admin._id), [`the backup drive did not answer (${drive})`]])
+    release(false)
+  }, 60_000)
+
+  it('a drive that answered in between has to be silent for a minute again', async () => {
+    const s = await wentBack()
+    Object.assign(driveLimits, { wholeMs: 200, stillMs: 600 })
+    let release!: (same: boolean) => void
+    const hang = () => { localDisk.sameAsData = () => new Promise<boolean>(resolve => { release = resolve }) }
+    hang()
+    await refused(s, await s.unlock(), 'drive_silent', false)
+    await Bun.sleep(700)
+    localDisk.sameAsData = async () => false
+    release(false)
+    await Bun.sleep(20)
+    await legalMarkOf(s.orgId)
+    hang()
+    await refused(s, await s.unlock(YES), 'drive_silent', false)
+    release(false)
+  }, 60_000)
+
+  it('a drive busy with a copy: refused, and the same request goes above the drive\'s numbers once the copy lets it', async () => {
+    const s = await wentBack()
+    Object.assign(driveLimits, { wholeMs: 200 })
+    let piece!: () => void
+    const copy = atTheBackupFolder(drive, there => there(() => new Promise<void>(resolve => { piece = resolve })))
+    await Bun.sleep(20)
+    await refused(s, await s.unlock(), 'drive_silent', false)
+    piece()
+    await copy
+    expect((await s.unlock()).status).toBe(200)
+    expect(await next(s)).toBe(126)
+  }, 60_000)
+
+  it('a drive that is not there, one that left its empty folder on the system disk, a new one, one whose copy is damaged: refused, and gone on only by a yes', async () => {
+    for (const [gone, why, reason] of [
+      [unplug, 'is not there', 'not_found'],
+      [() => { localDisk.sameAsData = async () => true }, 'own disk', 'not_found'],
+      [() => rmSync(join(drive, 'LGR'), { recursive: true }), 'no numbers of this server', 'no_numbers'],
+      // What a power cut leaves: nothing in it, or half of it.
+      [() => writeFileSync(driveCopy(), ''), 'no numbers of this server', 'no_numbers'],
+      [() => writeFileSync(driveCopy(), readFileSync(driveCopy(), 'utf8').slice(0, 60)), 'no numbers of this server', 'no_numbers'],
+    ] as const) {
+      const s = await wentBack()
+      gone()
+      const answer = await s.unlock()
+      await refused(s, answer, 'drive_missing', true)
+      expect(answer.json.message).toContain('are missing')
+      expect(answer.json.detail).toContain(why)
+      expect(answer.json.reason).toBe(reason)
+      expect((await s.unlock(YES)).status).toBe(200)
+      expect(saidYes(await entry(s))[0].newValue).toBe(`the numbers were not there (${drive})`)
+      expect(await next(s)).toBe(122)
+      unplug()
+    }
+  }, 60_000)
+
+  it('a share that answers with an error, and a copy that cannot be read, did not answer: neither is called gone', async () => {
+    const s = await wentBack()
+    // Measured on Windows: a share that is down is EUNKNOWN, an absent drive letter ENOENT.
+    ;(config.backup as any).localPath = process.platform === 'win32' ? '\\\\127.0.0.1\\lgr-no-such-share' : `/${'x'.repeat(300)}`
+    await refused(s, await s.unlock(), 'drive_silent', false)
+    ;(config.backup as any).localPath = drive
+    rmSync(driveCopy())
+    mkdirSync(driveCopy())
+    await refused(s, await s.unlock(), 'drive_silent', false)
+  }, 60_000)
+
+  it('a folder that this server may not read: silent, and the reason says so', async () => {
+    const s = await wentBack()
+    localDisk.sameAsData = async () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }) }
+    const answer = await s.unlock()
+    await refused(s, answer, 'drive_silent', false)
+    expect(answer.json.reason).toBe('no_rights')
+  }, 60_000)
+
+  it('the yes sent once the drive answers again: its numbers count, and the audit says no yes', async () => {
+    const s = await wentBack()
+    const away = `${drive}-away`
+    renameSync(drive, away)
+    await refused(s, await s.unlock(), 'drive_missing', true)
+    renameSync(away, drive)
+    expect((await s.unlock(YES)).status).toBe(200)
+    expect(await next(s)).toBe(126)
+    expect(saidYes(await entry(s))).toEqual([])
+  }, 60_000)
+
+  it('two administrators at once: one of them unlocks, with one entry, and the other is told that nothing waits', async () => {
+    const s = await wentBack()
+    unplug()
+    const other = await createTestUser(s.oid as Types.ObjectId, { role: 'admin' } as any)
+    const both = [s.unlock, await s.by(other)]
+    const answers = await Promise.all(both.map(unlock => unlock(YES)))
+    expect(answers.map(a => a.json?.code ?? a.status).sort()).toEqual([200, 'not_frozen'])
+    const kept = await entry(s)
+    await Bun.sleep(100)
+    expect((await entries(s)).length).toBe(1)
+    expect(String(kept.userId)).toBe(String([s.admin, other][answers.findIndex(a => a.status === 200)]!._id))
+    expect(saidYes(kept).length).toBe(1)
+  }, 60_000)
+
+  it('no backup drive is set: nothing is asked, and a yes says nothing', async () => {
+    const s = await wentBack()
+    ;(config.backup as any).localPath = ''
+    expect((await s.unlock(YES)).status).toBe(200)
+    expect(saidYes(await entry(s))).toEqual([])
+    expect(await next(s)).toBe(122)
   }, 60_000)
 })

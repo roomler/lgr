@@ -9,6 +9,7 @@ import { legalSeriesOf, recordLastNumbers } from 'services/biz/move/promote.serv
 import { lockLegalSeries, mirrorLegalSeries } from 'services/biz/home/series-lock.service'
 import { legalMarkOf } from 'services/biz/home/legal-mark.service'
 import { deviceEvidence, type DeviceReading } from 'services/biz/home/device-witness.service'
+import { allowLongRequest } from '../lib/long-request.js'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
 import { getPrinter, isDeviceConnected } from 'fiscal/fiscal-device.service'
 
@@ -61,7 +62,8 @@ export const numberingController = new Elysia({ prefix: '/org/:orgId/numbering' 
   /** Whether legal numbering waits here, why, the series a person must give, and the mirror's when linked. */
   .get(
     '/last-numbers',
-    async ({ params: { orgId }, user, status }) => {
+    async ({ params: { orgId }, user, status, server, request }) => {
+      allowLongRequest(server, request)   // FR-20.154: a drive that is slow and alive takes its ten seconds for each page that is open
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       const home: any = await OrgHome.findOne({ orgId }, { seriesFrozen: 1 }).lean()
@@ -130,12 +132,13 @@ export const numberingController = new Elysia({ prefix: '/org/:orgId/numbering' 
   /** The last numbers issued at the site: each legal series resumes above them, and numbering opens. */
   .post(
     '/last-numbers',
-    async ({ params: { orgId }, body, user, status }) => {
+    async ({ params: { orgId }, body, user, status, server, request }) => {
+      allowLongRequest(server, request)   // FR-20.154: lgrai.app, the minute's check and the drive may each take their ten seconds
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       try {
         const [floor, devices] = await Promise.all([nodeRole() === 'master' ? mirrorLegalSeries(orgId) : null, deviceEvidence(orgId, readDevice)])
-        return { series: await recordLastNumbers(orgId, { id: user.id, operatorCode: user.operatorCode }, body.series, floor, devices) }
+        return { series: await recordLastNumbers(orgId, { id: user.id, operatorCode: user.operatorCode }, body.series, floor, devices, body.withoutDrive) }
       } catch (e) {
         if (e instanceof MoveError) return status(e.statusCode, { code: e.code, message: e.message, ...(e.extra ?? {}) })
         throw e
@@ -143,6 +146,10 @@ export const numberingController = new Elysia({ prefix: '/org/:orgId/numbering' 
     },
     {
       isSignIn: true,
-      body: t.Object({ series: t.Array(t.Object({ prefix: t.String({ maxLength: 40 }), year: t.Integer({ minimum: 0 }), last: t.Integer({ minimum: 0 }) }), { maxItems: 200 }) }),
+      body: t.Object({
+        series: t.Array(t.Object({ prefix: t.String({ maxLength: 40 }), year: t.Integer({ minimum: 0 }), last: t.Integer({ minimum: 0 }) }), { maxItems: 200 }),
+        // FR-20.154: the yes to going on without the backup drive's numbers, once refused with `goOn`.
+        withoutDrive: t.Optional(t.Boolean()),
+      }),
     },
   )
