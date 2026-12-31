@@ -659,6 +659,8 @@ function sanitizeGoBack(g: any, at: Date) {
   const code = (v: unknown) => (typeof v === 'string' && /^[a-z_]{1,40}$/.test(v) ? v : undefined)
   return {
     from: ver(g.from), to: ver(g.to), by: g.by === 'handover' ? 'handover' : 'restart', confirmedAt: when(g.confirmedAt, at), refused: code(g.refused), waysBack: num(g.waysBack, 1e6),
+    // FR-20.153: whose its last return was. Absent from a server that does not say it.
+    lastBack: g.lastBack === 'own' || g.lastBack === 'person' ? g.lastBack : undefined,
     goingBack: g.goingBack && typeof g.goingBack === 'object' ? { left: ver(g.goingBack.left), to: ver(g.goingBack.to), at: when(g.goingBack.at, at) } : undefined,
     returned: g.returned && typeof g.returned === 'object' ? { from: ver(g.returned.from), at: when(g.returned.at, at) } : undefined,
     last: typeof g.last?.ask === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(g.last.ask) ? { ask: g.last.ask, at: when(g.last.at, at), code: code(g.last.code) ?? 'not_known' } : undefined,

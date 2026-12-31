@@ -641,6 +641,11 @@ pub struct UpdateState {
     /// settle asked before a way back names fewer, and is refused after it (B48).
     #[serde(skip_serializing_if = "is_zero")]
     pub ways_back: u32,
+    /// FR-20.153: whether the last way back counted in `ways_back` was the server's own, after a failed watch, or a person's: lgrai.app's
+    /// alarm is for a person's alone. None: none yet, or the last one was counted by a helper from before this, which drops the word.
+    /// ⚠ Written wherever `ways_back` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_back_own: Option<bool>,
     /// B47 mend 6: what a stop or restart of the helper's own left that it could not make right at
     /// once, until it is (`helper.rs#ensure_serving`): a start refused, the service's pointer not moved
     /// to `current`. Said by `update status`; the supervisor's wake waits for the pointing's next try.
@@ -804,6 +809,7 @@ impl UpdateState {
         s.attempting = mark.over.clone();
         s.failed.retain(|f| f.version != mark.left);
         s.ways_back = s.ways_back.saturating_sub(1);
+        s.last_back_own = None;
         s.back_not_made = Some(BackNotMade { asked_at: mark.at, to: mark.to.clone(), ..not });
         s.ask_ended_as(mark, ASK_NOT_MADE);
         s
@@ -1545,6 +1551,10 @@ impl UpdateState {
             s.last_ask = Some(AskAnswered { ask: ask.clone(), at: mark.at, code: ASK_MARKED.into(), said: String::new() });
         }
         s.ways_back += 1;
+        // The restart the helper owes after a way back leaves the word of that way back.
+        if mark.by != crate::restart_that_follows::OWN {
+            s.last_back_own = Some(false);
+        }
         s.going_back = Some(mark);
         s
     }
@@ -1983,6 +1993,7 @@ pub fn rolled_back(state: &UpdateState, attempt: &Attempt, reason: &str) -> Upda
         s.record_failure(&attempt.version, reason);
         // B47 (row 91): every way back recorded is counted.
         s.ways_back += 1;
+        s.last_back_own = Some(true);
     }
     s
 }

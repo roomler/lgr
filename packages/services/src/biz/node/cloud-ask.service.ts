@@ -14,6 +14,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { config, nodeRole } from 'config'
+import { mongoose } from 'db/connection'
 import { OrgHome, ServerNode } from 'db/models'
 import { holdsNow } from '../access/live.js'
 import { recordAuditEntry, systemActor } from '../audit-log.service.js'
@@ -38,7 +39,7 @@ export interface CloudServerAsk {
   ready?: boolean
   /** It was said to the server: only its own word tells then whether it began. */
   said?: boolean
-  /** `ready` as the ask's own: only with its entry written is it said. */
+  /** `ready`: its entry is written, in the same transaction. */
   takeBack?: Person & { at: Date; ready?: boolean }
   /** The server's last word on it. */
   heard?: { state: string; code?: string; at: Date }
@@ -202,10 +203,10 @@ export async function askServer(orgId: string, nodeId: string, body: { kind: Ask
 }
 
 /** `by` null: lgrai.app's own act. */
-async function audit(orgId: string, n: any, by: By | null, what: string, changes: Array<{ field: string; oldValue: unknown; newValue: unknown }>): Promise<boolean> {
+async function audit(orgId: string, n: any, by: By | null, what: string, changes: Array<{ field: string; oldValue: unknown; newValue: unknown }>, session?: mongoose.ClientSession): Promise<boolean> {
   return await recordAuditEntry(
     { orgId, ...(by ? { userId: by.id, operatorCode: by.operatorCode } : { actor: systemActor('way-back') }), action: 'update', module: 'admin', entityType: 'node', entityId: String(n._id), entityName: `${n.name}: ${what}`, changes },
-    { keepOnGlobal: true },
+    { keepOnGlobal: true, session },
   )
 }
 
@@ -222,19 +223,20 @@ export async function takeBackServerAsk(orgId: string, nodeId: string, ask: stri
   if (open?.ask !== ask || open.orgId !== orgId) throw new WayBackError(409, 'no_ask', 'This ask does not stand any more')
   if (begun(open)) throw new WayBackError(409, 'taken_up', 'The server has taken it up already')
   if (open.takeBack?.ready) return true
-  const at = new Date(cloudAskClock.now())
-  const { modifiedCount } = await ServerNode.updateOne(
-    { '_id': nodeId, 'serverAsk.open.ask': ask, 'serverAsk.open.takeBack.ready': { $ne: true } },
-    { $set: { 'serverAsk.open.takeBack': { id: by.id, name: by.name, email: by.email, at } } },
-  )
-  if (!modifiedCount) return true
-  const mine = { '_id': nodeId, 'serverAsk.open.ask': ask, 'serverAsk.open.takeBack.at': at }
-  // ⚠ None without its entry, as the ask itself.
-  if (!(await audit(orgId, n, by, `${ENTRY[open.kind]}, taken back`, [undoneOf(open)]))) {
-    await ServerNode.updateOne(mine, { $unset: { 'serverAsk.open.takeBack': 1 } })
-    throw new Error('The taking back could not be recorded in the audit log, so it was not made')
+  // ⚠ None without its entry, and one entry for two people in the same moment: in one transaction, so the second finds it taken back.
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      const { modifiedCount } = await ServerNode.updateOne(
+        { '_id': nodeId, 'serverAsk.open.ask': ask, 'serverAsk.open.takeBack.ready': { $ne: true } },
+        { $set: { 'serverAsk.open.takeBack': { id: by.id, name: by.name, email: by.email, at: new Date(cloudAskClock.now()), ready: true } } },
+        { session },
+      )
+      if (modifiedCount && !(await audit(orgId, n, by, `${ENTRY[open.kind]}, taken back`, [undoneOf(open)], session))) throw new Error('The taking back could not be recorded in the audit log, so it was not made')
+    })
+  } finally {
+    await session.endSession()
   }
-  await ServerNode.updateOne(mine, { $set: { 'serverAsk.open.takeBack.ready': true } })
   return true
 }
 
@@ -290,7 +292,8 @@ export async function serverAskHeard(nodeId: string, msg: any): Promise<boolean>
  * The way back the server's health shows, whichever door asked for it, for as long as the version gone back to runs: by its mark,
  * which only a person's way back has; by the count of ways back; or by the versions alone, the one that runs being lower than the
  * confirmed one before it, so that it is seen of a server gone back to one that says no `goBack` too. ⚠ Never by a lower version
- * without one of them: a version that fails its watch is returned from by the server itself. Null: none, or another version runs.
+ * without one of them: a version that fails its watch is returned from by the server itself, which counts that too and says so
+ * (`lastBack`). A server that does not say which it was raises the alarm for both. Null: none, or another version runs.
  */
 export function wentBackOf(node: { health?: any; wentBack?: { from: string; to: string; at: Date } }, now: any): { from: string; to: string; at: Date } | null {
   const [was, is] = [node.health?.versions?.app, now?.versions?.app]
@@ -300,7 +303,7 @@ export function wentBackOf(node: { health?: any; wentBack?: { from: string; to: 
   const mark = [after?.goingBack, before?.goingBack].find(m => m?.left && m.to === is && m.left !== is)
   if (mark) return { from: mark.left, to: is, at: now.at }
   if (!was || was === is || meetsMinimum(is, was)) return null
-  const counted = before && after && Number(after.waysBack ?? 0) > Number(before.waysBack ?? 0)
+  const counted = before && after && after.lastBack !== 'own' && Number(after.waysBack ?? 0) > Number(before.waysBack ?? 0)
   return counted || (before?.confirmedAt && before.from === was) ? { from: was, to: is, at: now.at } : null
 }
 

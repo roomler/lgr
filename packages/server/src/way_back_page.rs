@@ -85,6 +85,8 @@ pub fn said(root: &Root, running: &str, home: &str) -> serde_json::Value {
         "returned": state.returned.as_ref().filter(|r| r.version == running).map(|r| serde_json::json!({ "from": r.from, "at": rfc3339(r.at) })),
         // What a settle asked on lgrai.app names (row 91).
         "waysBack": state.ways_back,
+        // FR-20.153: whose the last of them was: lgrai.app raises its alarm for a person's alone.
+        "lastBack": state.last_back_own.map(|own| if own { "own" } else { "person" }),
         // Every name the state keeps: by them the API ends an ask it still says.
         "asksTaken": state.asks_taken,
     })
@@ -216,6 +218,58 @@ mod tests {
         let frame = health(serde_json::json!({}), Some(&root), &serving, machine(), None);
         assert_eq!((frame["t"].as_str(), frame["goBack"]["from"].as_str(), frame["goBack"]["waysBack"].as_u64()), (Some("health"), Some("1.1.0"), Some(0)), "{frame}");
         assert!(health(serde_json::json!({}), None, &serving, machine(), None)["goBack"].is_null(), "no versioned install");
+    }
+
+    /// lgrai.app's alarm is for a person's way back alone. The state counts the server's own return from a failed update too.
+    #[test]
+    fn the_last_way_back_is_told_as_the_servers_own_or_a_persons() {
+        let attempt = install::Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 70, by: "helper".into() };
+        let watched = UpdateState { current: "1.1.0".into(), last_known_good: "1.0.0".into(), previous: String::new(), attempting: Some(attempt.clone()), ..open() };
+        let (_dir, root) = on_disk(&watched);
+        let serving = Serving::default();
+        let told = |s: &UpdateState, runs: &str| {
+            s.save(&root).unwrap();
+            serving.started(crate::serving::Api::double(runs, "nowhere.sock".into(), "secret".into()));
+            let frame = health(serde_json::json!({}), Some(&root), &serving, crate::uplink::Machine { disk: None, oplog_window_secs: None }, None);
+            (frame["goBack"]["waysBack"].as_u64().unwrap(), frame["goBack"]["lastBack"].as_str().map(str::to_string))
+        };
+        let word = |n: u64, w: &str| (n, Some(w.to_string()));
+        assert_eq!(told(&watched, "1.1.0"), (0, None));
+        let own = install::rolled_back(&watched, &attempt, "its API exited 3 times within 10 minutes");
+        assert_eq!(told(&own, "1.0.0"), word(1, "own"));
+
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 80, by: "person:ivan".into(), ..Default::default() };
+        let marked = open().going_back_marked(mark.clone());
+        assert_eq!(told(&marked, "1.1.0"), word(1, "person"));
+        assert_eq!(told(&marked.back_made(&mark, 700), "1.0.0"), word(1, "person"));
+        // After an own one, and the other way round: the last.
+        assert_eq!(told(&own.going_back_marked(mark.clone()), "1.1.0"), word(2, "person"));
+        let again = UpdateState { attempting: Some(attempt.clone()), current: "1.1.0".into(), ..marked.back_made(&mark, 700) };
+        assert_eq!(told(&install::rolled_back(&again, &attempt, "it exited"), "1.0.0"), word(2, "own"));
+        // Not made, it is counted no more, and which one was before it is not known.
+        assert_eq!(told(&marked.back_by_handover_not_made(&mark, Default::default(), false), "1.1.0"), (0, None));
+        // The restart the helper owes after a way back is no person's word.
+        let follows = GoingBack { by: crate::restart_that_follows::OWN.into(), ..mark };
+        assert_eq!(told(&own.going_back_marked(follows), "1.0.0"), word(2, "own"));
+        // A state that an older helper counted in says neither.
+        let older: UpdateState = serde_json::from_str(r#"{"current":"1.0.0","lastKnownGood":"1.0.0","waysBack":1}"#).unwrap();
+        assert_eq!(told(&older, "1.0.0"), (1, None));
+    }
+
+    /// `main` alone gives [`health`] what it is made of, and no test runs `main`: each of them is held here by its words. With another one
+    /// (no root, another folder) lgrai.app would take the server for an old one, or be told nothing of its disk or its LAN address.
+    #[test]
+    fn main_gives_the_health_this_servers_own_root_serving_and_files() {
+        let main = include_str!("main.rs").split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(main.matches("way_back_page::health(").count(), 1);
+        for held in [
+            "let (sup, data, lan, oplog) = (sup.clone(), r.data.clone(), front.lan_state.clone(), oplog.clone()); std::sync::Arc::new(move ||",
+            "let machine = uplink::Machine { disk: preflight::disk_space(&data), oplog_window_secs };",
+            "way_back_page::health(sup.status_with_api().await, install::Root::here().as_ref(), &sup.serving(), machine, uplink::read_lan(lan.as_deref()).as_ref())",
+            r#"let h = (ch == "interactive").then(|| health.clone());"#,
+        ] {
+            assert_eq!(main.matches(held).count(), 1, "{held}");
+        }
     }
 
     /// FR-20.153: the API's word goes up as it was given. Whatever is no word on that ask is none, and lgrai.app says it again.

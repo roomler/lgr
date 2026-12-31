@@ -197,9 +197,10 @@ export function createAuditEntry(entry: AuditEntry): void {
  * True when the org's trail has the entry. ⚠ An entry global keeps for itself is not in the org's trail, so it is
  * written only when the caller asks (`keepOnGlobal`, then true too): a caller that refuses to go on without the trail
  * (a payroll reveal: no entry, no file) stays refused where the org is not home.
+ * `session`: in the caller's transaction, which the caller ends by an error when this is false.
  */
-export async function recordAuditEntry(entry: AuditEntry, opts: { keepOnGlobal?: boolean } = {}): Promise<boolean> {
-  return (await writeEntry(entry, opts.keepOnGlobal === true)) !== 'failed'
+export async function recordAuditEntry(entry: AuditEntry, opts: { keepOnGlobal?: boolean; session?: ClientSession } = {}): Promise<boolean> {
+  return (await writeEntry(entry, opts.keepOnGlobal === true, opts.session)) !== 'failed'
 }
 
 /**
@@ -254,13 +255,13 @@ function refusedOnGlobal(err: unknown): err is HomeElsewhereError {
  * The entry into the org's trail, or, on global and only when the write guard refused it there because the org's home
  * is elsewhere, into global's own (`GlobalAuditEntry`) when `keep` allows. Never throws.
  */
-async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | 'kept' | 'failed'> {
+async function writeEntry(entry: AuditEntry, keep: boolean, session?: ClientSession): Promise<'trail' | 'kept' | 'failed'> {
   let doc: ReturnType<typeof auditDoc> | undefined
   try {
     doc = auditDoc(entry)
     // A create that says nothing of what it made carries the values the record was made with. Never throws.
     if (entry.action === 'create' && !doc.changes?.length) doc.changes = storedChanges(entry, await createdValues(entry))
-    await AuditLog.create(doc)
+    await AuditLog.create([doc], { session })
     return 'trail'
   } catch (err) {
     if (!(doc && keep && refusedOnGlobal(err))) {
@@ -268,7 +269,7 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
       return 'failed'
     }
     try {
-      await GlobalAuditEntry.create({ ...doc, home: err.info.home, homeState: err.info.state, homeEpoch: err.info.epoch })
+      await GlobalAuditEntry.create([{ ...doc, home: err.info.home, homeState: err.info.state, homeEpoch: err.info.epoch }], { session })
     } catch (keptErr) {
       auditWriteFailed(entry, keptErr)
       return 'failed'

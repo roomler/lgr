@@ -32,6 +32,11 @@ that was made is in the audit log of every organization on the server, and its d
   if the other has not. "Was not made" was said of ones that had been made or may have been: the page takes the server's word only once it is
   final, and says "may have begun" of one nobody answered for. The health and the alarm were two writes. What came of an ask was forgotten
   with the next one.
+- **The second review (2026-12-31, #1901):** an update that failed its watch raised "Went back to version X" until the next version ran, since the server
+  counts its own return as a way back too. It now says whose the last one was (`lastBack`), and the alarm is for a person's alone. 0.1.17 and 0.1.18
+  say no count, so nothing changes with them; a server that says the count and not whose it was raises the alarm for both, as before. Two people who
+  took one ask back in the same moment made two audit entries (6 of 12 rounds). "It has not answered yet, and is asked on" was said
+  where the server had answered that it waits, and once a new ask stood.
 
 ## A backup folder that does not answer (2026-12-30, FR-20.151, #1883)
 
