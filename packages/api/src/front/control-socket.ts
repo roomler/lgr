@@ -82,6 +82,8 @@ export interface ControlHandlers {
   serve?: (gone: string[]) => Promise<{ serving: boolean } & Record<string, unknown>>
   /** FR-20.152: the update helper takes up the way back asked on the server's page (`?ask=`), right before it marks it: whether it stands still. */
   takeUpWayBack?: (ask: string) => Promise<boolean>
+  /** FR-20.153: an ask lgrai.app said down the link; null when it is none. */
+  cloudAsk?: (frame: unknown) => Promise<object | null>
 }
 
 export interface ReplicationHandlers {
@@ -110,7 +112,7 @@ const json = (status: number, body: unknown) =>
  * #1283: the asks that write, each counted as work while it runs (`GET /work`), also when the supervisor has given up on
  * its answer. Not the reads: a mirror's page or a file's chunk cut by a stop is asked again of the next API.
  */
-const WRITES = new Set(['/backup', '/backup/room', '/replication/resend', '/serve', '/way-back/take-up'])
+const WRITES = new Set(['/backup', '/backup/room', '/replication/resend', '/serve', '/way-back/take-up', '/way-back/cloud'])
 
 export function startControlSocket(path: string, secret: string, handlers: ControlHandlers): { close: () => void } {
   mkdirSync(dirname(path), { recursive: true })
@@ -140,6 +142,10 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
     if (request.method === 'POST' && pathname === '/way-back/take-up' && handlers.takeUpWayBack) {
       // One that cannot be read is said so, never answered as ended.
       return handlers.takeUpWayBack(asked.get('ask') ?? '').then(stands => json(200, { stands }), () => json(500, { code: 'ask_unreadable' }))
+    }
+    if (request.method === 'POST' && pathname === '/way-back/cloud' && handlers.cloudAsk) {
+      const said = await handlers.cloudAsk(await request.json().catch(() => /* no ask */ null))
+      return said ? json(200, said) : json(400, { code: 'no_ask' })
     }
     if (request.method === 'POST' && pathname === '/backup' && handlers.backup) {
       // Awaited: the helper switches only on an answer that says the backup is done.

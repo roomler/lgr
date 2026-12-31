@@ -123,6 +123,8 @@
           </div>
         </v-card-text>
       </v-card>
+      <!-- FR-20.153 (B48): the way back and the settle, of the server that writes the organization. -->
+      <WayBackCard v-for="n in items.filter(i => i.wayBack)" :key="n.id" :way-back="n.wayBack!" :org-id="appStore.currentOrg?.id ?? ''" :node="{ id: n.id, name: n.name }" class="mb-3" @asked="readNodes" />
       <v-switch
         v-model="includeRevoked"
         :label="$t('servers.includeRevoked')"
@@ -481,6 +483,7 @@ import FencedExports from './FencedExports.vue'
 import LastNumbersCard from './LastNumbersCard.vue'
 import MoveBackWaiting from './MoveBackWaiting.vue'
 import MirrorCopy from './MirrorCopy.vue'
+import WayBackCard from './WayBackCard.vue'
 import type { MirrorFiles, ServerRow } from './servers.types'
 import { updateAlarmed, updateLine } from './update-line'
 import { errorsLine } from './server-lines'
@@ -589,6 +592,11 @@ async function requestAddress() {
   }
 }
 
+async function readNodes() {
+  const { data } = await httpClient.get(base(), { params: { size: 100, ...(includeRevoked.value ? { includeRevoked: 'true' } : {}) } })
+  items.value = data.nodes ?? []
+}
+
 async function load() {
   void loadMove()
   void loadMirror()
@@ -596,8 +604,7 @@ async function load() {
   void fencedExports.value?.load()
   loading.value = true
   try {
-    const { data } = await httpClient.get(base(), { params: { size: 100, ...(includeRevoked.value ? { includeRevoked: 'true' } : {}) } })
-    items.value = data.nodes ?? []
+    await readNodes()
   } catch (e: any) {
     if (e?.response?.status === 404) notHere.value = true
   } finally {
@@ -605,6 +612,11 @@ async function load() {
   }
 }
 onMounted(load)
+// FR-20.153: while an ask stands, or a way back is made, the page follows what the server says of it.
+const askTimer = setInterval(() => {
+  if (items.value.some(n => n.wayBack?.asked || n.wayBack?.goingBack)) readNodes().catch(() => { /* read again at the next look */ })
+}, 10_000)
+onUnmounted(() => clearInterval(askTimer))
 watch(includeRevoked, load)
 
 async function copy(text: string) {

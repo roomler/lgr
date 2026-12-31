@@ -1965,6 +1965,9 @@
       },
       "field": {
         "askedBy": "Asked by",
+        "settled": "Settled version",
+        "settleAsked": "Settling asked for version",
+        "askedFrom": "Asked on",
         "askedFromOrg": "Asked from organization",
         "accountId": "Account",
         "accountNumber": "Account number",
@@ -7080,7 +7083,9 @@
       "supto_waiting": "SUPTO version {version} waits for its declaration",
       "home_hold": "Organizations on hold: {n}",
       "address_conflict": "Another machine is using this server's LAN address",
-      "address_clone": "Probably a copy of this server: another machine uses its LAN address and names itself as this server"
+      "address_clone": "Probably a copy of this server: another machine uses its LAN address and names itself as this server",
+      "way_back": "Went back to version {version}",
+      "way_back_failed": "A way back to version {version} failed: the server returned by itself"
     },
     "address": {
       "title": "Address on the internet",
@@ -7334,6 +7339,29 @@
       "lastReturned": "The way back from {from} to {to}, asked on {when}, failed: version {to} did not run, and the server returned to {from} by itself.",
       "lastUnknown": "The server began the way back from {from} to {to}, asked on {when}, but what came of it was not recorded. This page says which version runs now.",
       "lastNot": "The way back asked on {when} was not made. {why}",
+      "cloud": {
+        "title": "Version on the server {name}",
+        "intro": "Version {from} runs on this server. If something in the trade went wrong since its update, the server can go back to version {to}. Your yes goes down the server's link to lgrai.app.",
+        "standsFor": "The ask stands for 60 minutes. You can take it back here until the server has begun. If the server is not connected, it is asked as soon as it connects; if it has not begun within the 60 minutes, the ask ends and nothing changes.",
+        "notHeard": "The server has not answered yet: it is asked again each time it connects.",
+        "waits": "The server has it and waits. {why}",
+        "takingBack": "It is being taken back: waiting for the server's word.",
+        "settleAction": "Settle version {from}",
+        "settleTitle": "Settle version {from}?",
+        "settle1": "This cannot be undone. After it there is no way back to the version before: the server removes what only that version needed.",
+        "settle2": "Nothing stops and nothing is lost. The next newer version can then be installed without waiting for the seven days.",
+        "settle3": "Do this only when the shop has worked well on version {from}.",
+        "settleWhole": "It holds for every organization on this server.",
+        "settleConfirm": "Settle",
+        "settleAskedNow": "The settle was asked for",
+        "settleAsked": "Settling version {from} was asked on {when}. The server takes it up within two minutes of hearing it.",
+        "settleMade": "Version {from} was settled, asked on {when}: there is no way back from it any more.",
+        "settleUnknown": "The server was asked to settle version {from} on {when}, but what came of it is not known here. If the way back is still offered, it was not done.",
+        "settleNot": "Settling version {from}, asked on {when}, was not done. {why}",
+        "lastMaybe": "The ask of {when} for the way back from {from} to {to} has ended, but the server may have begun it before that: it has not answered yet, and is asked on until it does.",
+        "lastTook": "The server took up the way back from {from} to {to}, asked on {when}. What came of it has not reached this page yet.",
+        "noRightUnheard": "The ask of {when} was ended, because the person who asked no longer has the right to it. The server has not confirmed yet that it had not begun. Another person with the right can ask anew at once."
+      },
       "why": {
         "supervisor_silent": "LGR Server is not reporting, so the way back cannot be asked here. Ask an administrator of the computer to run “lgr-server update back” on it.",
         "at_the_server": "This server's own program is from before this button. An administrator of the computer can run “lgr-server update back” on it.",
@@ -7358,7 +7386,12 @@
         "no_ask": "This ask no longer stands. Look at the page again.",
         "taken_up": "The server has begun it already, so it can no longer be taken back.",
         "reason_required": "Say why the server goes back.",
-        "elsewhere": "The organization is not on this server."
+        "elsewhere": "The organization is not on this server.",
+        "settling": "A settle was asked for this server on lgrai.app and still stands. The server takes it up within two minutes: look at the page again after that.",
+        "clone": "Two machines answer as this server. Decide which one is real first.",
+        "went_back_since": "The server went back to the version before since this was asked, so nothing was changed for it. Look at which version runs now before you ask again.",
+        "no_right": "The person who asked no longer has the right to it, so the ask was ended. Nothing was changed. Another person with the right can ask anew at once.",
+        "taken": "The server has taken it up; what came of it has not reached this page yet."
       }
     },
     "oldCopy": {

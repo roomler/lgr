@@ -6,11 +6,13 @@ import { homeOf } from 'db/home/home'
 import { AuthService } from '../auth/auth.service.js'
 import { createAuditEntry, recordAuditEntry } from 'services/biz/audit-log.service'
 import { paginateQuery } from 'services/utils/pagination'
-import { notifyNodeRevoked, rewelcomeNode } from '../websocket/uplink.js'
+import { notifyNodeRevoked, notifyServerAsk, rewelcomeNode } from '../websocket/uplink.js'
 import { mirrorFilesStatus } from 'services/biz/replication/mirror-blobs'
 import { type AskRefusal, askReconcile, mirrorReconcileStatus, reconcileAskStatus } from 'services/biz/replication/reconcile'
 import { mirrorSweepStatus } from 'services/biz/replication/mirror-sweep'
 import { alarmsOfNodes } from 'services/biz/node/node-alarms'
+import { askServer, cloudAskView, takeBackServerAsk } from 'services/biz/node/cloud-ask.service'
+import { WayBackError } from 'services/biz/node/way-back-ask.service'
 import { mirrorDeadLetterStatus } from 'services/biz/replication/dead-letters'
 import {
   NodeError,
@@ -41,11 +43,14 @@ function canAdmin(user: any): boolean {
 }
 
 function fail(status: any, e: unknown) {
-  if (e instanceof NodeError) return status(e.statusCode, { code: e.code, message: e.message })
+  if (e instanceof NodeError || e instanceof WayBackError) return status(e.statusCode, { code: e.code, message: e.message })
   throw e
 }
 
 const NOT_FOUND = { message: 'Not found' }
+
+/** Who asks, as the ask and the server's audit log name them. */
+const whoAsks = (u: any) => ({ id: String(u.id), name: [u.firstName, u.lastName].filter(Boolean).join(' ') || String(u.username ?? u.email ?? ''), email: String(u.email ?? ''), operatorCode: u.operatorCode })
 
 /** The Servers page's "Files on lgrai.app" card: the copy of an org whose home is one of its servers. */
 async function mirrorOf(orgId: string) {
@@ -97,9 +102,13 @@ export const nodeController = new Elysia({ prefix: '/org/:orgId/nodes' })
       const connected = await presenceOfNodes(result.items.map((n: any) => String(n._id)))
       // FR-20.101 (P3-8): each server's alarms; a mirror's lag only this org's.
       const alarms = await alarmsOfNodes(result.items)
+      // FR-20.153: the way back and the settle, of the server that writes the org alone.
+      const { home } = await homeOf(orgId)
+      const asks = new Map(await Promise.all(result.items.filter((n: any) => n.status === 'active' && String(n._id) === home).map(async (n: any) => [String(n._id), await cloudAskView(orgId, n)] as const)))
       return {
         nodes: result.items.map((n: any) => ({
           ...nodeToWire(n),
+          wayBack: asks.get(String(n._id)) ?? null,
           connected: connected.get(String(n._id)),
           relays: relaysFor(n, orgId),
           orgState: orgStateFor(n, orgId),
@@ -229,6 +238,51 @@ export const nodeController = new Elysia({ prefix: '/org/:orgId/nodes' })
       return { node: { ...nodeToWire(after), relays: relaysFor(after, orgId), orgState: orgStateFor(after, orgId) } }
     },
     { isSignIn: true, body: t.Object({ mail: t.Optional(t.Boolean()), documents: t.Optional(t.Boolean()) }) },
+  )
+
+  /**
+   * FR-20.153 (B48): the org's server asked from here to go back to the version before, or to settle the one that runs. By a
+   * person of the org itself (`:orgId` is the session's own), for the server that writes it. ⚠ Through the home gate
+   * (`GLOBAL_STATE_WRITES`): it writes global's record of the ask, and the org's home is that server.
+   */
+  .post(
+    '/:id/ask',
+    async ({ params: { orgId, id }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        const asked = await askServer(orgId, id, body, whoAsks(user))
+        if (!asked) return status(404, { message: 'Server not found' })
+        await notifyServerAsk(id)
+        return { asked: { kind: asked.kind, from: asked.from, to: asked.to, askedAt: asked.askedAt } }
+      } catch (e) {
+        return fail(status, e)
+      }
+    },
+    {
+      isSignIn: true,
+      body: t.Object({
+        kind: t.Union([t.Literal('way-back'), t.Literal('settle')]),
+        from: t.String({ minLength: 1, maxLength: 40 }),
+        to: t.String({ maxLength: 40 }),
+        reason: t.String({ maxLength: 200 }),
+      }),
+    },
+  )
+  .post(
+    '/:id/ask/take-back',
+    async ({ params: { orgId, id }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
+      try {
+        if (!(await takeBackServerAsk(orgId, id, body.ask, whoAsks(user)))) return status(404, { message: 'Server not found' })
+        await notifyServerAsk(id)
+        return { ok: true }
+      } catch (e) {
+        return fail(status, e)
+      }
+    },
+    { isSignIn: true, body: t.Object({ ask: t.String({ minLength: 1, maxLength: 64 }) }) },
   )
 
   /** Take this org off the server; the server is revoked when no org is left on it. */

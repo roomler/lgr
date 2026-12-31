@@ -128,12 +128,12 @@ fn parse(raw: &[u8]) -> Result<Reply> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A one-shot server on an AF_UNIX path: answers each connection with `answer`, and hands the
     /// request it read back to the test.
-    fn serve_once(path: &Path, answer: Vec<u8>) -> std::thread::JoinHandle<Vec<u8>> {
+    pub(crate) fn serve_once(path: &Path, answer: Vec<u8>) -> std::thread::JoinHandle<Vec<u8>> {
         #[cfg(unix)]
         let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
         #[cfg(windows)]

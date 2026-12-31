@@ -40,7 +40,7 @@ export const AUDIT_ENTITY_TYPES = [
  * reads as its own name, a path by its parts.
  */
 export const AUDIT_FIELDS = [
-  'accounts', 'added', 'address', 'addresses', 'aliases', 'amount', 'amountDue', 'amountPaid', 'analytics', 'askedBy', 'askedFromOrg', 'avgCost',
+  'accounts', 'added', 'address', 'addresses', 'aliases', 'amount', 'amountDue', 'amountPaid', 'analytics', 'askedBy', 'askedFrom', 'askedFromOrg', 'settled', 'settleAsked', 'avgCost',
   'bankDetails', 'barcode', 'billingAddress', 'caps', 'cardOnIssue', 'cashOnIssue', 'cashSale', 'category', 'categoryId',
   'changed', 'chars', 'checksum', 'cleared', 'code', 'companionNote', 'companyName', 'contactId', 'continuous', 'created',
   'currency', 'data', 'date', 'deactivatedAt', 'deactivatedProducts', 'declaration', 'deleted', 'description', 'discount',

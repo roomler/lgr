@@ -492,7 +492,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                                         None => None,
                                     };
                                     let machine = uplink::Machine { disk: preflight::disk_space(&data), oplog_window_secs };
-                                    uplink::health_frame(&sup.status_with_api().await, machine, uplink::read_lan(lan.as_deref()).as_ref())
+                                    way_back_page::health(sup.status_with_api().await, install::Root::here().as_ref(), &sup.serving(), machine, uplink::read_lan(lan.as_deref()).as_ref())
                                 })
                             })
                         };
@@ -504,12 +504,20 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                         }
                         // FR-20.73 (P3-4c): the tunnel's streams reach the API as every ingress's do.
                         let tunnel_up = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
+                        // FR-20.153: the way back or the settle asked on lgrai.app, handed to the API that serves.
+                        let ask: uplink::AskFn = {
+                            let serving = sup.serving();
+                            std::sync::Arc::new(move |frame| {
+                                let serving = serving.clone();
+                                Box::pin(async move { way_back_page::from_the_cloud(&serving, &frame).await })
+                            })
+                        };
                         for ch in uplink::CHANNELS {
                             let h = (ch == "interactive").then(|| health.clone());
                             let t = (ch == "interactive").then(|| tunnel_up.clone());
                             // FR-20.64: the bulk socket carries the mirror's pages, which the API builds.
                             let p = (ch == "bulk").then(|| std::sync::Arc::new(replication::ApiPages::new(sup.serving(), pacer.clone())) as std::sync::Arc<dyn replication::PageSource>);
-                            sup.add_service(tokio::spawn(uplink::run(r.clone(), ch, nonce.clone(), sup.uplink_status(), uplink::Timing::default(), h, p, pacer.clone(), t)));
+                            sup.add_service(tokio::spawn(uplink::run(r.clone(), ch, nonce.clone(), sup.uplink_status(), uplink::Timing::default(), h, p, pacer.clone(), t, (ch == "interactive").then(|| ask.clone()))));
                         }
                         // FR-20.56: the tills' desktop release, kept here so they update offline.
                         sup.add_service(tokio::spawn(desktop_releases::run(r.clone(), sup.releases_status(), desktop_releases::EVERY)));

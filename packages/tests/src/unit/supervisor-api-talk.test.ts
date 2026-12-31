@@ -21,12 +21,12 @@ const RECORDED = {
   /** What the API answers on its control socket. */
   answered: [
     'GET /fiscal', 'GET /moves', 'GET /replication', 'GET /setup', 'GET /status', 'GET /work', 'POST /backup', 'POST /backup/room', 'POST /drain', 'POST /drain/end',
-    'POST /migrations/release', 'POST /replication/blob', 'POST /replication/page', 'POST /replication/resend', 'POST /serve', 'POST /stop', 'POST /way-back/take-up',
+    'POST /migrations/release', 'POST /replication/blob', 'POST /replication/page', 'POST /replication/resend', 'POST /serve', 'POST /stop', 'POST /way-back/cloud', 'POST /way-back/take-up',
   ],
   /** What the supervisor asks there, with the words of the question. */
   asked: [
     '/backup', '/backup/room?peak={peak}&stays={stays}', '/backup?byHand=1', '/drain', '/drain/end', '/fiscal', '/migrations/release', '/moves', '/replication/blob', '/replication/page', '/replication/resend',
-    '/serve?gone={}', '/setup', '/status', '/stop', '/stop?onlyIfIdle=1', '/way-back/take-up?ask={ask}', '/work',
+    '/serve?gone={}', '/setup', '/status', '/stop', '/stop?onlyIfIdle=1', '/way-back/cloud', '/way-back/take-up?ask={ask}', '/work',
   ],
   /** What the supervisor puts into the environment of the API. */
   told: [
