@@ -1,5 +1,5 @@
 import { computed, inject, provide, readonly, ref, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
-import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteLocationNormalized, type RouteRecordNormalized } from 'vue-router'
+import { useRoute, useRouter, matchedRouteKey, type NavigationGuard, type RouteLocation, type RouteLocationNormalized, type RouteRecordNormalized } from 'vue-router'
 import { usePendingChangesStore } from '../stores/pending-changes.store'
 import type { PendingChangeEntry } from '../stores/pending-changes.types'
 import { registerOpenForm, registerUnsavedCheck } from '../session/switch-guards'
@@ -446,10 +446,33 @@ export function usePendingChanges(config: PendingChangesConfig) {
   // An entry the move itself opens (`?restore=`) stays beside what is captured (#1793).
   // #1801: when the panel is full, or the browser stores no more, it is always asked, and the entries that go are named.
   // #1898: a new record whose Save waits is asked about and kept too, though nobody typed in it (one opened from an article).
-  let asking = false
-  let left = false
+  let asking = 0
+  /**
+   * The move the form was let go for (its first address: a guard may send it on), until it ends with the form still here.
+   * ⚠ Only that move's end counts, and each has one: `afterEach`, or `onError` when its page did not load or a guard broke.
+   * Any later move takes its place. Left true, every Save was refused for good.
+   */
+  let left: RouteLocation | null = null
+  let shown = true
+  onUnmounted(() => { shown = false })
+  const firstOf = (to: RouteLocationNormalized): RouteLocation => to.redirectedFrom ?? to
+  function letGo(to: RouteLocationNormalized) {
+    const mine = left = firstOf(to)
+    const over = (of: RouteLocationNormalized, stays: () => boolean) => {
+      if (firstOf(of) !== mine) return
+      ended()
+      broke()
+      if (left === mine && stays()) left = null
+    }
+    const ended = router.afterEach((of, _from, failure) => {
+      if (failure) over(of, () => true)
+      else void nextTick(() => over(of, () => shown && active)) // sent back to the form itself
+    })
+    const broke = router.onError((_e, of) => over(of, () => true))
+  }
   const unstored = () => isDirty() || (!config.isEdit() && pressWaits())
-  async function askOrKeep(to: { query: { restore?: unknown } }): Promise<false | undefined> {
+  async function askOrKeep(to: RouteLocationNormalized): Promise<false | undefined> {
+    left = null
     if (!unstored()) return
     const beside = String(to.query.restore || '')
     const own = restoredEntryId === beside ? null : restoredEntryId
@@ -464,15 +487,15 @@ export function usePendingChanges(config: PendingChangesConfig) {
     while (!lost && store.isFull([own, ...giveUp()])) lost = !makeRoom()
     for (;;) {
       if (going.length || lost || !store.isDialogAcknowledged()) {
-        asking = true
-        const decision = await askedToLeave(store.requestLeaveDecision({ going: [...going], lost })).finally(() => { asking = false })
+        asking++
+        const decision = await askedToLeave(store.requestLeaveDecision({ going: [...going], lost }), () => store.leaveDialogOpen).finally(() => { asking-- })
+        if (decision === 'replaced') return // the router drops this move for the one that asks now
         if (decision === 'cancel') return false
         if (decision === 'ack') store.acknowledgeDialog()
         if (!unstored()) return // stored meanwhile: kept as well, it could be stored a second time
       }
       if (lost || keep({ beside, giveUp: giveUp() })) {
-        left = true
-        const ended = router.afterEach((_to, _from, failure) => { ended(); if (failure) left = false })
+        letGo(to)
         leftFirst(!lost)
         return
       }
@@ -482,7 +505,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
   /** Asked right before a form is sent (#1898): was it left, and kept, meanwhile? An open question is waited for. */
   async function wasLeft(): Promise<boolean> {
     await leaveAnswered()
-    return left
+    return !!left
   }
   const leaveGuard: NavigationGuard = to => askOrKeep(to)
   /**
@@ -494,6 +517,7 @@ export function usePendingChanges(config: PendingChangesConfig) {
    * route, keep the form and are no leave.
    */
   const moveGuard: NavigationGuard = (to, from) => {
+    left = null
     const restores = restoreArrives(from.query.restore, to.query.restore)
     // The panel asks for the entry this form already is: it stays, with what was typed since (#1801). Opened again over
     // itself, the one document stood in the panel twice, and could be saved twice.

@@ -3,7 +3,7 @@
  * customer's ledger — and what follows: its unit, VAT and price, the document-wide and last-customer prices, a bill's
  * product update, the next blank line, and the cursor on the quantity.
  */
-import { computed } from 'vue'
+import { computed, toRaw } from 'vue'
 import { lineForScan } from 'ui-shared/composables/line-scan'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { priceAsked, SOURCE_NOT_READ } from 'ui-shared/composables/price-lookups'
@@ -35,9 +35,13 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     void seedUnseededLines()
   }
 
+  /** How many times each line was given an article (#1898): only the last pick's reading holds a save. */
+  const picks = new WeakMap<object, number>()
   async function onProductSelected(idx: number, product: any) {
     const line = form.lines[idx]
     if (!line) return
+    const pick = (picks.get(toRaw(line)) ?? 0) + 1
+    picks.set(toRaw(line), pick)
     // Its codes come with it: the code columns show them without reading the article again.
     rememberCodes(product)
     // A price chosen for the previous product means nothing for this one, nor the price the corrected
@@ -68,7 +72,7 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     if (line.productId !== article) return // picked again meanwhile: that pick finishes the line
     // #1898: a save waits for it too. A bill saved before gave the article its new purchase price, and left the prices that follow it.
     if (grColumnsVisible.value && line.productId) {
-      await priceAsked(() => seedLineProductUpdate(line, priceAtPick), () => priceAsks.here() && line.productId === article && form.lines.includes(line), { notRun: SOURCE_NOT_READ })
+      await priceAsked(() => seedLineProductUpdate(line, priceAtPick), () => priceAsks.here() && picks.get(toRaw(line)) === pick && line.productId === article && form.lines.includes(line), { notRun: SOURCE_NOT_READ })
     }
     // Lines may have come and gone while the answers were awaited: this one's place now, or none.
     idx = form.lines.indexOf(line)

@@ -23,7 +23,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData } = s
+  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread } = s
   const { syncDocLevelFromLines } = lines
   const { priceAsks, priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -110,6 +110,26 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     if (form.documentDiscount === share) form.invoiceDiscount = discount
   }
 
+  // ── what the form is filled from (#1898) ──
+  let sources = 0
+  /**
+   * Reads it; a save waits, as for a price: before it the note was stored with no lines and a total of 0. Only the source
+   * asked for last holds a save, and only its failure is told: one picked again after another was refused for its first reading.
+   * `start`: the form's own, which writes the form whenever it comes, so it is waited for in any case.
+   */
+  async function readSource(run: (latest: () => boolean) => Promise<unknown>, { start = false, unread = true } = {}) {
+    const mine = ++sources
+    const latest = () => mine === sources
+    sourceUnread.value = unread
+    await priceAsked(async () => {
+      try {
+        await run(latest)
+      } finally {
+        if (latest()) sourceUnread.value = false
+      }
+    }, () => priceAsks.here() && (start || latest()), { stands: () => !latest(), notRun: SOURCE_NOT_READ })
+  }
+
   // ── related-invoice autofill (credit / debit) ──
   /** The invoice the form's lines already come from (copied, or kept with them): the watcher below must not copy it again. */
   let prefilledFrom = ''
@@ -129,7 +149,12 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
         if (!newId && !isEdit.value) form.sourceRoundsLines = null // #1537: no invoice to follow, so the org's rule
         // #1789: another invoice's discount is not this one's. The one just loaded or copied is.
         if (!newId || newId !== (isEdit.value ? String(invoiceData.value?.relatedInvoiceId || '') : prefilledFrom)) form.invoiceDiscount = null
-        if (!newId || isEdit.value) return
+        if (isEdit.value) return
+        if (!newId) { // none is waited for any more
+          sources++
+          sourceUnread.value = false
+          return
+        }
         if (newId === prefilledFrom) {
           prefilledFrom = ''
           return
@@ -137,13 +162,12 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
         // #1892: what the person types while the invoice loads is theirs, and is not lost with the lines it replaces.
         const before = new Map(form.lines.map((l) => [toRaw(l), JSON.stringify(l)]))
         const discountBefore = form.documentDiscount
-        // #1898: a save waits for the invoice, as for a price: before it the note was stored with no lines and a total of 0.
-        await priceAsked(async () => {
+        await readSource(async (latest) => {
           try {
             const { invoice } = await getDocument(newId)
             const notes = await otherNotesOf(invoice)
             // The user may have picked another invoice while this one loaded.
-            if (form.relatedInvoiceId !== newId) return
+            if (form.relatedInvoiceId !== newId || !latest()) return
             const note = noteFromInvoice(invoice, baseCurrency.value, notes)
             form.sourceRoundsLines = note.sourceRoundsLines
             // Before anything is awaited, with the lines and the discount: in the form's own currency its share of the
@@ -155,6 +179,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
               const typed = form.lines.filter((l) => l.chargedPrice === undefined && (l.productId || l.description || l.unitPrice) && before.get(toRaw(l)) !== JSON.stringify(l))
               const discount = form.documentDiscount
               form.lines = [...(note.lines as Line[]), ...typed]
+              sourceUnread.value = false
               form.documentDiscount = note.documentDiscount
               form.invoiceDiscount = note.invoiceDiscount
               if (discount !== discountBefore) {
@@ -180,7 +205,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             reportError(e)
             throw e
           }
-        }, () => priceAsks.here() && form.relatedInvoiceId === newId, { notRun: SOURCE_NOT_READ })
+        })
       },
     )
   }
@@ -203,9 +228,10 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       form.exchangeRate = note.exchangeRate
       if (note.paymentMethod) form.paymentMethod = note.paymentMethod
       form.lines = note.lines as Line[]
+      sourceUnread.value = false
       form.documentDiscount = note.documentDiscount
       form.invoiceDiscount = note.invoiceDiscount
-      prefilledFrom = note.relatedInvoiceId
+      if (form.relatedInvoiceId !== note.relatedInvoiceId) prefilledFrom = note.relatedInvoiceId // else no watcher runs that takes it
       if (!invoices.value.some((i: any) => i._id === note.relatedInvoiceId)) {
         invoices.value = [invoice, ...invoices.value]
       }
@@ -244,6 +270,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       // #1339: a copied note's lines keep the prices they credit or charge, as its source's did.
       const copied = (copy.lines as Line[]).map((l) => (config.relatedInvoiceAutofill ? { ...l, chargedPrice: l.unitPrice } : l))
       form.lines = [...copied, emptyLine()]
+      sourceUnread.value = false
       form.documentDiscount = copy.documentDiscount
       if (config.showRelatedInvoice && copy.relatedInvoiceId) {
         prefilledFrom = copy.relatedInvoiceId
@@ -276,6 +303,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       if (!line) return true
       line.productId = product._id
       line.description = product.name
+      sourceUnread.value = false
       await onProductSelected(0, product)
       return true
     } catch {
@@ -390,7 +418,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   }
 
   return {
-    onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, takeKept, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
+    readSource, onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, takeKept, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
     fetchContacts, onContactSearch, contactPickerOpen, onContactPicked, ensureSelectedContactLoaded,
     fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, ensureSelectedRelatedInvoiceLoaded,
   }

@@ -430,7 +430,10 @@ never applied (`tryRestore` runs on mount).
 - A bill saved before its article was read gave the article its new purchase price and left the prices that follow it at the old ones. The review
   had said that the purchase price itself was lost: its second bill had the price the first had just given the article, so there was nothing to change.
 - After a server error Save said once more that no price had come though a new quantity had brought the right one, and again after a click into the price.
-- Tests: `e2e/save-waits-for-price.spec.ts` (21 more), `unit/latest-only.test.ts`.
+- The review of this change found two ways in which Save then stopped for good, mended before the merge: the next page did not load and the form
+  counted as left; a second question about leaving replaced the first, which nobody could answer any more.
+- It also found a refusal for an invoice picked again after another, and a kept note with no invoice and no lines: it is read again when opened.
+- Tests: `e2e/save-waits-for-price.spec.ts` (30 more), `unit/latest-only.test.ts`, `unit/pending-changes-guard.test.ts` (10 more).
 
 ## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
 

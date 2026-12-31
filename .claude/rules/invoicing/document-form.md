@@ -306,6 +306,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **Leaving wins over what is not sent yet** (#1898, `ui-shared/composables/leave-first.ts`): a document was stored and kept as new. What waits
   before it sends registers with `waitsToBeSent` and awaits `leaveAnswered()`; `saving.ts#persist` asks `stillHere()` last, after every check that
   asks the server. A new step before a request goes above that line, never under it.
+- ⚠ **A leave that did not come about must be taken back** (`usePendingChanges.ts#letGo`): "left" stayed true after a page whose file did not load
+  (every tab open over a release), and every Save was refused for good. The move's own end takes it back, `afterEach` or `onError`; never the end of
+  another move. A question replaced by a second one is answered `replaced`, and `leaveAnswered` ends with the question on the screen.
+- What fills a form goes through `party.ts#readSource`: a save waits for it, only the last one asked for may refuse, and a form kept before it came
+  says `sourceUnread`, so opening it reads the source again. Set that flag false in the same turn as the lines, or they come twice.
 - ⚠ **What tells one new document from another is `useDocumentRouteKey#newDocumentKey`** (type, related invoice, copy,
   article): a move that changes it is a leave and asks (`opensAnother`). So the type buttons move the address first and the
   form follows (`pickType`): setting the type first unmounted the form before its guard was asked. A new thing a document

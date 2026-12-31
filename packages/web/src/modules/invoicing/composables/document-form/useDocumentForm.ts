@@ -77,7 +77,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   } = products
   const party = useFormParty(state, lines, pricing, gr, products)
   const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
-  const load = useFormLoad(state, lines, gr, party, pricing)
+  const load = useFormLoad(state, lines, gr, party)
   const { applyImportedDocument, loadDocument } = load
   const {
     statusDef, cashSaleRef, attachDialogOpen, attachable, onAttached, issuable, isDraftDoc, correctable, payable,

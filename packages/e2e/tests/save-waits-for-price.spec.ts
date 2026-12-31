@@ -43,15 +43,19 @@ async function world() {
     }
     articles.push({ id, sku, name })
   }
-  const sold = await made(admin, '/invoices', {
-    type: 'invoice', direction: 'outgoing', contactId: customers[0].id, issueDate: today, dueDate: today, currency: 'EUR',
-    lines: [{ productId: articles[0].id, warehouseId: warehouses[0], description: articles[0].name, quantity: 1, unit: 'pcs', unitPrice: 5.5, discount: 0, taxRate: 20, taxAmount: 1.1, lineTotal: 6.6 }],
-    subtotal: 5.5, discountTotal: 0, taxTotal: 1.1, total: 6.6,
-  }, 'invoice')
-  const issued = await apiPost(admin, `/invoices/${sold.id}/send`, {})
-  expect(issued.status, await issued.clone().text()).toBeLessThan(300)
-  const { invoice } = await apiGet(admin, `/invoices/${sold.id}`)
-  return { customers, articles, invoice: { id: sold.id, number: String(invoice.invoiceNumber) } }
+  /** An invoice of the first customer over the first article at 5.5, issued. */
+  const invoiced = async (quantity: number) => {
+    const [net, vat] = [5.5 * quantity, 1.1 * quantity]
+    const { id } = await made(admin, '/invoices', {
+      type: 'invoice', direction: 'outgoing', contactId: customers[0].id, issueDate: today, dueDate: today, currency: 'EUR',
+      lines: [{ productId: articles[0].id, warehouseId: warehouses[0], description: articles[0].name, quantity, unit: 'pcs', unitPrice: 5.5, discount: 0, taxRate: 20, taxAmount: vat, lineTotal: net + vat }],
+      subtotal: net, discountTotal: 0, taxTotal: vat, total: net + vat,
+    }, 'invoice')
+    const issued = await apiPost(admin, `/invoices/${id}/send`, {})
+    expect(issued.status, await issued.clone().text()).toBeLessThan(300)
+    return { id, number: String((await apiGet(admin, `/invoices/${id}`)).invoice.invoiceNumber) }
+  }
+  return { customers, articles, invoice: await invoiced(1), invoiced }
 }
 
 /** The page's questions about prices and scanned codes, and what a Save sends. */
@@ -312,6 +316,39 @@ for (const name of ['cash sale', 'invoice'] as const) {
   })
 }
 
+const go = (page: Page, to: string) => page.evaluate((path) => { (document.querySelector('#app') as any).__vue_app__.config.globalProperties.$router.push(path).catch(() => {}) }, to)
+
+for (const name of ['cash sale', 'invoice'] as const) {
+  test(`${name}: left for a page that does not load: the form stays, and its Save goes at the first press`, async ({ page }) => {
+    const { form, net } = await open(page, name)
+    await page.route(/\/ui\/.*\.(js|css)(\?|$)/, (route) => route.fulfill({ status: 404, body: 'gone' }))
+    const refused = page.waitForResponse((r) => r.status() === 404 && /\/ui\//.test(r.url()))
+    await go(page, '/payroll/employees')
+    await question(page).getByRole('button', { name: 'Confirm' }).click()
+    await refused
+    await page.waitForTimeout(500)
+    await form.save(page).click()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 10 }]])
+    await expect(toldNotSaved(page)).toBeHidden()
+  })
+
+  test(`${name}: a second question over the first, the price between them: staying lets Save go on`, async ({ page }) => {
+    const { form, net, customers } = await open(page, name)
+    net.hold()
+    await choose(page, form, customers[1].name)
+    await form.save(page).click()
+    await go(page, '/invoicing/proforma')
+    await expect(question(page)).toBeVisible()
+    net.letGo()
+    await expect(price(page, form)).toHaveText('6.0000')
+    await go(page, '/invoicing/contacts')
+    await page.waitForTimeout(400)
+    expect(net.sent).toEqual([])
+    await question(page).getByRole('button', { name: 'Cancel' }).click()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 6 }]])
+  })
+}
+
 test('invoice: left once Save was sent: stored, and not kept as well', async ({ page }) => {
   const { form, net } = await open(page, 'invoice')
   const answer = net.storeOnce()
@@ -448,6 +485,138 @@ for (const [name, query] of Object.entries(sources)) {
     expect(net.sent).toEqual([])
   })
 }
+
+async function pickInvoice(page: Page, number: string) {
+  const field = page.locator('.v-autocomplete').filter({ hasText: 'Related Invoice' }).locator('input').first()
+  await field.click()
+  await field.fill(number)
+  await page.locator('.v-overlay--active .v-list-item').filter({ hasText: number }).first().click()
+}
+
+test('credit note: an invoice that was not read, another, then the first again and read: Save goes at the first press', async ({ page }) => {
+  const { customers, invoice, invoiced } = await world()
+  const other = await invoiced(2)
+  await loginForApp(page)
+  const net = await wire(page, /\/invoices\/[0-9a-f]{24}$/)
+  await page.goto('/invoicing/invoices/new?type=credit_note')
+  await choose(page, forms.invoice, customers[0].name)
+  net.fail()
+  await pickInvoice(page, invoice.number)
+  await page.waitForLoadState('networkidle')
+  net.free()
+  await pickInvoice(page, other.number)
+  await expect(forms.invoice.quantity(page)).toHaveValue('2')
+  await pickInvoice(page, invoice.number)
+  await expect(forms.invoice.quantity(page)).toHaveValue('1')
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+  await expect(notRead(page)).toBeHidden()
+})
+
+test('credit note from an invoice that was not read, then picked by hand and read: Save goes at the first press', async ({ page }) => {
+  const { customers, invoice } = await world()
+  await loginForApp(page)
+  const net = await wire(page, /\/invoices\/[0-9a-f]{24}$/)
+  net.fail()
+  await page.goto(`/invoicing/invoices/new?type=credit_note&relatedInvoiceId=${invoice.id}`)
+  await page.waitForLoadState('networkidle')
+  net.free()
+  await choose(page, forms.invoice, customers[0].name)
+  await pickInvoice(page, invoice.number)
+  await expect(price(page, forms.invoice)).toHaveText('5.5000')
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }]])
+  await expect(notRead(page)).toBeHidden()
+})
+
+test('credit note: an invoice picked before the one on the page holds no Save', async ({ page }) => {
+  const { customers, invoice, invoiced } = await world()
+  const other = await invoiced(2)
+  await loginForApp(page)
+  const net = await wire(page, new RegExp(`/invoices/${invoice.id}$`))
+  await page.goto('/invoicing/invoices/new?type=credit_note')
+  await choose(page, forms.invoice, customers[0].name)
+  net.hold()
+  await pickInvoice(page, invoice.number)
+  await expect.poll(() => net.asked()).toBeGreaterThan(0)
+  await pickInvoice(page, other.number)
+  await expect(forms.invoice.quantity(page)).toHaveValue('2')
+  await save(page)
+  await expect.poll(() => net.sent, { timeout: 5000 }).toEqual([[{ quantity: 2, unitPrice: 5.5 }]])
+})
+
+for (const name of ['debit note, its invoice picked', 'credit note from the invoice', 'a copy of an invoice'] as const) {
+  test(`${name}: left before it was read: what is kept opens with it, read again`, async ({ page }) => {
+    const { customers, invoice, articles } = await world()
+    await loginForApp(page)
+    const net = await wire(page, new RegExp(`/invoices/${invoice.id}$`))
+    const query = sources[name], picks = !query.endsWith('=')
+    await page.goto('/invoicing/contacts')
+    await page.waitForLoadState('networkidle')
+    net.hold()
+    await go(page, `/invoicing/invoices/new${query}${picks ? '' : invoice.id}`)
+    if (picks) {
+      await choose(page, forms.invoice, customers[0].name)
+      await pickInvoice(page, invoice.number)
+    }
+    await expect.poll(() => net.asked()).toBeGreaterThan(0)
+    // What was typed meanwhile is kept with it, and stays.
+    if (picks) {
+      const field = page.getByTestId('product-field').locator('input').last()
+      await field.click()
+      await field.fill(articles[1].sku)
+      await page.locator('.pld-item').filter({ hasText: articles[1].sku }).first().click()
+      await expect(price(page, forms.invoice)).toHaveText('10.0000')
+    }
+    await save(page)
+    await go(page, '/invoicing/proforma')
+    await question(page).getByRole('button', { name: 'Confirm' }).click()
+    await expect(page).toHaveURL(/proforma/)
+    await expect(toldNotSaved(page)).toBeVisible()
+    net.letGo()
+    const id = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('lgr_pending_changes_')).flatMap((k) => JSON.parse(localStorage.getItem(k)!))[0].id)
+    await page.locator('.v-snackbar').getByRole('button').first().click().catch(() => {})
+    net.hold()
+    await go(page, `/invoicing/invoices/new${query}${picks ? '' : invoice.id}&restore=${id}`)
+    await expect.poll(() => net.asked()).toBeGreaterThan(0)
+    await page.waitForTimeout(300)
+    await save(page) // it waits for it here too
+    await page.waitForTimeout(400)
+    expect(net.sent).toEqual([])
+    const body = page.waitForRequest((r) => r.method() === 'POST' && /\/invoices$/.test(r.url()))
+    net.letGo()
+    const sent = (await body).postDataJSON()
+    await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5.5 }, ...(picks ? [{ quantity: 1, unitPrice: 10 }] : [])]])
+    expect(String(sent.contactId)).toBe(customers[0].id)
+    expect(sent.relatedInvoiceId).toBe(name === 'a copy of an invoice' ? undefined : invoice.id)
+  })
+}
+
+test('bill: an article that was not read, another, then the first again and read: Save goes at the first press', async ({ page }) => {
+  const { articles } = await world()
+  const supplier = (await made(await apiLogin(), '/invoicing/contact', { type: 'supplier', companyName: `Sup ${articles[0].sku}`, isActive: true }, 'contact')).companyName
+  await loginForApp(page)
+  const net = await wire(page, /\/warehouse\/product\/[0-9a-f]{24}/)
+  await page.goto('/invoicing/bills/new')
+  await choose(page, forms.invoice, supplier)
+  await page.getByLabel(/supplier invoice/i).first().fill(articles[0].sku)
+  const pick = async (sku: string) => {
+    const field = page.getByTestId('product-field').locator('input').first()
+    await field.click()
+    await field.fill(sku)
+    await page.locator('.pld-item').filter({ hasText: sku }).first().click()
+    await page.waitForLoadState('networkidle')
+    await page.waitForTimeout(300)
+  }
+  net.fail()
+  await pick(articles[0].sku)
+  net.free()
+  await pick(articles[1].sku)
+  await pick(articles[0].sku)
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 5 }]])
+  await expect(notRead(page)).toBeHidden()
+})
 
 test('bill: the prices that follow the purchase price move with one typed right before Save', async ({ page }) => {
   const admin = await apiLogin()
