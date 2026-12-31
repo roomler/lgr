@@ -310,7 +310,11 @@ describe('the product form computes with the one rule', () => {
 
   it('every price and margin on the pricing tab is a DecimalField with its decimals named', () => {
     expect(pricing.length).toBeGreaterThan(0)
-    const fields = pricing.match(/<DecimalField[\s\S]*?\/>/g) ?? []
+    const all = pricing.match(/<DecimalField[\s\S]*?\/>/g) ?? []
+    // Two figures there are no price and no margin (#1882): the tax rate, and the quantity a tier starts at.
+    const plain = all.filter(f => /v-model="(form\.taxRate|tier\.minQuantity)"/.test(f))
+    expect(plain).toHaveLength(2)
+    const fields = all.filter(f => !plain.includes(f))
     // Top: purchase, selling, its margin, the read-only margin. Table: the two base rows (3 fields) and a tier's two.
     expect(fields.length).toBe(9)
     for (const f of fields) expect(f).toMatch(/:decimals="(PRICE_DECIMALS|PERCENT_DECIMALS)"/)

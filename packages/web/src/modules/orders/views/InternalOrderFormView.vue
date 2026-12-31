@@ -141,13 +141,8 @@
                     <td data-col="qty">
                       <DecimalField
                         v-if="node.kind === 'line'"
-                        v-model="lineOf(node).quantity"
-                        blank
-                        min="0"
-                        class="order-tree__num"
-                        density="compact"
-                        hide-details
-                        variant="underlined"
+                        v-model="lineOf(node).quantity" blank min="0"
+                        class="order-tree__num" density="compact" hide-details variant="underlined"
                         :aria-label="$t('invoicing.qty')"
                         :data-line-qty="node.id"
                         :readonly="fieldsLocked"
