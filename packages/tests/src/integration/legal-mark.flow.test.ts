@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,7 +12,8 @@ import { config } from 'config'
 import { AuditLog, OrgHome, ReplOrg, Sequence } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { journalHwmTick, lockLegalSeries } from 'services/biz/home/series-lock.service'
-import { driveLimits, legalMarkFile, legalMarkOf, legalMarkTick, thisStart } from 'services/biz/home/legal-mark.service'
+import { asides, driveLimits, legalMarkFile, legalMarkOf, legalMarkTick, thisStart } from 'services/biz/home/legal-mark.service'
+import { logger } from 'services/logger'
 import { recordLastNumbers, legalSeriesOf } from 'services/biz/move/promote.service'
 import { generateUNP, getNextNumber, legalCounterKey } from 'services/biz/sequence.service'
 import { localDisk } from 'services/biz/backup/backup-destinations.service'
@@ -39,6 +40,7 @@ const saved = {
   localPath: config.backup.localPath,
   sameAsData: localDisk.sameAsData,
   limits: { ...driveLimits },
+  list: asides.list,
   start: thisStart.at,
 }
 let root = ''
@@ -66,6 +68,8 @@ beforeEach(() => {
   drive = join(root, 'drive')
 })
 afterEach(async () => {
+  asides.list = saved.list
+  await asides.swept
   ;(config.node as any).role = saved.role
   ;(config.node as any).id = saved.id
   ;(config.outbox as any).tokenFile = saved.tokenFile
@@ -111,6 +115,11 @@ async function homeHere(state = 'active') {
 }
 /** The database put back from outside the app (raw, past every hook): the sales counter where a backup had it. */
 const putBack = (oid: unknown, last: number) => Sequence.collection.updateOne({ orgId: oid, prefix: 'SALES_DOC', year } as any, { $set: { lastNumber: last } })
+/** Waits for what another call brings about. */
+async function until(done: () => boolean) {
+  for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(10)
+  expect(done()).toBe(true)
+}
 const frozen = async (oid: unknown) => ((await OrgHome.findOne({ orgId: oid }).lean()) as any)?.seriesFrozen
 const all = async (orgId: string, last: number) => (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? last : s.last }))
 async function issue(orgId: string, count: number) {
@@ -825,5 +834,169 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
     expect([Date.parse(keptOf(s).begun) >= thisStart.at, markOf(driveCopy(), s.orgId)]).toEqual([true, 125])
     expect((await s.unlock(YES)).status).toBe(200)
     expect(await next(s)).toBe(126)
+  }, 60_000)
+
+  // ── #1918: a clock that was wrong ────────────────────────────────────────────────────────────────
+  const HOUR = 3_600_000
+  const YEAR = 365 * 24 * HOUR
+  const later = (ms: number) => new Date(Date.now() + ms)
+
+  it('a copy begun, or brought up, while the clock was ahead: once the clock is right it is of now, and answers for itself after the next start', async () => {
+    for (const again of [false, true]) {
+      plugDrive()
+      const s = await homeHere()
+      if (again) {
+        await legalMarkTick()
+        renameSync(drive, `${drive}-away`)
+        await issue(s.orgId, 1)
+        await legalMarkTick()
+        renameSync(`${drive}-away`, drive)
+      }
+      thisStart.at = Date.now() + YEAR
+      await legalMarkTick(later(YEAR + 1000))
+      const wrong = keptOf(s)
+      expect(Date.parse(again ? wrong.again : wrong.begun) > Date.now() + YEAR / 2).toBe(true)
+      // The clock is put right while the server runs: the next minute.
+      const right = new Date()
+      await legalMarkTick(right)
+      expect(keptOf(s)).toEqual(again ? { ...wrong, again: right.toISOString() } : { begun: right.toISOString() })
+      const atImage = readFileSync(legalMarkFile()!, 'utf8')
+      await issue(s.orgId, 5)
+      await legalMarkTick()
+      // The date is not moved again by a minute that finds it right.
+      expect(keptOf(s)[again ? 'again' : 'begun']).toBe(right.toISOString())
+      writeFileSync(legalMarkFile()!, atImage)
+      await putBack(s.oid, 120)
+      await startAgain()
+      expect(await legalMarkTick()).toBe(1)
+      const bearer = await token(s.admin, s.orgId, 'admin')
+      const series = await all(s.orgId, 121)
+      expect((await call('POST', `/org/${s.orgId}/numbering/last-numbers`, bearer, { series })).status).toBe(200)
+      unplug()
+    }
+  }, 60_000)
+
+  it('the clock put back while the server runs: a copy begun since this start still asks, begun before the clock moved or after it', async () => {
+    for (const afterIt of [false, true]) {
+      const s = await wentBack()
+      const fresh = async (now: Date) => {
+        rmSync(join(drive, 'LGR'), { recursive: true })
+        await Sequence.collection.updateOne({ orgId: s.oid, prefix: 'SALES_DOC', year } as any, { $set: { lastNumber: 130 } })
+        await legalMarkTick(now)
+        await putBack(s.oid, 120)
+      }
+      if (!afterIt) await fresh(new Date())
+      const back = later(-HOUR)
+      await legalMarkTick(back)
+      if (afterIt) await fresh(later(-HOUR + 60_000))
+      else expect(keptOf(s)).toEqual({ begun: back.toISOString() })
+      await refused(s, await s.unlock(), 'drive_unsure', true)
+      // And a second time back, by less than the server has run.
+      await legalMarkTick(later(-2 * HOUR))
+      await refused(s, await s.unlock(), 'drive_unsure', true)
+      unplug()
+    }
+  }, 60_000)
+
+  it('the page never says a day that is still to come, on a drive that cannot be written either', async () => {
+    const s = await wentBack()
+    const c = read(driveCopy())
+    c.kept[s.orgId] = { begun: later(YEAR).toISOString(), until: later(YEAR).toISOString(), again: later(YEAR).toISOString() }
+    told(c)
+    const { json } = await s.unlock()
+    expect(json.code).toBe('drive_unsure')
+    for (const at of [json.begun, json.until, json.again]) expect(Date.parse(at) <= Date.now()).toBe(true)
+    // What an unknown hand wrote there is no date: it is begun anew, not asked about for good.
+    c.kept[s.orgId] = { begun: 'last week' }
+    told(c)
+    await legalMarkTick()
+    expect(Date.parse(keptOf(s).begun) <= Date.now()).toBe(true)
+  }, 60_000)
+
+  // ── #1918: the damaged copies that are set aside ─────────────────────────────────────────────────
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute))
+  const stampOf = (minute: number) => at(minute).toISOString().replace(/[:.]/g, '-')
+
+  it('of the damaged copies the first three and the newest stay, which says how many there were; no other file is touched, on the drive or beside the database', async () => {
+    plugDrive()
+    await homeHere()
+    await legalMarkTick(at(0))
+    for (const file of [driveCopy(), legalMarkFile()!]) {
+      // A person's own files, another server's damaged copy, and a folder by such a name.
+      const others = ['.unreadable-2026-12-30T10-03-30-000Z.bak', '.unreadable-2026-12-30T10-03-30-000Z - Copy', '.unreadable-notes', '.unreadable-2026-12-30', '.old'].map(e => `${file}${e}`)
+      others.push(join(dirname(file), 'legal-mark-another.json.unreadable-2026-12-30T10-04-30-000Z'), join(dirname(file), `copy of legal-mark.json.unreadable-2026-12-30T10-04-30-000Z`))
+      for (const o of others) writeFileSync(o, 'mine')
+      const folder = `${file}.unreadable-2026-12-30T10-04-45-000Z`
+      mkdirSync(folder)
+      const set = () => readdirSync(dirname(file)).map(f => join(dirname(file), f)).filter(f => f.startsWith(`${file}.unreadable-`) && !others.includes(f) && f !== folder).sort()
+      const damage = async (minute: number) => {
+        writeFileSync(file, `{ damaged ${minute}`)
+        await legalMarkTick(at(minute))
+        await asides.swept
+      }
+      const names = (...more: string[]) => [1, 2, 3].map(m => `${file}.unreadable-${stampOf(m)}`).concat(more)
+      for (const m of [1, 2, 3, 4]) await damage(m)
+      expect(set()).toEqual(names(`${file}.unreadable-${stampOf(4)}`))
+      await damage(5)
+      expect(set()).toEqual(names(`${file}.unreadable-${stampOf(5)}-nr5`))
+      for (const m of [6, 7, 8, 9, 10, 11]) await damage(m)
+      expect(set()).toEqual(names(`${file}.unreadable-${stampOf(11)}-nr11`))
+      expect(set().map(f => readFileSync(f, 'utf8'))).toEqual([1, 2, 3, 11].map(m => `{ damaged ${m}`))
+      // The clock put back: the one just made stays whatever its date, and is counted.
+      await damage(0)
+      expect(set()).toContain(`${file}.unreadable-${stampOf(0)}-nr12`)
+      expect(set().map(f => readFileSync(f, 'utf8'))).toEqual(expect.arrayContaining(['{ damaged 0', '{ damaged 1', '{ damaged 2', '{ damaged 3']))
+      expect([others.every(o => readFileSync(o, 'utf8') === 'mine'), statSync(folder).isDirectory()]).toEqual([true, true])
+    }
+  }, 60_000)
+
+  it('a drive that does not answer while they are looked through does not hold the minute\'s check, and is given up within its bound', async () => {
+    const s = await wentBack()
+    driveLimits.wholeMs = 1500
+    let answer!: (v: never[]) => void
+    asides.list = () => new Promise(done => { answer = done })
+    writeFileSync(driveCopy(), '{ half')
+    const began = performance.now()
+    expect(await legalMarkTick()).toBe(0)
+    expect([performance.now() - began < 1000, markOf(driveCopy(), s.orgId)]).toEqual([true, 120])
+    await until(() => !!answer)
+    // It is given up within its bound, and the drive is not waited for behind it.
+    await asides.swept
+    expect(performance.now() - began < 5000).toBe(true)
+    answer([])
+  }, 60_000)
+
+  it('the log says what was done with a damaged copy: kept aside, or not and why, once for as long as it stays so', async () => {
+    plugDrive()
+    const s = await homeHere()
+    await legalMarkTick(at(0))
+    const error = spyOn(logger, 'error')
+    try {
+      const said = () => { const calls = error.mock.calls.map(c => [String(c[1]), JSON.stringify(c[0])] as const); error.mockClear(); return calls }
+      for (const [file, drives] of [[driveCopy(), true], [legalMarkFile()!, false]] as const) {
+        writeFileSync(file, '{ half')
+        for (const m of [1, 2]) mkdirSync(`${file}.unreadable-${stampOf(m)}`)
+        await legalMarkTick(at(1))
+        const [[words, fields], ...more] = said()
+        expect(more).toEqual([])
+        expect(words).toContain('could not be kept aside')
+        expect(words).toContain(drives ? 'left as it is' : 'a new one is written over it')
+        expect(words).not.toContain('it is kept aside')
+        // The reason: the system's own word for it.
+        expect(fields).toMatch(/E[A-Z]{3,}/)
+        if (!drives) writeFileSync(file, '{ half')
+        await legalMarkTick(at(2))
+        expect(said()).toEqual([])
+        // Once it can be put aside, that is said.
+        if (!drives) writeFileSync(file, '{ half')
+        await legalMarkTick(at(3))
+        const [[then], ...rest] = said()
+        expect([then.includes('it is kept aside'), rest]).toEqual([true, []])
+        expect(markOf(file, s.orgId)).toBe(120)
+        await legalMarkTick(at(4))
+      }
+    } finally {
+      error.mockRestore()
+    }
   }, 60_000)
 })
