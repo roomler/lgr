@@ -49,7 +49,13 @@ httpClient.defaults.adapter = (async (config: any) => {
   if (contact) return ok({ contact: { _id: contact[1], companyName: 'By id' } })
   return ok({ contacts: [], invoices: [], warehouses: [], products: [], categories: [], next: 'N-1' })
 }) as any
-afterAll(() => { httpClient.defaults.adapter = hadAdapter; storage.restore() })
+afterAll(() => {
+  httpClient.defaults.adapter = hadAdapter
+  storage.restore()
+  // What was said here is on the one message line of the run: a later file asks that nothing is said.
+  useSnackbar().snackbar.queue.length = 0
+  useSnackbar().hideSnackbar()
+})
 
 type Kept = { entityType: string; formData: Record<string, unknown>; record?: Record<string, unknown> }
 /** The form of `docType` for a new document at `/new?<query>` (`/doc/<id>` for a stored one), with `kept` in the panel as entry `e1`. */
