@@ -9,6 +9,8 @@ import {
   createTestProduct,
   createTestWarehouse,
   createTestStockLevel,
+  orgDayAfter,
+  orgTodayNow,
 } from '../helpers/factories'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
@@ -70,8 +72,8 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const TODAY = new Date().toISOString().split('T')[0]
-const IN_TWO_WEEKS = new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0]
+const TODAY = orgTodayNow()
+const IN_TWO_WEEKS = orgDayAfter(14)
 const idOf = (doc: any) => String(doc?.id || doc?._id)
 
 async function world(opts: { stock?: number } = {}) {

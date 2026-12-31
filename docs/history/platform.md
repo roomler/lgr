@@ -114,6 +114,17 @@ Each was the test, not the product; each was made to fail on purpose first.
 - `till-session-auto-close.flow`: the other pod's presence was only begun when the close went on to read it. Read first, the
   close owes the Z, which is right. The row is written before the close goes on now, as the test beside it did.
 
+## Tests that took the UTC date for the shop's day, and a process for another by its id (2026-12-31, #1899, #1904)
+
+Each was the test, not the product.
+
+- `price-corrected-after-entry.flow` and `goods-back-at-cost.flow` failed in every run from the shop's midnight (23:00Z, in
+  summer 22:00Z) to 00:00Z: `receipt-world.ts#TODAY` was the UTC date. It is the day in the organisation's zone now, `dayOf`
+  reads a stored date by the same zone, and 14 files that made a UTC date of their own for a shop's day take that day too.
+- `packages/server`: after a handover that was called off, the API started again was told from the one before by its process
+  id being another one, and Windows gives the id of a process that ended to the next. The tests count the starts now. With
+  a double that says the first one's id again, four of the old tests fail and none of the new.
+
 ## Known Issues, resolved
 
 The entries of `CLAUDE.md`'s Known Issues that are resolved, moved here whole by FR-32.13. The open ones stay in `CLAUDE.md`.

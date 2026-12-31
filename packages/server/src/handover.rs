@@ -644,11 +644,13 @@ mod tests {
             }
         }
 
-        /// Nothing is held, and the API before serves by its own spec, as another process when it was stopped.
-        async fn before_serves(&self, was: u32, stopped: bool) {
+        /// Nothing is held, and the API before serves by its own spec: as the process it was, or started once more when it
+        /// was `stopped`. ⚠ Told by its starts, as each process of it writes its own down, never by a pid that is another
+        /// one: Windows gives the pid of the one that ended to the next (#1904).
+        async fn before_serves(&self, stopped: bool) {
             until("the version before serves", || async { said(&self.sup.status_with_api().await).1 == BEFORE }).await;
             let status = self.sup.status_with_api().await;
-            assert_eq!(said(&status).0 == u64::from(was), !stopped, "{status}");
+            assert_eq!(self.wrote("1.0.0", "starts").len(), 1 + usize::from(stopped), "{status}");
             assert_eq!((status["apiVersion"].as_str(), status["handover"]["state"].as_str()), (Some("1.0.0"), Some("calledOff")));
             assert_eq!(self.request().await.unwrap(), Some(self.serving.port), "a request is answered by it");
             self.never_two();
@@ -734,7 +736,7 @@ mod tests {
         assert_eq!(held.await.unwrap(), Some(shop.serving.port));
         assert_eq!((shop.asked("1.0.0", "/stop"), shop.asked("1.0.0", "/drain/end"), shop.asked("2.0.0", "/serve")), (0, 1, 0));
         until("the standby is ended", || async { !alive(second) }).await;
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         assert_eq!(shop.sup.status()["handover"]["held"][0]["ms"], 900);
         shop.untouched(first as u64).await;
         shop.sup.shutdown().await;
@@ -770,12 +772,11 @@ mod tests {
         shop.sup.shutdown().await;
 
         let (shop, _) = stands_by().await;
-        let first = shop.first().await.unwrap() as u32;
         shop.tells("1.0.0", json!({ "unpaused": true }));
         let off = shop.begins(SHORT).await.unwrap().unwrap_err();
         assert!(off.reason.contains("not paused"), "{off:?}");
         assert!(shop.asked("1.0.0", "/drain") > 2);
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         shop.sup.shutdown().await;
     }
 
@@ -783,7 +784,6 @@ mod tests {
     #[tokio::test]
     async fn no_handover_beside_a_move() {
         let (shop, second) = stands_by().await;
-        let first = shop.first().await.unwrap() as u32;
         shop.tells("1.0.0", json!({ "moves": ["importing"] }));
         let off = shop.sup.hand_over(SHORT).await.unwrap_err();
         assert_eq!((off.reason.as_str(), off.held[0]["name"].as_str()), ("a move of an organization is in work", Some("importing")));
@@ -797,7 +797,7 @@ mod tests {
         let since = Instant::now();
         assert_eq!(handing.await.unwrap().unwrap_err().reason, "a move of an organization is in work");
         assert!(since.elapsed() < s(10), "at once, not at the drain's end");
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         shop.sup.shutdown().await;
     }
 
@@ -825,7 +825,7 @@ mod tests {
             assert!(off.fault == fault && off.reason.contains(why), "{does}: {off:?}");
             assert!(!alive(first) && !alive(second), "{does}");
             assert_eq!(held.await.unwrap(), Some(shop.serving.port), "{does}");
-            shop.before_serves(first, true).await;
+            shop.before_serves(true).await;
             assert_eq!(shop.sup.status()["handover"]["kind"].as_str(), kind, "{does}");
             assert_eq!(shop.wrote("1.0.0", "starts").len(), 2, "{does}");
             // Another try is another standby.
@@ -895,7 +895,6 @@ mod tests {
     #[tokio::test]
     async fn refused_without_the_mark_and_by_an_api_that_does_not_know_how() {
         let (shop, second) = stands_by().await;
-        let first = shop.first().await.unwrap() as u32;
         let none = UpdateState { attempting: None, ..shop.marked() };
         let mut of_another = shop.marked();
         of_another.attempting.as_mut().unwrap().version = "3.0.0".into();
@@ -911,7 +910,7 @@ mod tests {
         let off = shop.sup.hand_over(SHORT).await.unwrap_err();
         assert!(off.fault == Fault::Restart && shop.sup.status()["handover"]["holdMs"].is_null(), "nobody was held: {off:?}");
         assert_eq!(shop.asked("1.0.0", "/drain/end"), 1, "an ask that was refused may have been taken all the same");
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         // It is ended, so there is none to hand over to.
         until("ended", || async { !alive(second) }).await;
         assert!(shop.sup.hand_over(SHORT).await.unwrap_err().reason.contains("stands by, proven"));
@@ -984,7 +983,6 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_stopped_for_a_new_api_that_is_gone() {
         let (shop, second) = stands_by().await;
-        let first = shop.first().await.unwrap() as u32;
         shop.tells("1.0.0", json!({ "work": [{ "what": "run", "name": "billing", "ms": 5 }] }));
         let handing = shop.begins(Limits { drain: s(20), ..SHORT });
         shop.at("draining").await;
@@ -995,7 +993,7 @@ mod tests {
         assert!(since.elapsed() < s(8), "at once, not at the drain's end: {:?}", since.elapsed());
         assert!(off.fault == Fault::Attempt && off.kind.is_none() && off.reason.contains("has exited"), "{off:?}");
         assert_eq!((shop.asked("1.0.0", "/stop"), shop.asked("1.0.0", "/drain/end")), (0, 1));
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         assert!(!alive(second));
         shop.sup.shutdown().await;
     }
@@ -1005,7 +1003,6 @@ mod tests {
     #[tokio::test]
     async fn a_new_api_that_dies_while_the_one_before_stops_was_never_told_to_serve() {
         let (shop, _) = stands_by().await;
-        let first = shop.first().await.unwrap() as u32;
         shop.tells("1.0.0", json!({ "stop": 2500 }));
         let handing = shop.begins(SHORT);
         until("the stop is asked", || async { shop.asked("1.0.0", "/stop") > 0 }).await;
@@ -1013,7 +1010,7 @@ mod tests {
         let off = handing.await.unwrap().unwrap_err();
         assert!(off.fault == Fault::Attempt && off.kind.is_none() && off.reason.contains("has exited"), "{off:?}");
         assert_eq!(shop.asked("2.0.0", "/serve"), 0);
-        shop.before_serves(first, true).await;
+        shop.before_serves(true).await;
         shop.sup.shutdown().await;
     }
 
@@ -1029,7 +1026,7 @@ mod tests {
         assert!(off.reason.contains("fiscal fiscal"), "{off:?}");
         assert_eq!((shop.asked("1.0.0", "/stop"), shop.asked("1.0.0", "/drain/end"), shop.asked("2.0.0", "/serve")), (1, 1, 0));
         until("the standby is ended", || async { !alive(second) }).await;
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         shop.untouched(first as u64).await;
         // Its keeper keeps it as before: the next one is handed over to.
         shop.tells("1.0.0", json!({}));
@@ -1059,12 +1056,11 @@ mod tests {
         }
         for fiscal in [json!(3500), json!("slow")] {
             let (shop, second) = stands_by().await;
-            let first = shop.first().await.unwrap() as u32;
             shop.tells("2.0.0", json!({ "serve": "begins and does not say it", "stop": 11000, "fiscal": fiscal }));
             assert!(shop.sup.hand_over(SHORT).await.is_err());
             assert!(!alive(second));
             assert_eq!(shop.wrote("2.0.0", "whole").len(), 1, "{fiscal}: the new API was cut");
-            shop.before_serves(first, true).await;
+            shop.before_serves(true).await;
             shop.sup.shutdown().await;
         }
     }
@@ -1094,14 +1090,13 @@ mod tests {
     async fn an_api_started_again_in_the_drain_calls_it_off() {
         let at_once = crate::backoff::Policy { initial: Duration::from_millis(1), cap: Duration::from_millis(1), healthy: s(30) };
         let (shop, _) = proven(shop_kept_by(at_once).await).await;
-        let first = shop.first().await.unwrap() as u32;
         shop.tells("1.0.0", json!({ "work": [{ "what": "task", "name": "import", "ms": 5 }] }));
         let handing = shop.begins(Limits { drain: s(20), every: s(1), ..SHORT });
         shop.at("draining").await;
         let _ = crate::control::call(&shop.serving.socket, &shop.serving.secret, "GET", "/die", s(5)).await;
         let off = handing.await.unwrap().unwrap_err();
         assert!(off.fault == Fault::Attempt && off.reason.contains("started again while it was drained"), "{off:?}");
-        shop.before_serves(first, true).await;
+        shop.before_serves(true).await;
         assert_eq!(shop.asked("1.0.0", "/stop"), 0);
         shop.sup.shutdown().await;
     }
@@ -1111,13 +1106,12 @@ mod tests {
     #[tokio::test]
     async fn a_version_that_could_not_be_started_again_holds_nobody() {
         let (shop, second) = stands_by().await;
-        let first = shop.first().await.unwrap() as u32;
         std::fs::remove_file(shop.dir.path().join("2.0.0").join("HOME.json")).unwrap();
         let off = shop.sup.hand_over(SHORT).await.unwrap_err();
         assert!(off.fault == Fault::Attempt && off.reason.contains("could not be started again"), "{off:?}");
         assert!(shop.asked("1.0.0", "/drain") == 0 && shop.sup.status()["handover"]["holdMs"].is_null());
         until("it is ended", || async { !alive(second) }).await;
-        shop.before_serves(first, false).await;
+        shop.before_serves(false).await;
         shop.sup.shutdown().await;
     }
 

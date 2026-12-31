@@ -833,13 +833,13 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         ends(first);
         let theirs = std::cell::RefCell::new(None);
         until("its port to be taken", || async { theirs.replace_with(|t| t.take().or_else(|| takes(shop.serving.port).ok())); theirs.borrow().is_some() }).await;
-        until("another API", || async { shop.first().await.is_some_and(|pid| pid as u32 != first) }).await;
+        shop.serves_after(1).await;
         let moved = shop.answers_at().await;
         assert_ne!(moved, shop.serving.port);
 
-        let second = shop.first().await.unwrap();
+        let starts = shop.wrote("1.0.0", "starts").len();
         assert!(shop.sup.restart(crate::supervisor::API_CHILD).await.ok);
-        until("a third one", || async { shop.first().await.is_some_and(|pid| pid != second) }).await;
+        shop.serves_after(starts).await;
         assert_eq!(shop.answers_at().await, moved);
         // Both stops were asked with the secret it has now, and it ended by its own word.
         shop.sup.shutdown().await;
@@ -899,6 +899,12 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64().map(|pid| u64::from(known(pid as u32)))
         }
 
+        /// Version 1.0.0 answers, started again since it had written down `starts` starts. ⚠ Never told by another pid: Windows
+        /// gives the pid of the process that ended to the next (#1904).
+        async fn serves_after(&self, starts: usize) {
+            until("another start of it answers", || async { self.wrote("1.0.0", "starts").len() > starts && self.first().await.is_some() }).await;
+        }
+
         pub fn plan(&self, does: &str, steps: StepsFor) -> Plan {
             Plan { paths: version(self.dir.path(), "2.0.0", does), version: "2.0.0".into(), supervisor: self.dir.path().join("1.0.0"), mongo_uri: None, serving: self.serving.clone(), steps }
         }
@@ -913,7 +919,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         async fn proven(&self) -> (u32, Taken) {
             let handle = Handle::start(&self.plan("stands by", StepsFor::Window(s(60))), QUICK).unwrap();
             until("proven", || async { handle.report().state == "proven" }).await;
-            let pid = handle.report().pid.unwrap();
+            let pid = runs(&handle);
             (pid, handle.take().await.map_err(|e| panic!("{e}")).unwrap())
         }
 
@@ -939,9 +945,9 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         /// The first process of the API that serves is told to exit, and the next one serves.
         async fn dies_and_serves_again(&self) {
             let (socket, secret) = self.sup.api_control().unwrap();
-            let was = said(&self.sup.status_with_api().await).0;
+            let starts = self.sup.starts(API_CHILD);
             let _ = crate::control::call(&socket, &secret, "GET", "/die", s(5)).await;
-            until("it serves again", || async { ![0, was].contains(&said(&self.sup.status_with_api().await).0) }).await;
+            until("it serves again", || async { self.sup.starts(API_CHILD) > starts && said(&self.sup.status_with_api().await).0 != 0 }).await;
         }
 
         fn standby(&self) -> serde_json::Value {
@@ -1047,6 +1053,11 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         }
         #[cfg(windows)]
         assert!(std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap().status.success());
+    }
+
+    /// The process of a standby that runs, known from now on ([`alive`]).
+    fn runs(handle: &Handle) -> u32 {
+        known(handle.report().pid.unwrap())
     }
 
     fn pid_of(report: &serde_json::Value) -> u32 {
@@ -1214,7 +1225,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         // 6: dropped by its taker, it cleans up after itself, and only then another may be started.
-        let (pid, socket) = (handle.report().pid.unwrap(), taken.front.socket.clone());
+        let (pid, socket) = (runs(&handle), taken.front.socket.clone());
         assert!(alive(pid) && socket.exists() && !handle.over());
         drop(taken);
         until("the dropped one is ended", || async { handle.report().state == "ended" }).await;
@@ -1231,7 +1242,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         for abandoned in [true, false] {
             let handle = Handle::start(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK).unwrap();
             until("proven", || async { handle.report().state == "proven" }).await;
-            let (pid, report) = (handle.report().pid.unwrap(), handle.report.clone());
+            let (pid, report) = (runs(&handle), handle.report.clone());
             if abandoned {
                 let (tx, _) = oneshot::channel();
                 assert!(handle.ctl.send(Ctl::Take(tx)).await.is_ok());
