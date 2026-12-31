@@ -23,7 +23,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, deliveryState, noteRead, reader, unreadInvoice,
+    companionNumbers, deliveryState, noteRead, reader, unreadInvoice, awaitsArticle,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -253,6 +253,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       const entry = keptEntry(restore)
       const unread = !!entry?.record?.sourceUnread
       if (isEdit.value || !(copyOf || relatedInvoiceId || productId || unread)) return void await start(false)
+      awaitsArticle.value = !!productId && !copyOf && !(relatedInvoiceId && config.relatedInvoiceAutofill) && (!entry || unread)
       // #1898: a save waits until the form is filled from it: before that it stored a document with no lines.
       await readSource(async () => {
         if ((await start(unread)) === false) throw new Error('not read')

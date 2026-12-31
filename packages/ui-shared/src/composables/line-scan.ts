@@ -61,8 +61,6 @@ export interface LineScanOptions {
   place: (product: any, line: any | null, here: boolean) => any
   /** The cursor to that line's quantity, its figure selected. */
   focusQuantity: (line: any) => void
-  /** What a new form is opened with (an article, a copy's source, a note's invoice) is still being read. */
-  filling?: () => boolean
 }
 
 interface Burst extends KeyRun {
@@ -191,8 +189,8 @@ export function useLineScan(opts: LineScanOptions) {
   /** A run of keys is not over: its end is told a little after `SCAN_IDLE_MS`. */
   const typing = () => !!burst && !burst.ended && performance.now() - burst.last < 2 * SCAN_IDLE_MS
 
-  /** The form is not filled yet, from its stored record or from what it is opened with: a line put on it now was lost (#1914). */
-  const filling = () => !!opts.filling?.() || !!document.querySelector('.form-record-load:disabled')
+  /** The form does not hold its stored record yet (`EntityFormShell`): a line put on it now went with the ones the record replaced (#1914). */
+  const filling = () => !!document.querySelector('.form-record-load:disabled')
 
   function notEntered(e: KeyboardEvent) {
     e.preventDefault()
@@ -426,11 +424,16 @@ export function useLineScan(opts: LineScanOptions) {
  * Where a scanned article goes among a form's lines: `line` itself (`here`, or a free line), else the first free line
  * under it, else a new one at the end: never between two lines, so the document keeps the order the codes were read in.
  * With no line: the last one, when it is free.
+ *
+ * `firstKept` (#1914): the first line waits for the article the form is opened with. A code read before that came took it, and one
+ * of the two was lost; the code's line is the next one, at once.
  */
-export function lineForScan<L extends { productId?: string }>(lines: L[], line: L | null, here: boolean, blank: () => L, free: (l: L) => boolean): number {
+export function lineForScan<L extends { productId?: string }>(lines: L[], line: L | null, here: boolean, blank: () => L, isFree: (l: L) => boolean, firstKept = false): number {
+  const kept = firstKept && lines[0] && isFree(lines[0]) ? toRaw(lines[0]) : null
+  const free = (l: L) => isFree(l) && toRaw(l) !== kept
   const at = line ? lines.findIndex((l) => toRaw(l) === toRaw(line)) : -1
   const from = at >= 0 ? at : lines.length - 1
-  if (lines[from] && ((here && at >= 0) || free(lines[from]))) return from
+  if (lines[from] && ((here && at >= 0 && toRaw(lines[from]) !== kept) || free(lines[from]))) return from
   const next = lines.findIndex((l, i) => i > from && free(l))
   return next >= 0 ? next : lines.push(blank()) - 1
 }

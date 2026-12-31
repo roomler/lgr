@@ -24,16 +24,15 @@ export function useMovementScan(opts: {
   blank: () => any
   /** A pick on that line: its article, its stock, its cost. */
   take: (idx: number, product: any) => Promise<void>
-  /** #1914: the article the receipt was opened from is still being read. */
-  filling: () => boolean
+  /** #1914: the first line waits for the article the receipt was opened from. */
+  firstKept: () => boolean
 }) {
   return useLineScan({
     orgUrl: opts.orgUrl,
     enabled: opts.enabled,
-    filling: opts.filling,
     lineOf: (el) => opts.lines()[[...(opts.root()?.querySelectorAll('tbody > tr') ?? [])].indexOf(el.closest('tr')!)] ?? null,
     place: async (product, from, here) => {
-      const idx = lineForScan<any>(opts.lines(), from, here, opts.blank, (l) => !l.productId)
+      const idx = lineForScan<any>(opts.lines(), from, here, opts.blank, (l) => !l.productId, opts.firstKept())
       const line = opts.lines()[idx]
       await opts.take(idx, product)
       return line

@@ -404,7 +404,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // the same choice for the Print dialog, which edits it and prints it (owner, 2026-12-10)
     lineChoice,
     // the article's codes, for their two line columns
-    codeOf, filling: state.filling,
+    codeOf,
     // GR product-update (purchase bills): its columns are among the line columns above
     withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency,
     grColumnsVisible, grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,

@@ -23,7 +23,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread, filling, unreadInvoice, productPickerOpen, productPickerRowIdx, feedback } = s
+  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread, awaitsArticle, unreadInvoice, productPickerOpen, productPickerRowIdx, feedback } = s
   const { syncDocLevelFromLines } = lines
   const { priceAsks, priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -121,12 +121,10 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     const mine = ++sources
     const latest = () => mine === sources
     sourceUnread.value = unread
-    filling.value++
     await priceAsked(async () => {
       try {
         await run(latest)
       } finally {
-        filling.value--
         if (latest()) sourceUnread.value = false
       }
     }, () => priceAsks.here() && (start || latest()), { stands: () => !latest(), notRun: SOURCE_NOT_READ })
@@ -358,10 +356,14 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       line.productId = product._id
       line.description = product.name
       sourceUnread.value = false
+      awaitsArticle.value = false
       await onProductSelected(at, product)
       return true
     } catch {
-      /* A blank form, as „Нов" opens. */
+      // A blank form, as „Нов" opens; with a line below it, the one that waited goes: an empty row holds a save back.
+      awaitsArticle.value = false
+      const [first, next] = form.lines
+      if (next && !first.productId && !first.description?.trim() && !+first.unitPrice) form.lines.shift()
       return false
     }
   }

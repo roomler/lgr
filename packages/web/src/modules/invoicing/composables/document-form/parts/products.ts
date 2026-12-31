@@ -12,7 +12,7 @@ import type { FormPricing } from './pricing'
 import type { FormProductUpdate } from './product-update'
 
 export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProductUpdate) {
-  const { config, form, emptyLine, grColumnsVisible, productPickerOpen, productPickerRowIdx, productPickerText, rememberCodes } = s
+  const { config, form, emptyLine, grColumnsVisible, awaitsArticle, productPickerOpen, productPickerRowIdx, productPickerText, rememberCodes } = s
   const { priceAsks, resolvePriceForLine, docPriceKey, applyDocPriceToLine, useLastPrice, applyLastPriceToLine } = pricing
   const { seedLineProductUpdate, seedUnseededLines } = gr
 
@@ -154,7 +154,7 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
 
   /** FR-33.21: a scanned article, on `line` (`here`) or on the next free line under it. Resolves with its line. */
   async function onProductScanned(product: any, from: any | null, here: boolean) {
-    const idx = lineForScan(form.lines, from, here, emptyLine, (l: any) => !l.productId && !l.description)
+    const idx = lineForScan(form.lines, from, here, emptyLine, (l: any) => !l.productId && !l.description, awaitsArticle.value)
     const line = form.lines[idx]
     line.productId = product._id
     line.description = product.name

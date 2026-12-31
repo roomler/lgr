@@ -322,8 +322,8 @@ export function useFormState(config: DocumentTypeConfig) {
 
   /** #1898: what the form is filled from (a note's invoice, a copy's source, an article) is asked for and not on it yet. */
   const sourceUnread = ref(false)
-  /** #1914: how many such readings run now, until their lines have their prices. */
-  const filling = ref(0)
+  /** #1914: the article a new document is opened with is not on it yet: its first line waits for it. */
+  const awaitsArticle = ref(false)
   /**
    * #1915: the invoice a note asked for and has not read: its lines are not on the note. Not read, the field is empty (`party.ts`),
    * and what is kept still names it, so that opening the entry reads it again.
@@ -402,7 +402,7 @@ export function useFormState(config: DocumentTypeConfig) {
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
-    sourceUnread, filling, unreadInvoice, wasLeft, markSaved, markLoaded, tryRestore, rules, orgUrl,
+    sourceUnread, awaitsArticle, unreadInvoice, wasLeft, markSaved, markLoaded, tryRestore, rules, orgUrl,
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, mayWrite, noteRead, reader,
   }
 }

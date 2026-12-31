@@ -30,13 +30,22 @@ const invoice = (id: string, over: object = {}) => ({
 const db: Record<string, any> = { inv1: invoice('inv1'), inv2: invoice('inv2', { lines: [line('z', 7, 3)] }) }
 /** An invoice whose reading waits, by its id. */
 const held: Record<string, Promise<void> | undefined> = {}
+/** The invoices the server does not give. */
+const broken = new Set<string>()
 const hadAdapter = httpClient.defaults.adapter
 httpClient.defaults.adapter = (async (config: any) => {
   const url = String(config.url).replace(/^.*\/org\/[^/]+/, '')
   const ok = (data: unknown) => ({ data: JSON.parse(JSON.stringify(data)), status: 200, statusText: 'OK', headers: {}, config })
   const doc = /^\/invoices\/(\w+)$/.exec(url), contact = /^\/invoicing\/contact\/([\w-]+)$/.exec(url)
   if (doc) await held[doc[1]!]
+  if (doc && broken.has(doc[1]!)) throw Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500, data: {} } })
   if (doc && db[doc[1]!]) return ok({ invoice: db[doc[1]!] })
+  const article = /^\/warehouse\/product\/(\w+)$/.exec(url)
+  if (article) {
+    await held[article[1]!]
+    if (broken.has(article[1]!)) throw Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500, data: {} } })
+    return ok({ product: { _id: article[1], name: article[1], unit: 'pcs', sellingPrice: 10, taxRate: 20 } })
+  }
   if (contact) return ok({ contact: { _id: contact[1], companyName: 'By id' } })
   return ok({ contacts: [], invoices: [], warehouses: [], products: [], categories: [], next: 'N-1' })
 }) as any
@@ -194,6 +203,107 @@ describe('#1898: the lines of what a form is filled from are on it once', () => 
     expect(f.form.lines.map((l: any) => l.productId ?? '-')).toEqual(['a', 'b', 'own', '-'])
     expect([f.form.notes, f.form.terms]).toEqual(['mine', 'its terms'])
     f.unmount()
+  })
+
+  describe('#1915: an invoice that was not read is not named', () => {
+    const own = { ...line('own', 4, 9) }
+    const state = (f: Awaited<ReturnType<typeof open>>) => [f.form.relatedInvoiceId, f.doc.relatedInvoiceText.value, f.lines()]
+    const words = 'could not be read, so this document does not name it'
+
+    for (const first of ['inv1', '']) {
+      it(`${first || 'none'} before it: the field is empty, its number is said, a typed line stays; picked again it is read`, async () => {
+        const f = await open('credit_note', '')
+        if (first) await pick(f, first)
+        f.doc.invoices.value = [{ _id: 'inv2', invoiceNumber: 'N-inv2' }]
+        f.form.lines = [...f.form.lines, own]
+        const before = f.lines()
+        broken.add('inv2')
+        f.doc.relatedInvoiceText.value = 'N-inv2'
+        await pick(f, 'inv2')
+        expect(state(f)).toEqual(['', '', before])
+        expect(f.doc.refusal.value).toContain(`Invoice N-inv2 ${words}`)
+        broken.clear()
+        await pick(f, 'inv2')
+        expect(state(f)).toEqual(['inv2', '', [...rows('inv2'), ['own', 4, 9]]])
+        expect(f.doc.refusal.value).toBe('')
+        f.unmount()
+      })
+    }
+
+    it('the first one fails after another was picked: the picked one stays, and nothing is said', async () => {
+      const f = await open('credit_note', '')
+      let go = () => {}
+      held.inv2 = new Promise((r) => { go = r })
+      broken.add('inv2')
+      await pick(f, 'inv2', 'inv1')
+      go()
+      await some()
+      held.inv2 = undefined
+      broken.clear()
+      expect(state(f)).toEqual(['inv1', '', rows('inv1')])
+      expect(f.doc.refusal.value).toBe('')
+      f.unmount()
+    })
+
+    it('a kept one fails after another was picked: the picked one stays, and nothing is said', async () => {
+      let go = () => {}
+      held.inv1 = new Promise((r) => { go = r })
+      broken.add('inv1')
+      const f = await open('credit_note', '?restore=e1', { entityType: 'creditNote', formData: note({ lines: [] }), record: { sourceUnread: true, unreadInvoice: 'N-9' } })
+      await pick(f, 'inv2')
+      go()
+      await some()
+      held.inv1 = undefined
+      broken.clear()
+      expect(state(f)).toEqual(['inv2', '', rows('inv2')])
+      expect(f.doc.refusal.value).toBe('')
+      f.unmount()
+    })
+
+    it('a note opened from it, and a kept one: said, by the number that was kept with it', async () => {
+      broken.add('inv1')
+      const kept = { entityType: 'creditNote', formData: note(), record: { sourceUnread: true, unreadInvoice: 'N-9' } }
+      for (const [query, entry, said, lines] of [['?relatedInvoiceId=inv1', undefined, `The invoice ${words}`, []], ['?restore=e1', kept, `Invoice N-9 ${words}`, [['a', 3, 4.5]]]] as const) {
+        const f = await open('credit_note', query, entry)
+        expect(state(f)).toEqual(['', '', lines as any])
+        expect(f.doc.refusal.value).toContain(said)
+        f.unmount()
+      }
+      broken.clear()
+    })
+  })
+
+  describe('#1914: a document opened from an article takes no line the person has taken meanwhile', () => {
+    const names = (f: Awaited<ReturnType<typeof open>>) => f.form.lines.map((l: any) => l.productId ?? l.description)
+    const article = (id: string) => ({ _id: id, name: id, unit: 'pcs', sellingPrice: 3, taxRate: 20 })
+    async function opened(meanwhile: (f: Awaited<ReturnType<typeof open>>) => unknown) {
+      let go = () => {}
+      held.art = new Promise((r) => { go = r })
+      const f = await open('invoice', '?productId=art')
+      await meanwhile(f)
+      go()
+      await some()
+      held.art = undefined
+      const now = names(f)
+      f.unmount()
+      return now
+    }
+
+    it('one scanned stands under it; one picked, a text, and a line whose Details are open keep the first line', async () => {
+      expect(await opened(() => {})).toEqual(['art', ''])
+      expect(await opened((f) => f.doc.onProductScanned(article('two'), f.form.lines[0], true))).toEqual(['art', 'two', ''])
+      expect(await opened(async (f) => { f.form.lines[0].productId = 'two'; await f.doc.onProductSelected(0, article('two')) })).toEqual(['two', 'art', ''])
+      expect(await opened((f) => { f.form.lines[0].description = 'a text' })).toEqual(['a text', 'art', ''])
+      expect(await opened((f) => f.doc.openProductPicker(0))).toEqual(['', 'art', ''])
+      expect(await opened((f) => { f.form.lines.length = 0 })).toEqual(['art', ''])
+    })
+
+    it('not read: no empty line is left over the one scanned meanwhile', async () => {
+      broken.add('art')
+      expect(await opened((f) => f.doc.onProductScanned(article('two'), f.form.lines[0], true))).toEqual(['two', ''])
+      expect(await opened(() => {})).toEqual([''])
+      broken.clear()
+    })
   })
 
   db.noted = { ...invoice('noted', { lines: [line('a', 1, 6)] }), type: 'credit_note', relatedInvoiceId: 'inv1' }

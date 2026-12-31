@@ -388,7 +388,6 @@ const {
   onUseLastPriceChange,
   isColActive,
   codeOf,
-  filling,
   columnPickerOpen,
   activeLineColumns,
   lineColumnEntries,
@@ -434,7 +433,6 @@ const { missed, waiting, clearMissed } = useLineScan({
   enabled: () => true,
   lineOf: (el) => form.lines[gridRows().indexOf(el.closest('tr')!)] ?? null,
   place: onProductScanned,
-  filling: () => filling.value > 0,
   focusQuantity: (line) => {
     const input = gridRows()[form.lines.indexOf(line)]?.querySelector<HTMLInputElement>('.decimal-field input')
     if (!input || input.disabled || input.readOnly) return

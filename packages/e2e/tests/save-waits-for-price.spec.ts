@@ -73,6 +73,7 @@ async function wire(page: Page, questions = /\/(pricing\/(resolve|options|last-p
   await page.route(questions, async (route) => {
     if (how === 'fail') return route.fulfill({ status: failure, json: { message: 'x' } })
     if (how === 'hold') await new Promise<void>((go) => waiting.push({ url: route.request().url(), go }))
+    if (how === 'fail') return route.fulfill({ status: failure, json: { message: 'x' } })
     await route.continue().catch(() => {})
   })
   await page.route(/\/invoices$/, async (route) => {
@@ -96,6 +97,8 @@ async function wire(page: Page, questions = /\/(pricing\/(resolve|options|last-p
       for (const w of now) w.go()
     },
     free: () => { how = 'free' },
+    /** What waits gets no answer but a refusal. */
+    failHeld: () => { how = 'fail'; for (const w of waiting.splice(0)) w.go() },
   }
 }
 
@@ -861,13 +864,14 @@ for (const when of ['before it was read', 'after its reading failed']) {
 /** The lines the page shows: whose article, at what price (a receipt: at what cost). */
 const lineRows = (page: Page) => page.locator('tbody tr:has([data-testid="product-field"])')
 const PRICE = '[data-testid="price-plain"] input, [data-testid="price-combobox"] input, td[data-col="unitCost"] input'
-const shown = (page: Page) => lineRows(page).evaluateAll((trs, sel) => trs.map((tr) => {
+const allRows = (page: Page) => lineRows(page).evaluateAll((trs, sel) => trs.map((tr) => {
   const field = tr.querySelector('[data-testid="product-field"]')!
   const price = tr.querySelector('[data-testid="price-value"]')?.textContent?.trim() || (tr.querySelector(sel) as HTMLInputElement | null)?.value || ''
   return { name: `${field.textContent} ${field.querySelector('input')?.value ?? ''}`.trim(), price: Number(price.replace(',', '.')) }
-}).filter((l) => /Wait /.test(l.name)), PRICE)
+}), PRICE)
+const shown = async (page: Page) => (await allRows(page)).filter((l) => /Wait /.test(l.name))
 async function typePrice(page: Page, name: string, text: string) {
-  const at = (await shown(page)).findIndex((l) => l.name.includes(name))
+  const at = (await allRows(page)).findIndex((l) => l.name.includes(name))
   await lineRows(page).nth(at).locator(PRICE).first().focus()
   await page.keyboard.press('Control+a')
   await page.keyboard.type(text, { delay: 40 })
@@ -912,16 +916,54 @@ for (const [name, of] of Object.entries(opensWith)) {
         await page.waitForTimeout(400)
         await typePrice(page, second.name, '1.11')
       }
-      await page.waitForTimeout(600)
+      if (how === 'scanned' && !name.startsWith('its stored draft')) {
+        await expect.poll(async () => (await shown(page)).length).toBe(1) // at once: its price can be typed
+        await page.waitForTimeout(400)
+        await typePrice(page, second.name, '1.11')
+      } else await page.waitForTimeout(600)
       net.letGo()
       await expect.poll(async () => (await shown(page)).length).toBe(2)
       await page.waitForLoadState('networkidle')
       await page.waitForTimeout(400)
-      if (how === 'scanned') await typePrice(page, second.name, '1.11')
+      if (name.startsWith('its stored draft')) await typePrice(page, second.name, '1.11')
       const lines = await shown(page)
       expect(lines.find((l) => l.name.includes(first.name))?.price).toBe(price)
       expect(lines.find((l) => l.name.includes(second.name))?.price).toBe(1.11)
       expect(lines).toHaveLength(2)
+      if (how === 'scanned') expect(lines[0].name).toContain(first.name)
     })
   }
 }
+
+test('opened with an article, another scanned meanwhile: Save waits and stores both; the first one not read, no empty row is left', async ({ page }) => {
+  const { articles, customers } = await world()
+  const [first, second] = articles
+  await loginForApp(page)
+  const net = await wire(page, new RegExp(`/warehouse/product/${first.id}`))
+  const start = async () => {
+    await page.goto(`/invoicing/invoices/new?productId=${first.id}`)
+    await choose(page, forms.invoice, customers[0].name)
+    await page.getByTestId('product-field').locator('input').last().click()
+    await page.keyboard.type(second.sku, { delay: 3 })
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await shown(page)).length).toBe(1)
+  }
+  net.hold()
+  await start()
+  await save(page)
+  await page.waitForTimeout(400)
+  expect(net.sent).toEqual([])
+  net.letGo()
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 10 }, { quantity: 1, unitPrice: 10 }]])
+
+  net.sent.length = 0
+  net.hold()
+  await page.goto('about:blank')
+  await start()
+  net.failHeld()
+  await save(page)
+  await expect(notRead(page)).toBeVisible()
+  expect(net.sent).toEqual([])
+  await save(page)
+  await expect.poll(() => net.sent).toEqual([[{ quantity: 1, unitPrice: 10 }]])
+})

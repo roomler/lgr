@@ -967,10 +967,10 @@ const lineTableRef = ref<HTMLElement>()
 /** The caret to the line's quantity, what it needs next, once its article is chosen. */
 const focusQuantity = (idx: number) => focusMovementQuantity(lineTableRef.value, idx)
 
-let filling = false
+let awaitsArticle = !isEdit.value && !!route.query.productId && !route.query.restore
 const { missed, waiting, clearMissed } = useMovementScan({
   orgUrl: () => appStore.orgUrl(), enabled: () => !readonly.value, lines: () => form.value.lines, root: () => lineTableRef.value,
-  blank: emptyLine, take: onLineProductSelected, filling: () => filling,
+  blank: emptyLine, take: onLineProductSelected, firstKept: () => awaitsArticle,
 })
 
 /**
@@ -1144,12 +1144,11 @@ function applyNewReceiptDefaults() {
  * that cannot be read leaves the blank receipt „Нова стокова разписка" opens. #1914: a line taken meanwhile stays.
  */
 async function prefillFromProduct(id: string) {
-  filling = true
   try {
     const { product } = await getProduct(encodeURIComponent(id))
     const free = form.value.lines.findIndex((l, i) => !l.productId && !(productPickerOpen.value && i === productPickerRowIdx.value))
     await onLineProductSelected(free < 0 ? form.value.lines.push(emptyLine()) - 1 : free, product)
-  } catch { /* the blank receipt */ } finally { filling = false }
+  } catch { /* the blank receipt */ } finally { awaitsArticle = false }
 }
 
 onMounted(async () => {
