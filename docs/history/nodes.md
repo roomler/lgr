@@ -23,6 +23,7 @@ then counts, whatever was said. A server with no backup drive is asked nothing.
   On Ubuntu: a disk pulled out while mounted `EIO` at its numbers, one unmounted leaves the empty folder.
 - The silence is counted by every look, the minute's check too: a share that has been down all morning is offered at the first try, and still never by
   the same click. One answer in between ends it.
+- Gone on without the drive, and it comes back with higher numbers: the next minute's check locks the numbering again, as it always did.
 - Two administrators at once: the second is told that nothing waits. Before, both went through or one got a 500.
 - Only the unlock changed. The start's and the minute's check count a silent drive as not there and lock by the mark beside the database; the page's
   numbers are shown without the drive's; a restore and the lock by hand read no mark; the console and the tray unlock nothing.

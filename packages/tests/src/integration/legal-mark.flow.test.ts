@@ -83,6 +83,8 @@ function plugDrive() {
   ;(config.backup as any).localPath = drive
   localDisk.sameAsData = async () => false
 }
+/** The drive is gone, its folder with it. ⚠ Never an empty path: `rmSync('')` deletes the checkout. */
+const unplug = () => { if (drive) rmSync(drive, { recursive: true, force: true }) }
 const driveCopy = () => join(drive, 'LGR', 'State', `legal-mark-${NODE}.json`)
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 const markOf = (file: string, orgId: string, key = SALES) => read(file).orgs?.[orgId]?.[key]?.last
@@ -597,7 +599,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
 
   it('a drive that is not there, one that left its empty folder on the system disk, a new one: refused, and gone on only by a yes', async () => {
     for (const [gone, why] of [
-      [() => rmSync(drive, { recursive: true }), 'is not there'],
+      [unplug, 'is not there'],
       [() => { localDisk.sameAsData = async () => true }, 'own disk'],
       [() => rmSync(join(drive, 'LGR'), { recursive: true }), 'no numbers of this server'],
     ] as const) {
@@ -610,7 +612,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
       expect((await s.unlock(YES)).status).toBe(200)
       expect(saidYes(await entry(s))[0].newValue).toBe(`the numbers were not there (${drive})`)
       expect(await next(s)).toBe(122)
-      rmSync(drive, { recursive: true, force: true })
+      unplug()
     }
   }, 60_000)
 
@@ -638,7 +640,7 @@ describe('an unlock without the backup drive\'s numbers (#1891, FR-20.154)', () 
 
   it('two administrators at once: one of them unlocks, with one entry, and the other is told that nothing waits', async () => {
     const s = await wentBack()
-    rmSync(drive, { recursive: true })
+    unplug()
     const other = await createTestUser(s.oid as Types.ObjectId, { role: 'admin' } as any)
     const both = [s.unlock, await s.by(other)]
     const answers = await Promise.all(both.map(unlock => unlock(YES)))
