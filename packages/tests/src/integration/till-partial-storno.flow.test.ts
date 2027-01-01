@@ -49,8 +49,8 @@ function failsProved(w: TillWorld) {
 }
 
 const read = (id: unknown): Promise<any> => Invoice.findById(id).lean().exec() as Promise<any>
-/** The day a sale made now belongs to, which is what an invoice attaches by: Sofia's, not UTC's. */
-const onSaleDay = () => ({ issueDate: localDayOf(new Date()) })
+/** The day a sale made now belongs to, which is what an invoice attaches by: the test org's own, not Sofia's nor UTC's. */
+const onSaleDay = () => ({ issueDate: localDayOf(new Date(), TEST_ORG_TIME_ZONE) })
 const stornosOnDevice = (w: TillWorld) => w.sim!.receipts.filter(r => r.kind === 'storno' && !r.voided)
 const stornosOf = (saleId: unknown): Promise<any[]> => Invoice.find({ type: 'cash_storno', relatedInvoiceId: saleId }).sort({ _id: 1 }).lean().exec() as Promise<any[]>
 const levelOf = async (w: TillWorld, productId: unknown) => {
