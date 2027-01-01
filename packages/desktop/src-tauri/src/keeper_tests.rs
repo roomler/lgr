@@ -46,6 +46,21 @@ fn an_installer_that_hangs_is_ended_and_a_till_started_at_once() {
     assert_eq!(seconds(140, |at| (at < 140, false)), [(120, Act::EndInstaller), (125, Act::Say), (140, Act::StartTill)]);
 }
 
+/// Begun before its installer: the till that is open is the shell that starts it, and no reason to leave.
+#[test]
+fn a_keeper_begun_ahead_waits_for_its_installer_beside_the_open_shell() {
+    let run = |to: u64, see: fn(u64) -> (bool, bool)| {
+        let mut w = Watch::ahead();
+        (0..=to).map(|at| (at, w.step(see(at).0, see(at).1, S(at)))).filter(|(_, a)| *a != Act::Wait).collect::<Vec<_>>()
+    };
+    // The installer at 3 s closes the shell, ends at 8 s, and its own start of the app is there at 9 s.
+    assert_eq!(run(9, |at| ((3..8).contains(&at), !(4..9).contains(&at))), [(9, Act::Done)]);
+    // None comes and the shell stays open (it could not end its keeper): not for ever.
+    assert_eq!(run(60, |_| (false, true)), [(60, Act::Done)]);
+    // None comes and the shell is gone: a till is started, as after any installer.
+    assert_eq!(run(12, |at| (false, at < 2)).first(), Some(&(12, Act::StartTill)));
+}
+
 /// A till that could not be started is tried again each second for 30 s; then the person is told, once, and it is tried on.
 #[test]
 fn a_till_that_cannot_be_started_is_tried_again_and_goes_on_behind_the_word() {
@@ -180,7 +195,7 @@ fn a_shell_leaves_before_it_is_a_start_and_every_installer_has_its_keeper() {
     let body = &main[main.find("\nfn main() {").unwrap()..];
     let at = |s: &str, what: &str| s.find(what).unwrap_or_else(|| panic!("{what}"));
     let look = at(body, "if leaves_for_an_installer() || (keeper::alone() && leaves_for_an_installer()) {\n            return;");
-    assert!(at(body, "std::process::exit(keeper::run(&own[1..]))") < look && look < at(body, "\n    start_guard();"));
+    assert!(at(body, "std::process::exit(keeper::run(&own[1..], flag == keeper::FLAG_AHEAD))") < look && look < at(body, "\n    start_guard();"));
     assert!(main.contains("keeper::leaves(&dir, env!(\"CARGO_PKG_VERSION\"), install::can_install_at_start(), &logger)"));
     let setup = &body[at(body, ".setup(move |app| {")..];
     let again = at(setup, "if leaves_for_an_installer() {\n                std::process::exit(0);");
@@ -189,9 +204,10 @@ fn a_shell_leaves_before_it_is_a_start_and_every_installer_has_its_keeper() {
     }
     let install = include_str!("install.rs").replace("\r\n", "\n");
     let spawn = &install[at(&install, "pub fn spawn_installer_if(")..];
-    assert!(at(spawn, "keeper::prepare(dir)") < at(spawn, "command.spawn()") && at(spawn, "if !mine() {") < at(spawn, "keeper::begin("));
+    // ⚠ Begun before the installer, which closes the shell before it comes to anything else.
+    assert!(at(spawn, "keeper::begin_ahead(dir)") < at(spawn, "command.spawn()") && at(spawn, "command.spawn()") < at(spawn, "keeper.call_off()"));
     let guard = &main[at(&main, "\nfn start_guard_inner() {")..];
-    assert!(at(guard, "keeper::prepare(&dir)") < at(guard, "rollback::run_installer(") && at(guard, "rollback::run_installer(") < at(guard, "keeper::begin("));
+    assert!(at(guard, "keeper::begin_ahead(&dir)") < at(guard, "rollback::run_installer(") && at(guard, "rollback::run_installer(") < at(guard, "keeper.call_off()"));
 }
 
 /// ⚠ A second start may reach the first before `setup` has made its state: asked for there, the first one ends.

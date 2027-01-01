@@ -383,6 +383,9 @@ ended after 2 minutes and a till opens, or the person is told what to do.
   installer's restart of the app. What such a start brings waits for the state now (`main.rs#second_start`).
 - Two shells started within the same moment could both run, as the single-instance plugin looks for the first one's window before it is
   made: they go one at a time now (`alone`).
+- **The keeper is there before the installer** (1 January 2027, the lane's row `twice`): with its guard the installer closes the shell at once,
+  and in one of two runs that was before the shell had begun the keeper. The update went through, but nobody was told of it, and an installer that
+  hung would have had nobody to end it. Begun ahead (`begin_ahead`) it waits for the installer beside the open shell, for a minute at most.
 - **The others, by reading.** Windows Installer (the machine-wide package) asks whoever runs it with its window, and else moves a file in use aside: the open till sells on
   with the version before until it is opened again. On macOS the app replaces itself, and a second opening shows the running one. On Linux
   the package manager replaces the file under a running program. None needed a change.

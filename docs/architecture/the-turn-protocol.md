@@ -161,7 +161,7 @@ whole wait.
 
 **A shell opened again while an installer of LGR's own runs** (one kept as `candidate_` or `last-good_`, of another version than its own)
 leaves at once, before it counts as a start or opens anything (#1752): it runs from the very file the installer has to replace. What
-stays is **the keeper**, a copy of the shell's program under another name, started with each installer. It shows that an update is made,
+stays is **the keeper**, a copy of the shell's program under another name, started before each installer. It shows that an update is made,
 presses Retry when the installer could not write the file, and starts a till where none is there 10 seconds after the installer ended.
 **An installer still at work after 2 minutes is ended.** The app's file is then the version before, or the new one with its Windows
 signature proven, or the version before is put back; and the till opens. Where another program holds the file, the keeper tries each
