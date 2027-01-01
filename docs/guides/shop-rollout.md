@@ -7,7 +7,9 @@ staff is [`shop-rollout-staff-bg.md`](shop-rollout-staff-bg.md).
 
 **Two kinds of time stand here, never mixed.** An *hour* is when a step is booked: a decision, which the shop
 may change. *Measured* is how long it took in the rehearsal (`rehearsal-win11` in roomler/lgr-deploy, on
-synthetic data of the shop's size). An empty cell was not measured. Do not fill one with a guess, and do not
+synthetic data of the shop's size: 3,000 invoices, 11,400 stock levels, 58,642 documents, 2,000 files; five runs on
+1 January 2027 with LGR Server 0.1.18 on Windows 11). It is the machine's time alone, on a fast line: what a person
+types and reads, and the shop's own line, come on top. An empty cell was not measured. Do not fill one with a guess, and do not
 promise the shop an end of the evening while the cells of the move are empty.
 
 **Who:** *Engineer*, at the shop. *Admin*, the shop's administrator on lgrai.app. *Operator*, LGR's
@@ -43,10 +45,10 @@ done. The method, each command and what a refusal means are in
 | # | What | Who | How it is seen | Measured |
 |---|---|---|---|---|
 | 1 | Before the evening: the books' new home, which is no store, stands filled beside the shop, and the proof of it was read | Operator | the dry run says "the same" of every part, and names nothing in the way but the missing backup and bundle | |
-| 2 | The last import into both, and a backup of the new home begun after it | Operator | "completed" on its Backups page | |
-| 3 | The sealed bundle of the shop, opened again with the key | Operator | the tool's own last line | |
-| 4 | The dry run with `--list`, read whole. Then **both files, the bundle and the list, copied off the cluster**, and the checksum of each taken from its copy | Operator | "Nothing stands in the way.", and each copy's checksum begins with the 8 characters the tool printed. Anything else ends the evening here, with nothing changed | |
-| 5 | The books taken out of the shop, by the two checksums of the copies, and the link switched to the new home | Operator | "left of the books: 0"; the link's dry run says "already" | |
+| 2 | The last import into both, and a backup of the new home begun after it | Operator | "completed" on its Backups page | the backup 83 s; the import not |
+| 3 | The sealed bundle of the shop, opened again with the key | Operator | the tool's own last line | 131 to 132 s |
+| 4 | The dry run with `--list`, read whole. Then **both files, the bundle and the list, copied off the cluster**, and the checksum of each taken from its copy | Operator | "Nothing stands in the way.", and each copy's checksum begins with the 8 characters the tool printed. Anything else ends the evening here, with nothing changed | 23 s; the copies not |
+| 5 | The books taken out of the shop, by the two checksums of the copies, and the link switched to the new home | Operator | "left of the books: 0"; the link's dry run says "already" | 65 to 67 s |
 | 6 | The preflight of the move | Operator | the checks of the books and of the personal data pass | |
 
 Begin it only if it ends before the night's jobs, at 04:00. The way back is the old link and the same import again,
@@ -65,9 +67,9 @@ Every command here is typed on the server, in PowerShell opened as administrator
 
 | # | Hour | Step | Who | Done when | Measured |
 |---|---|---|---|---|---|
-| 1 | 09:00 | The package checked and installed ([Windows](server-install.md#windows)) | Engineer | `lgr-server status` lists its children as running | |
-| 2 | 10:00 | `lgr-server setup-token`; on its page the server is registered at **Full**, with a one-time code from the Servers page | Engineer, Admin | the Servers page shows it active, at Full | |
-| 3 | 10:30 | The server opened to the tills, and a folder made on the backup drive: [four commands](#the-server-opened-to-the-tills). The setup page stays at "2. The organization" until the evening. A till that shows nothing: [two usual causes](#a-till-that-does-not-reach-the-server) | Engineer | a browser on **each till** opens `https://<the server's address>:4443/api/ready`, warns of the certificate, and then shows `{"ready":true}` | |
+| 1 | 09:00 | The package checked and installed ([Windows](server-install.md#windows)) | Engineer | `lgr-server status` lists its children as running | 33 to 37 s, the check of the package not |
+| 2 | 10:00 | `lgr-server setup-token`; on its page the server is registered at **Full**, with a one-time code from the Servers page | Engineer, Admin | the Servers page shows it active, at Full | 9 to 10 s |
+| 3 | 10:30 | The server opened to the tills, and a folder made on the backup drive: [four commands](#the-server-opened-to-the-tills). The setup page stays at "2. The organization" until the evening. A till that shows nothing: [two usual causes](#a-till-that-does-not-reach-the-server) | Engineer | a browser on **each till** opens `https://<the server's address>:4443/api/ready`, warns of the certificate, and then shows `{"ready":true}` | the server 8 s, no till |
 | 4 | 11:00 | A backup of the organization made and downloaded on lgrai.app, and its file **opened on a spare PC** with an LGR Server of its own, air-gapped ([how](#a-backup-opened-on-a-spare-pc)) | Engineer, Admin | Backups reads it there and names the organization and its counts; the spare is kept for the evening | |
 | 5 | 11:30 | "Address on the internet" asked for on the Servers page, and approved | Admin, Operator | it is approved; it answers from the server only after the move | |
 | 6 | 12:00 | Each person sets a **local password** on lgrai.app (Account, "Servers in your shops"), and whoever sells a PIN | Staff | the move's check names nobody | |
@@ -134,13 +136,13 @@ LGR Desktop stays open on every till, and the setup page open on the server.
 | 1 | 19:00 | Every till's session closed, its Z printed and kept | Staff | no session is open | |
 | 2 | 19:15 | **The last numbers written on paper**: last invoice, note and cash sale; for each fiscal device its last receipt and УНП | Engineer | the sheet is signed | |
 | 3 | 19:30 | A backup of the organization on lgrai.app | Operator | it is listed as completed | |
-| 4 | 19:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | the page says "<the server's name> is the organization's home now" | |
+| 4 | 19:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | the page says "<the server's name> is the organization's home now" | 64 to 75 s, with the checks |
 | 5 | after 4 | **[Each till goes to the server by itself](#a-till-that-followed)**: LGR Desktop starts again and stays on its page "Overview". Nobody types a code, whatever the Servers page says. Then press "Open LGR" on it | Engineer | on every till, but one that waits for its code: "Server" is `https://<the server's address>:4443`, "Connection" is "Connected", and "Open LGR" shows the sign-in | |
-| 6 | after 5 | **[Setup finished](#setup-finished)** on the server's own page: the backup folder, a code for a till that stayed behind, "Finish setup". Look at each till, not at the page's "Tills paired with this server": that number may count tills that have not come yet | Engineer, Admin | the page says "Setup is complete." | |
+| 6 | after 5 | **[Setup finished](#setup-finished)** on the server's own page: the backup folder, a code for a till that stayed behind, "Finish setup". Look at each till, not at the page's "Tills paired with this server": that number may count tills that have not come yet | Engineer, Admin | the page says "Setup is complete." | 11 to 15 s, no code |
 | 7 | after 6 | On one till, **with the internet cable out of the router**: sign in with the local password, open a session, one sale with its receipt, its storno, close | Engineer, Staff | two receipts, and the session's Z | |
 | 8 | after 7 | The cable back. From a phone on mobile data: the shop's address, "Sign in with LGR", an old invoice and the test sale | Admin | both are there | |
 | 9 | after 8 | The next number of each series is one above the sheet of step 2, or above the test sale | Engineer | compared, line by line | |
-| 10 | after 9 | **[A backup on the server](#the-first-backup-of-the-server)**, to the drive; its file opened on the spare PC, which is then wiped | Engineer | "completed", with today's date; the spare names the organization and its counts | |
+| 10 | after 9 | **[A backup on the server](#the-first-backup-of-the-server)**, to the drive; its file opened on the spare PC, which is then wiped | Engineer | "completed", with today's date; the spare names the organization and its counts | the backup 42 s; on the spare 104 s, from its install to the restored organization |
 
 **The three stops of the evening.** Nobody has to agree first.
 - **22:00: step 4 is not done.** Press "Abort the move". The organization stays on lgrai.app, the shop opens on
@@ -149,7 +151,8 @@ LGR Desktop stays open on every till, and the setup page open on the server.
   and press "Move back to lgrai.app" on the Servers page. Do not go on looking for the cause.
 - **Step 9: any number does not agree.** The same, at once.
 
-⚠ **How long a move back takes is not measured.** Promise nobody that it ends tonight: the Sunday is there for it. Leave the server and the
+⚠ **A move back took 44 and 45 s in the rehearsal, and 181 s right after the line had been cut.** That is the lab's line and a server
+that answers. Promise nobody that it ends tonight all the same: the Sunday is there for it. Leave the server and the
 internet on until the page says "lgrai.app is the organization's home again" and every till has gone back. The server has 30 minutes to
 stop writing, and lgrai.app 6 hours to catch up. Past either, the move back ends by itself and the shop **stays on the server**: call the
 operator.
@@ -207,9 +210,9 @@ Then look for that file on the drive, in `E:\LGRBackup\LGR\Backups\<short name>\
 |---|---|---|---|
 | Before "Start the move" | "Remove" the server on the Servers page | nothing: the shop never left lgrai.app | |
 | While it moves | "Abort the move" | nothing: it stays on lgrai.app | |
-| After the move, **as long as the server works** | Close the tills, "Move back to lgrai.app". Its checks want the server connected, its copy whole and the numbering not locked | the time it takes, which is not measured: nobody sells meanwhile. The tills go back by themselves, as they came, while the server stays on; then "Open LGR" on each. One that does not is paired with lgrai.app by a code from its Desktops page | |
-| After a move back | The move to the same server again, once the cause is found. Nothing on the server is deleted by hand | another evening like this one | |
-| The server is **destroyed** | "Promote lgrai.app's copy", at once: the Operator decides it, a person of section 1, line 13 presses it | what the server had not sent yet, see below; and **every till is paired again by hand**, a code each from lgrai.app's Desktops page: a dead server sends no till anywhere | |
+| After the move, **as long as the server works** | Close the tills, "Move back to lgrai.app". Its checks want the server connected, its copy whole and the numbering not locked | the time it takes: nobody sells meanwhile. The tills go back by themselves, as they came, while the server stays on; then "Open LGR" on each. One that does not is paired with lgrai.app by a code from its Desktops page | 44 and 45 s; 181 s right after a cut line |
+| After a move back | The move to the same server again, once the cause is found. Nothing on the server is deleted by hand | another evening like this one | 78 to 83 s, the move alone |
+| The server is **destroyed** | "Promote lgrai.app's copy", at once: the Operator decides it, a person of section 1, line 13 presses it | what the server had not sent yet, see below; and **every till is paired again by hand**, a code each from lgrai.app's Desktops page: a dead server sends no till anywhere | 111 s, the promotion alone |
 | The server is **switched off** and stays so | The same, after 24 hours of silence | the same | |
 
 There is no day after which the move back stops being possible. What ends it is a server that no longer works.
