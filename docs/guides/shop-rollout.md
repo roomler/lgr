@@ -22,11 +22,11 @@ Signed by the engineer. One line that is not true moves the date.
 | # | What | Who | How it is seen |
 |---|---|---|---|
 | 1 | A PC for the server: Windows 10 or 11 **Pro**, x86-64 with AVX, at least 8 GB, an SSD with 20 GB free, BitLocker on | Engineer | Windows' About page and BitLocker's; any Intel Core or AMD Ryzen has AVX, an old Celeron or Atom has not. The installer asks all but BitLocker again on the setup day, and installs nothing on a PC that falls short |
-| 2 | It never sleeps, stands on a UPS, and is no till | Engineer | Windows' power settings |
-| 3 | A fixed address: a reservation in the router. An address set by hand in Windows must be outside the router's range | Engineer | [Another machine with this server's address](server-install.md#another-machine-with-this-servers-address) |
+| 2 | It never sleeps, stands on a UPS, and is no till. **Nothing switches it off at night**: a PC that somebody works on may have a task for it, and its people a habit | Engineer | Windows' power settings, and the Task Scheduler: no task that runs `shutdown`; whoever works on it knows that it stays on |
+| 3 | A fixed address: a reservation in the router. An address set by hand in Windows must be outside the router's range; nobody needs the router's password for that, only its range | Engineer | [Another machine with this server's address](server-install.md#another-machine-with-this-servers-address) |
 | 4 | Tills and server on one network, port 443 open outwards, no guest network between them | Engineer | `ipconfig` names one default gateway on the PC and on each till; on the PC `Test-NetConnection lgrai.app -Port 443` says True. That a till reaches the server is seen on the setup day, step 3 |
-| 5 | A second disk or a USB drive for the backups, and one more that leaves the shop every month | Admin | on the table |
-| 6 | Every till runs the current LGR Desktop | Engineer | the Desktops page |
+| 5 | A second disk or a USB drive for the backups, always in the server. One more that leaves the shop every month is **a choice**, not a condition, while the server is linked at Full: lgrai.app then holds a copy of the organization outside the shop. An air-gapped shop needs it | Admin | on the table |
+| 6 | **Every till, and every PC that works with LGR in the shop, runs the current LGR Desktop.** A till that sells in a browser today cannot go on so: the server refuses a plain browser on the shop's network (`desktop_required`). Its cash register goes from the browser to LGR Desktop **a week before**, on a trading day, while lgrai.app is still the home: the register's connection set to LGR Desktop, and assigned to that till | Engineer | the Desktops page names each PC; one receipt and its storno printed from LGR Desktop, and a day traded so |
 | 7 | **The organization holds no employees, contracts or payroll.** They stay on lgrai.app, and the move refuses an organization that has them. Where they live instead is decided, and done, before the setup day | Operator | the move's own check, "The organization holds no payroll or employees' personal data" |
 | 8 | The server's version is the one the rehearsal ran, or newer | Operator | the Servers page |
 | 9 | A licence or a pilot that outlasts the first quarter | Operator | the Licences page |
@@ -123,20 +123,20 @@ If no till reaches it, the server is not open yet: `lgr-server status` on the se
 
 ## 3. The evening of the move
 
-A Saturday with no trade on the Sunday. Booked from closing (here 19:00). Nobody sells from step 1 to step 8.
+A Saturday with no trade on the Sunday. Booked from closing, or, in a shop that does not trade on Saturdays, from the morning (here 10:00). Nobody sells from step 1 to step 8.
 LGR Desktop stays open on every till, and the setup page open on the server.
 
-**At 18:00, before closing: nothing may restart the server tonight.** From 22:00 Windows and the server install their own updates.
+**An hour before, at 09:00: nothing may restart the server until the move is done.** From 22:00 Windows and the server install their own updates.
 - Windows Update on the server, and `lgr-server status`: if either says that a restart of the machine waits, restart it now.
-- `lgr-server status`: if a line `update` names a version as "available", it is not for tonight. Type
+- `lgr-server status`: if a line `update` names a version as "available", it is not for today. Type
   `Add-Content C:\ProgramData\LGR\config\api.env 'UPDATE_AUTO=off'`, then `Restart-Service LGRServer`. Take that line out of the file on Monday.
 
 | # | Hour | Step | Who | Done when | Measured |
 |---|---|---|---|---|---|
-| 1 | 19:00 | Every till's session closed, its Z printed and kept | Staff | no session is open | |
-| 2 | 19:15 | **The last numbers written on paper**: last invoice, note and cash sale; for each fiscal device its last receipt and УНП | Engineer | the sheet is signed | |
-| 3 | 19:30 | A backup of the organization on lgrai.app | Operator | it is listed as completed | |
-| 4 | 19:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | the page says "<the server's name> is the organization's home now" | 64 to 75 s, with the checks |
+| 1 | 10:00 | Every till's session closed, its Z printed and kept | Staff | no session is open | |
+| 2 | 10:15 | **The last numbers written on paper**: last invoice, note and cash sale; for each fiscal device its last receipt and УНП | Engineer | the sheet is signed | |
+| 3 | 10:30 | A backup of the organization on lgrai.app | Operator | it is listed as completed | |
+| 4 | 10:45 | Servers page, "Move here", the checks read, "Start the move" | Admin | the page says "<the server's name> is the organization's home now" | 64 to 75 s, with the checks |
 | 5 | after 4 | **[Each till goes to the server by itself](#a-till-that-followed)**: LGR Desktop starts again and stays on its page "Overview". Nobody types a code, whatever the Servers page says. Then press "Open LGR" on it | Engineer | on every till, but one that waits for its code: "Server" is `https://<the server's address>:4443`, "Connection" is "Connected", and "Open LGR" shows the sign-in | |
 | 6 | after 5 | **[Setup finished](#setup-finished)** on the server's own page: the backup folder, a code for a till that stayed behind, "Finish setup". Look at each till, not at the page's "Tills paired with this server": that number may count tills that have not come yet | Engineer, Admin | the page says "Setup is complete." | 11 to 15 s, no code |
 | 7 | after 6 | On one till, **with the internet cable out of the router**: sign in with the local password, open a session, one sale with its receipt, its storno, close | Engineer, Staff | two receipts, and the session's Z | |
@@ -145,14 +145,14 @@ LGR Desktop stays open on every till, and the setup page open on the server.
 | 10 | after 9 | **[A backup on the server](#the-first-backup-of-the-server)**, to the drive; its file opened on the spare PC, which is then wiped | Engineer | "completed", with today's date; the spare names the organization and its counts | the backup 42 s; on the spare 104 s, from its install to the restored organization |
 
 **The three stops of the evening.** Nobody has to agree first.
-- **22:00: step 4 is not done.** Press "Abort the move". The organization stays on lgrai.app, the shop opens on
+- **13:00: step 4 is not done.** Press "Abort the move". The organization stays on lgrai.app, the shop opens on
   Monday as on any other day, and the reserve date is taken.
-- **23:00: any of steps 5 to 8 is not done**, on any till, whatever the reason. Close the tills' sessions, put the internet cable back,
+- **14:00: any of steps 5 to 8 is not done**, on any till, whatever the reason. Close the tills' sessions, put the internet cable back,
   and press "Move back to lgrai.app" on the Servers page. Do not go on looking for the cause.
 - **Step 9: any number does not agree.** The same, at once.
 
 ⚠ **A move back took 44 and 45 s in the rehearsal, and 181 s right after the line had been cut.** That is the lab's line and a server
-that answers. Promise nobody that it ends tonight all the same: the Sunday is there for it. Leave the server and the
+that answers. Promise nobody even so that it ends the same day: the Sunday is there for it. Leave the server and the
 internet on until the page says "lgrai.app is the organization's home again" and every till has gone back. The server has 30 minutes to
 stop writing, and lgrai.app 6 hours to catch up. Past either, the move back ends by itself and the shop **stays on the server**: call the
 operator.
@@ -196,7 +196,7 @@ Then look for that file on the drive, in `E:\LGRBackup\LGR\Backups\<short name>\
 | Every evening of the first week | The day's sales, receipts and Z of each till compared with the server's day; the last numbers against the paper | Admin |
 | Every morning of the first week | How far lgrai.app's copy is behind, and the night's backup | Operator |
 | Day 7 | The server's plug pulled for five minutes at a quiet hour; it comes back by itself, and nothing is missing | Engineer |
-| Day 30 | The first drive leaves the shop | Admin |
+| Day 30 | Where a second drive was chosen: the first one leaves the shop | Admin |
 
 ## 5. The way back
 
