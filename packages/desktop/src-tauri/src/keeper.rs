@@ -41,6 +41,13 @@ const TRIES: Duration = Duration::from_secs(30);
 const AGAIN: Duration = Duration::from_secs(1);
 const AGAIN_LATER: Duration = Duration::from_secs(10);
 
+/// A name that the shells and the keeper of this app share on a machine. ⚠ A test has its own, or it would meet the LGR
+/// Desktop that is open where it runs.
+fn named(what: &str) -> String {
+    let app = if cfg!(test) { format!("com.lgr.test-{}", std::process::id()) } else { APP_IDENTIFIER.to_string() };
+    format!("{app}-{what}")
+}
+
 /// What the keeper does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
@@ -392,7 +399,7 @@ pub fn words(chosen: &str, system: &str) -> Words {
 /// two through when the second comes before the first has made its window: two tills on one printer.
 pub fn alone() -> bool {
     let began = Instant::now();
-    while !win::take(&format!("{APP_IDENTIFIER}-one")) {
+    while !win::take(&named("one")) {
         // There is a window to hand over to: the plugin does it.
         if win::instance_window() || began.elapsed() >= Duration::from_secs(10) {
             return true;
@@ -403,7 +410,7 @@ pub fn alone() -> bool {
 }
 
 mod win {
-    use super::{Words, APP_IDENTIFIER, EXE};
+    use super::{named, Words, EXE};
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::BOOL;
@@ -432,11 +439,11 @@ mod win {
     }
 
     pub fn only_keeper() -> bool {
-        take(&format!("{APP_IDENTIFIER}-keeper"))
+        take(&named("keeper"))
     }
 
     fn event() -> Vec<u16> {
-        wide(&format!("{APP_IDENTIFIER}-keeper-show"))
+        wide(&named("keeper-show"))
     }
 
     /// The keeper that runs shows itself again. False: none runs.
@@ -455,12 +462,12 @@ mod win {
 
     /// A till runs, or one is starting.
     pub fn till_comes() -> bool {
-        crate::rollback::another_instance_running() || crate::rollback::named_mutex_exists(&format!("{APP_IDENTIFIER}-one"))
+        ["sim", "one"].iter().any(|n| crate::rollback::named_mutex_exists(&named(n)))
     }
 
     /// The running shell's window that takes a second start (tauri-plugin-single-instance).
     pub fn instance_window() -> bool {
-        let (class, name) = (wide(&format!("{APP_IDENTIFIER}-sic")), wide(&format!("{APP_IDENTIFIER}-siw")));
+        let (class, name) = (wide(&named("sic")), wide(&named("siw")));
         // SAFETY: both are NUL-terminated and outlive the call.
         !unsafe { FindWindowW(class.as_ptr(), name.as_ptr()) }.is_null()
     }
@@ -559,6 +566,13 @@ mod win {
     }
 
     fn dialog(words: &Words, what: u8, state: &AtomicU8) {
+        // (no window of a test on anybody's screen)
+        while cfg!(test) && state.load(Ordering::SeqCst) == what {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if cfg!(test) {
+            return;
+        }
         let (caption, title) = (wide("LGR Desktop"), wide(&words.title));
         let text = wide(if what == STUCK { &words.stuck } else { &words.text });
         let shown = Shown { what, state };
@@ -587,3 +601,5 @@ mod win {
 #[cfg(test)]
 #[path = "keeper_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub use tests::remove_soon;

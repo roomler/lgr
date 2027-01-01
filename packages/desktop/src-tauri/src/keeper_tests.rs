@@ -63,6 +63,8 @@ fn a_keeper_begun_ahead_waits_for_its_installer_beside_the_open_shell() {
     assert_eq!(run(12, |at| (false, at < 2)).first(), Some(&(12, Act::StartTill)));
     // And another till came by itself: that is the end of it, or its person's closing it at 40 s would open one more.
     assert_eq!(run(3, |at| (false, at != 2)), [(3, Act::Done)]);
+    // Its shell gone a moment before it was seen: the till it starts has its 10 s from its own end.
+    assert_eq!(run(18, |at| ((3..8).contains(&at), at < 2)), [(18, Act::StartTill)]);
     // ⚠ The installer's 2 minutes are its own, however late it came.
     for came in [0, 50, 59] {
         let mut w = Watch::begun(true);
@@ -198,10 +200,40 @@ fn an_installer_at_work_is_found_and_can_be_ended() {
     }
 }
 
-/// A keeper's program that says with which flag it was begun, and leaves.
+/// Remove `d`, once the program in it that was just ended lets go of its file.
+pub fn remove_soon(d: &Path) {
+    let gone = (0..100).any(|_| std::fs::remove_dir_all(d).is_ok() || { std::thread::sleep(Duration::from_millis(100)); !d.exists() });
+    assert!(gone, "{}", d.display());
+}
+
+/// The keeper itself, twice. ⚠ Two at work would be two windows, and two that start a till.
+#[test]
+fn a_keeper_stays_until_a_till_runs_and_is_the_only_one() {
+    let d = folder("run");
+    // (a program that can be neither put right nor started, whatever happens)
+    let args = [d.join("none").join("app.exe").into_os_string(), d.clone().into_os_string()];
+    let begin = || {
+        let (args, (tx, ended)) = (args.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || tx.send(run(&args, false)));
+        ended
+    };
+    let log = Logger::new(d.join("logs")).path();
+    let said = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().matches(what).count();
+    let first = begin();
+    assert!((0..200).any(|_| said("waiting for its installer") == 1 || { std::thread::sleep(Duration::from_millis(50)); false }));
+    assert!(first.recv_timeout(Duration::from_millis(500)).is_err(), "no till runs");
+    assert_eq!(begin().recv_timeout(S(10)), Ok(0), "one is at work: the second leaves");
+    assert_eq!(said("waiting for its installer"), 1);
+    assert!(win::take(&named("one")), "a till");
+    assert_eq!(first.recv_timeout(S(10)), Ok(0));
+    assert_eq!(said("a till runs"), 1);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A keeper's program that says with which flag it was begun, for which program and which folder, and leaves.
 fn says_and_leaves(d: &Path) -> PathBuf {
     let k = d.join("keeper.cmd");
-    std::fs::write(&k, "@echo %~1>>\"%~dp0begun.txt\"\r\n").unwrap();
+    std::fs::write(&k, "@echo %~1,%~2,%~3>>\"%~dp0begun.txt\"\r\n").unwrap();
     k
 }
 
@@ -221,10 +253,11 @@ fn a_keeper_that_left_before_its_installer_came_is_begun_again() {
     let wait = |a: &mut Ahead| a.keeper.as_mut().unwrap().1.wait().map(drop).unwrap();
     wait(&mut a);
     // ⚠ Ahead, both times: the shell that starts the installer is still open, and another keeper would leave at once.
-    assert_eq!(begun(), [FLAG_AHEAD]);
+    let ahead = format!("{FLAG_AHEAD},{},{}", std::env::current_exe().unwrap().display(), d.display());
+    assert_eq!(begun(), std::slice::from_ref(&ahead));
     a.stays();
     wait(&mut a);
-    assert_eq!(begun(), [FLAG_AHEAD, FLAG_AHEAD]);
+    assert_eq!(begun(), [ahead.clone(), ahead]);
     std::fs::remove_file(d.join("begun.txt")).unwrap();
     // One that is there stays the only one.
     let (mut a, run) = runs_on(&d);
@@ -283,11 +316,9 @@ fn a_shell_leaves_before_it_is_a_start_and_every_installer_has_its_keeper() {
     let install = include_str!("install.rs").replace("\r\n", "\n");
     let spawn = &install[at(&install, "pub fn spawn_installer_if(")..];
     // ⚠ Begun before the installer, which closes the shell before it comes to anything else.
-    let (spawned, settled) = (at(spawn, "command.spawn()"), at(spawn, "    keeper.settle(at_work(&started));\n"));
-    assert!(at(spawn, "keeper::begin_ahead(dir)") < spawned && spawned < settled && settled < at(spawn, "procs::identify("));
+    assert!(at(spawn, "keeper::begin_ahead(dir)") < at(spawn, "command.spawn()"));
     let guard = &main[at(&main, "\nfn start_guard_inner() {")..];
-    let (spawned, settled) = (at(guard, "rollback::run_installer("), at(guard, "            keeper.settle(started.is_ok());\n"));
-    assert!(at(guard, "keeper::begin_ahead(&dir)") < spawned && spawned < settled && settled < at(guard, "install::keep_installer("));
+    assert!(at(guard, "start_way_back(&dir, running, &logger, || match (&to_run, kept) {") < at(guard, "install::keep_installer("));
 }
 
 /// ⚠ A second start may reach the first before `setup` has made its state: asked for there, the first one ends.

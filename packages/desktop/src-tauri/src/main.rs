@@ -3154,6 +3154,30 @@ const EARLY_REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(12
 /// Each of its two requests' own deadline (the token, then `PUT /self`).
 const EARLY_REPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The installer of a crash loop's way back, by `start`, and what goes before it: it closes this shell before the shell comes
+/// to anything else. Where none runs, that is undone.
+fn start_way_back(dir: &std::path::Path, running: &str, logger: &logs::Logger, start: impl FnOnce() -> Result<u32, String>) -> Result<u32, String> {
+    // lgr#1752: the keeper beside it from its first moment, as `install::spawn_installer_if`.
+    #[cfg(windows)]
+    let keeper = keeper::begin_ahead(dir);
+    #[cfg(windows)]
+    if let Some(e) = keeper.missing() {
+        logger.warn(&format!("update: no keeper beside the installer ({e})"));
+    }
+    #[cfg(not(windows))]
+    let _ = logger;
+    // #1526: the version gone back to shows the app again, if it was shown when this one came.
+    let window = reopen::path_in(dir);
+    let was = reopen::hand_back(&window, running);
+    let started = start();
+    #[cfg(windows)]
+    keeper.settle(started.is_ok());
+    if started.is_err() {
+        reopen::not_handed_back(&window, was);
+    }
+    started
+}
+
 fn start_guard_inner() {
     let Some(dir) = local_data_dir_without_app() else { return };
     // ⚠ A second launch hands over to the running instance and exits in the single-instance
@@ -3226,24 +3250,11 @@ fn start_guard_inner() {
                 (Some(turn), Some(k)) => install::keep_installer_path(&turn_file, turn, &k.installer.display().to_string()),
                 _ => Ok(()),
             };
-            // lgr#1752: the keeper beside it from its first moment, as `install::spawn_installer_if`.
-            #[cfg(windows)]
-            let keeper = keeper::begin_ahead(&dir);
-            #[cfg(windows)]
-            if let Some(e) = keeper.missing() {
-                logger.warn(&format!("update: no keeper beside the installer ({e})"));
-            }
-            // #1526: the version gone back to shows the app again, if it was shown when this one came. ⚠ Before the
-            // installer, which closes this shell before it comes to anything else.
-            let window = reopen::path_in(&dir);
-            let was = reopen::hand_back(&window, running);
-            let started = match (&to_run, kept) {
+            let started = start_way_back(&dir, running, &logger, || match (&to_run, kept) {
                 (Some(k), Ok(())) => rollback::run_installer(&k.installer),
                 (Some(_), Err(e)) => Err(format!("installer_not_started: {e}")),
                 (None, _) => Err("installer_not_started: none was verified".into()),
-            };
-            #[cfg(windows)]
-            keeper.settle(started.is_ok());
+            });
             match started {
                 Ok(pid) => {
                     if let Some(turn) = &turn {
@@ -3258,7 +3269,6 @@ fn start_guard_inner() {
                     std::process::exit(0);
                 }
                 Err(e) => {
-                    reopen::not_handed_back(&window, was);
                     logger.error(&format!("update: the installer of {fallback} could not be started ({e}); the crash loop is reported instead"));
                     update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
                 }
@@ -3506,13 +3516,34 @@ mod tests {
         assert!(quit.find("\n    prepare_exit(app);").is_some_and(|n| n < closed), "after the reporter is told to stop, or it keeps 'open' again");
         assert!(body("start_turn_reporter").contains("keep_window(&handle, open);"));
         let guard = body("start_guard_inner");
-        let at = |what: &str| guard.find(what).unwrap_or_else(|| panic!("{what}"));
-        let (hand, run) = (at("let was = reopen::hand_back(&window, running);"), at("rollback::run_installer("));
-        assert!(hand < run, "the crash loop's way back: before its installer, which closes this shell");
-        let undone = at("Err(e) => {\n                    reopen::not_handed_back(&window, was);");
-        assert!(run < undone && undone < at("s.rollback_not_started("), "and not where it did not start");
-        let beside = at("                Ok(()) => {\n                    reopen::hand_back(");
+        let beside = guard.find("                Ok(()) => {\n                    reopen::hand_back(").expect("the one beside");
         assert!(guard[beside..].find("std::process::exit(0)").is_some_and(|n| n < 150), "handed back right before it exits for the one beside");
+    }
+
+    /// ⚠ All of it stands before the installer starts, which closes this shell; and none of it where it does not start.
+    #[test]
+    fn a_crash_loop_s_way_back_has_its_keeper_and_its_word_before_its_installer() {
+        let d = std::env::temp_dir().join(format!("lgr-1752-back-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let window = reopen::path_in(&d);
+        let of = |version: &str| reopen::Shown { version: version.into(), server: "https://x".into(), open: true };
+        let logger = logs::Logger::new(d.join("logs"));
+        for (answer, kept, off) in [(Err("installer_not_started: 5".to_string()), "0.1.18", true), (Ok(7), "0.1.19", false)] {
+            let _ = std::fs::remove_file(logger.path());
+            reopen::keep(&window, &of("0.1.18")).unwrap();
+            let did = start_way_back(&d, "0.1.19", &logger, || {
+                assert_eq!(reopen::read(&window), Some(of("0.1.19")));
+                assert_eq!(d.join("lgr-desktop-updating.exe").is_file(), cfg!(windows));
+                answer.clone()
+            });
+            assert_eq!((did, reopen::read(&window)), (answer, Some(of(kept))));
+            let log = std::fs::read_to_string(logger.path()).unwrap_or_default();
+            assert_eq!(log.contains("keeper: called off, no installer runs"), off && cfg!(windows), "{log}");
+        }
+        #[cfg(windows)]
+        keeper::remove_soon(&d);
+        #[cfg(not(windows))]
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

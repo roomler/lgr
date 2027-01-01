@@ -249,7 +249,7 @@ pub enum Side {
 pub struct First(OnceLock<Side>);
 
 impl First {
-    /// Whether it is `side`: nobody was before it.
+    /// Whether it is `side`: nobody was before it. ⚠ It takes the machine where nobody has it: who only looks asks `till_opened`.
     pub fn is(&self, side: Side) -> bool {
         *self.0.get_or_init(|| side) == side
     }
