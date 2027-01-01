@@ -2727,8 +2727,8 @@ fn main() {
     #[cfg(windows)]
     {
         let own: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        if own.first().is_some_and(|a| a == keeper::FLAG) {
-            std::process::exit(keeper::run(&own[1..]));
+        if let Some(flag) = own.first().filter(|a| *a == keeper::FLAG || *a == keeper::FLAG_AHEAD) {
+            std::process::exit(keeper::run(&own[1..], flag == keeper::FLAG_AHEAD));
         }
         // ⚠ Looked at again after a wait: the shell waited for may have left for its installer.
         if leaves_for_an_installer() || (keeper::alone() && leaves_for_an_installer()) {
@@ -3226,9 +3226,13 @@ fn start_guard_inner() {
                 (Some(turn), Some(k)) => install::keep_installer_path(&turn_file, turn, &k.installer.display().to_string()),
                 _ => Ok(()),
             };
-            // lgr#1752: the keeper beside it, as `install::spawn_installer_if`.
+            // lgr#1752: the keeper beside it from its first moment, as `install::spawn_installer_if`.
             #[cfg(windows)]
-            let keeper = keeper::prepare(&dir);
+            let keeper = keeper::begin_ahead(&dir);
+            #[cfg(windows)]
+            if let Some(e) = keeper.missing() {
+                logger.warn(&format!("update: no keeper beside the installer ({e})"));
+            }
             let started = match (&to_run, kept) {
                 (Some(k), Ok(())) => rollback::run_installer(&k.installer),
                 (Some(_), Err(e)) => Err(format!("installer_not_started: {e}")),
@@ -3236,10 +3240,6 @@ fn start_guard_inner() {
             };
             match started {
                 Ok(pid) => {
-                    #[cfg(windows)]
-                    if let Err(e) = keeper.and_then(|k| keeper::begin(&k, &dir, &std::env::args_os().skip(1).collect::<Vec<_>>())) {
-                        logger.warn(&format!("update: no keeper beside the installer ({e})"));
-                    }
                     if let Some(turn) = &turn {
                         if let Err(e) = install::keep_installer(&turn_file, turn, install::procs::identify(pid)) {
                             install::installer_not_kept(&|m| logger.warn(&format!("update: {m}")), turn, pid, &e);
@@ -3254,6 +3254,8 @@ fn start_guard_inner() {
                     std::process::exit(0);
                 }
                 Err(e) => {
+                    #[cfg(windows)]
+                    keeper.call_off();
                     logger.error(&format!("update: the installer of {fallback} could not be started ({e}); the crash loop is reported instead"));
                     update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
                 }

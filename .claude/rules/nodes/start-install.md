@@ -27,7 +27,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
   Tauri's passive installer (`/P`) then asks "Abort, Retry, Ignore" for good; the silent one (`/S`) skips the file and says 0. So the look comes
   before the start guard, again after a wait for another shell (`alone`), and first in `setup`. Nothing slow goes before it.
 - ⚠ **A plugin's callback may run before `setup`** (`second_start`): `try_state`, never `state`. A panic there ends the process.
-- ⚠ **Every new way to start an installer starts the keeper with it**: `prepare` before the spawn (the installer guards the file), `begin` after.
+- ⚠ **Every new way to start an installer starts the keeper BEFORE it** (`begin_ahead`; `call_off` where no installer runs after all): the
+  installer closes the shell within 0.4 s, and begun after it the keeper was missing in one of two runs. Ahead, it shows nothing until it sees the installer.
   The keeper's file never has the app's name, by which the installer closes it, and the keeper presses Retry, never Ignore.
   Always `/P`, the way back too: under `/S` nothing asks, and a file in use is skipped (22 of 22 with somebody opening the till again).
 - ⚠ **The keeper never gives up** (`Watch`): a file it cannot put right is tried again until a till runs, behind the word to the person too. A

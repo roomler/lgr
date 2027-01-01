@@ -1441,9 +1441,13 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
     if let Some(turn) = turn {
         keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| if e == crate::way_back::CALLED_OFF { e } else { format!("installer_not_started: {e}") })?;
     }
-    // lgr#1752: made before the installer has the app's file. Without one the installer runs all the same.
+    // lgr#1752: beside the installer from its first moment, which closes this shell.
     #[cfg(windows)]
-    let keeper = crate::keeper::prepare(dir);
+    let keeper = crate::keeper::begin_ahead(dir);
+    #[cfg(windows)]
+    if let Some(e) = keeper.missing() {
+        warn(&format!("no keeper beside the installer ({e})"));
+    }
     let mut command = std::process::Command::new(installer);
     #[cfg(windows)]
     {
@@ -1454,10 +1458,18 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
             command.raw_arg(arg);
         }
     }
-    let mut child = command.spawn().map_err(|e| format!("installer_not_started: {e}"))?;
-    if !mine() {
-        return Err(end_at_once(&mut child));
-    }
+    let started = command.spawn().map_err(|e| format!("installer_not_started: {e}")).and_then(|mut child| if mine() { Ok(child) } else { Err(end_at_once(&mut child)) });
+    let child = match started {
+        Ok(child) => child,
+        Err(e) => {
+            // ⚠ One that could not be ended still runs, so its keeper stays.
+            #[cfg(windows)]
+            if !e.starts_with(&format!("{TOO_LATE}:")) {
+                keeper.call_off();
+            }
+            return Err(e);
+        }
+    };
     let run = procs::identify(child.id());
     if let Some(turn) = turn {
         // The installer runs already: its id not on disk is logged once, and the file kept before
@@ -1465,10 +1477,6 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
         if let Err(e) = keep_installer(&path, turn, run.clone()) {
             installer_not_kept(warn, turn, run.pid, &e);
         }
-    }
-    #[cfg(windows)]
-    if let Err(e) = keeper.and_then(|k| crate::keeper::begin(&k, dir, &std::env::args_os().skip(1).collect::<Vec<_>>())) {
-        warn(&format!("no keeper beside the installer ({e})"));
     }
     drop(child);
     Ok(run)

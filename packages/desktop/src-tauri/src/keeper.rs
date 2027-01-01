@@ -20,8 +20,13 @@ use crate::logs::Logger;
 use crate::rollback::APP_IDENTIFIER;
 
 pub const FLAG: &str = "--update-keeper";
+/// The same, begun by the shell before the installer it is for (`begin_ahead`).
+pub const FLAG_AHEAD: &str = "--update-keeper-ahead";
 /// ⚠ Never the app's own name, by which the installer closes it.
 const EXE: &str = "lgr-desktop-updating.exe";
+/// How long the installer of a keeper begun ahead may take to be there, with the shell that starts it still open: a virus
+/// scan reads its 42 MB first.
+const COMES: Duration = Duration::from_secs(60);
 /// The longest an installer may be at work.
 const LIMIT: Duration = Duration::from_secs(120);
 /// How long after its end the till it starts may take to be there.
@@ -53,6 +58,8 @@ pub enum Act {
 /// What the keeper has seen and done, by its own clock.
 #[derive(Debug, Default)]
 pub struct Watch {
+    /// Begun ahead of its installer, which was not seen yet: the till that is open is the shell that starts it.
+    awaits: bool,
     gone: Option<Duration>,
     ended: Option<Duration>,
     started: Option<Duration>,
@@ -62,8 +69,14 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// A keeper begun before its installer.
+    pub fn ahead() -> Self {
+        Watch { awaits: true, ..Watch::default() }
+    }
+
     pub fn step(&mut self, installer: bool, till: bool, at: Duration) -> Act {
         if installer {
+            self.awaits = false;
             self.gone = None;
             return match self.ended {
                 None if at >= LIMIT => {
@@ -75,7 +88,7 @@ impl Watch {
             };
         }
         if till {
-            return Act::Done;
+            return if self.awaits && at < COMES { Act::Wait } else { Act::Done };
         }
         let gone = *self.gone.get_or_insert(at);
         match (self.started, self.failed) {
@@ -167,9 +180,39 @@ pub fn prepare(dir: &Path) -> Result<PathBuf, String> {
 
 /// Start `keeper`: for this program, in `dir`, and `own` are the arguments a till is started with again.
 pub fn begin(keeper: &Path, dir: &Path, own: &[std::ffi::OsString]) -> Result<u32, String> {
+    start(FLAG, keeper, dir, own).map(|c| c.id())
+}
+
+fn start(flag: &str, keeper: &Path, dir: &Path, own: &[std::ffi::OsString]) -> Result<std::process::Child, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let child = std::process::Command::new(keeper).arg(FLAG).arg(me).arg(dir).args(own).current_dir(dir).spawn();
-    child.map(|c| c.id()).map_err(|e| format!("the keeper did not start: {e}"))
+    let child = std::process::Command::new(keeper).arg(flag).arg(me).arg(dir).args(own).current_dir(dir).spawn();
+    child.map_err(|e| format!("the keeper did not start: {e}"))
+}
+
+/// The keeper of an installer that this shell is about to start.
+///
+/// ⚠ Before the installer, never after it: an installer with our guard closes this shell within 0.4 s of its own start, and
+/// with the keeper begun after it there was none in one of two runs (1 January 2027): nobody was told, and an
+/// installer that hung would have had nobody to end it. Without one the installer runs all the same.
+pub struct Ahead(Result<std::process::Child, String>);
+
+pub fn begin_ahead(dir: &Path) -> Ahead {
+    let own: Vec<_> = std::env::args_os().skip(1).collect();
+    Ahead(prepare(dir).and_then(|k| start(FLAG_AHEAD, &k, dir, &own)))
+}
+
+impl Ahead {
+    /// Why there is none.
+    pub fn missing(&self) -> Option<&str> {
+        self.0.as_ref().err().map(String::as_str)
+    }
+
+    /// No installer runs after all, and this till stays open: nobody is told of an update.
+    pub fn call_off(self) {
+        if let Ok(mut child) = self.0 {
+            let _ = child.kill();
+        }
+    }
 }
 
 /// The version an installer of ours installs, by its file's name (`rollback::Kept`).
@@ -218,8 +261,8 @@ pub fn leaves(dir: &Path, running: &str, installs_here: bool, log: &Logger) -> b
     true
 }
 
-/// The keeper: `args` after `FLAG`. Its exit code.
-pub fn run(args: &[std::ffi::OsString]) -> i32 {
+/// The keeper: `args` after its flag, and whether that was `FLAG_AHEAD`. Its exit code.
+pub fn run(args: &[std::ffi::OsString], ahead: bool) -> i32 {
     let [app, dir, own @ ..] = args else { return 2 };
     let (app, dir) = (PathBuf::from(app), PathBuf::from(dir));
     let log = Logger::new(dir.join("logs"));
@@ -229,12 +272,17 @@ pub fn run(args: &[std::ffi::OsString]) -> i32 {
         return 0;
     }
     let locale = std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|s| s["locale"].as_str().map(str::to_string));
-    let ui = win::Ui::open(words(locale.as_deref().unwrap_or_default(), &crate::closing::system_language()));
-    let (began, mut watch, mut pressed) = (Instant::now(), Watch::default(), Instant::now());
+    let open = || win::Ui::open(words(locale.as_deref().unwrap_or_default(), &crate::closing::system_language()));
+    // ⚠ Begun ahead, it says nothing before the installer is there: the shell may still call it off.
+    let mut ui = (!ahead).then(open);
+    let (began, mut watch, mut pressed) = (Instant::now(), if ahead { Watch::ahead() } else { Watch::default() }, Instant::now());
     let mut failure = String::new();
     log.info(&format!("keeper: an update is made; waiting for its installer {:?}", at_work(&dir)));
     loop {
         let work = at_work(&dir);
+        if !work.is_empty() && ui.is_none() {
+            ui = Some(open());
+        }
         let act = watch.step(!work.is_empty(), win::till_comes(), began.elapsed());
         match act {
             Act::Wait => {
@@ -269,11 +317,13 @@ pub fn run(args: &[std::ffi::OsString]) -> i32 {
             }
             Act::Say => {
                 log.error("keeper: no till opens; the person is told what to do, and the keeper goes on");
-                ui.say();
+                ui.get_or_insert_with(open).say();
             }
             Act::Done => {
                 log.info(&format!("keeper: a till runs, {:.1} s after the keeper began", began.elapsed().as_secs_f32()));
-                ui.close();
+                if let Some(ui) = ui {
+                    ui.close();
+                }
                 return 0;
             }
         }
