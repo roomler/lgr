@@ -1427,15 +1427,29 @@ const TOO_LATE: &str = "installer_too_late";
 
 /// An installer that started too late, ended before it does anything.
 fn end_at_once(child: &mut std::process::Child) -> String {
-    match child.kill().and_then(|()| child.wait()) {
-        Ok(_) => TOO_LATE.into(),
+    too_late(child.kill().and_then(|()| child.wait()).map(drop))
+}
+
+/// What is said of it, by what ending it came to.
+fn too_late(ended: std::io::Result<()>) -> String {
+    match ended {
+        Ok(()) => TOO_LATE.into(),
         Err(e) => format!("{TOO_LATE}: it could not be ended: {e}"),
+    }
+}
+
+/// Whether an installer is at work once its spawn came to `started`. ⚠ One that started too late and could not be ended is.
+#[cfg(windows)]
+fn at_work<T>(started: &Result<T, String>) -> bool {
+    match started {
+        Ok(_) => true,
+        Err(e) => e.starts_with(&format!("{TOO_LATE}:")),
     }
 }
 
 /// `spawn_installer`, for an installer that may run only if `mine` still says so once it has started: it is ended
 /// at once otherwise. ⚠ Asked right after the spawn, before the disk is written: an installer is never ended later,
-/// half way through.
+/// half way through. Asked before it too: a till may have opened while the keeper was made.
 pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path, warn: &dyn Fn(&str), mine: &dyn Fn() -> bool) -> Result<crate::update::InstallerRun, String> {
     let path = turn_path_of(dir);
     if let Some(turn) = turn {
@@ -1458,18 +1472,14 @@ pub fn spawn_installer_if(dir: &std::path::Path, turn: Option<&str>, installer: 
             command.raw_arg(arg);
         }
     }
-    let started = command.spawn().map_err(|e| format!("installer_not_started: {e}")).and_then(|mut child| if mine() { Ok(child) } else { Err(end_at_once(&mut child)) });
-    let child = match started {
-        Ok(child) => child,
-        Err(e) => {
-            // ⚠ One that could not be ended still runs, so its keeper stays.
-            #[cfg(windows)]
-            if !e.starts_with(&format!("{TOO_LATE}:")) {
-                keeper.call_off();
-            }
-            return Err(e);
-        }
+    let started = if mine() {
+        command.spawn().map_err(|e| format!("installer_not_started: {e}")).and_then(|mut child| if mine() { Ok(child) } else { Err(end_at_once(&mut child)) })
+    } else {
+        Err(TOO_LATE.into())
     };
+    #[cfg(windows)]
+    keeper.settle(at_work(&started));
+    let child = started?;
     let run = procs::identify(child.id());
     if let Some(turn) = turn {
         // The installer runs already: its id not on disk is logged once, and the file kept before
@@ -2309,9 +2319,30 @@ Runtime Version=14.0.0
         assert!(!run.start.is_empty(), "it runs");
         assert_eq!(end_at_once(&mut child), "installer_too_late");
         assert_ne!(procs::start_of(run.pid), Ok(Some(run.start)), "it runs no more");
-        // And it is asked right after the spawn, before anything is written of it.
-        let src = include_str!("install.rs").replace("\r\n", "\n");
-        let spawn = &src[src.find("let mut child = command.spawn()").unwrap()..];
-        assert!(spawn.lines().nth(1).unwrap().contains("if !mine() {"));
+        // (a folder that is not there: no keeper is made, and its program is not copied)
+        let none = std::env::temp_dir().join(format!("lgr-1752-none-{}", std::process::id()));
+        let spawn = |installer: &str, says: &[bool]| {
+            let asked = std::cell::Cell::new(0);
+            let mine = || {
+                asked.set(asked.get() + 1);
+                says[asked.get() - 1]
+            };
+            (spawn_installer_if(&none, None, std::path::Path::new(installer), &|_| {}, &mine).map(drop), asked.get())
+        };
+        // A till that opened while the keeper was made: nothing is started, or this one would say it could not be.
+        assert_eq!(spawn("lgr-no-such-installer.exe", &[false]), (Err("installer_too_late".into()), 1));
+        // And one that opened while the installer was.
+        assert_eq!(spawn("ping", &[true, false]), (Err("installer_too_late".into()), 2));
+        assert!(spawn("lgr-no-such-installer.exe", &[true]).0.unwrap_err().starts_with("installer_not_started: "));
+    }
+
+    /// The keeper stays for an installer that is at work, and for no other.
+    #[test]
+    #[cfg(windows)]
+    fn an_installer_that_could_not_be_ended_is_at_work() {
+        assert!(at_work(&Ok(())));
+        assert!(at_work::<()>(&Err(too_late(Err(std::io::Error::other("access denied"))))));
+        assert!(!at_work::<()>(&Err(too_late(Ok(())))), "ended");
+        assert!(!at_work::<()>(&Err("installer_not_started: none".into())));
     }
 }

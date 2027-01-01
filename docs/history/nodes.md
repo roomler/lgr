@@ -386,6 +386,10 @@ ended after 2 minutes and a till opens, or the person is told what to do.
 - **The keeper is there before the installer** (1 January 2027, the lane's row `twice`): with its guard the installer closes the shell at once,
   and in one of two runs that was before the shell had begun the keeper. The update went through, but nobody was told of it, and an installer that
   hung would have had nobody to end it. Begun ahead (`begin_ahead`) it waits for the installer beside the open shell, for a minute at most.
+- **The keeper's limits** (2 January 2027, the review of #1931): the installer's 2 minutes count from when the keeper first saw it, where one that came at
+  50 seconds had 70. An installer that took longer than a minute to start had no keeper at all: it gets another one now (`settle`). A till that opens while
+  the keeper is made has no installer started beside it, which was ended at once before. The way back of a crash loop keeps the word on the app's window
+  before its installer, which may close the shell at once, and takes it back where none started. The log says when a keeper was called off.
 - **The others, by reading.** Windows Installer (the machine-wide package) asks whoever runs it with its window, and else moves a file in use aside: the open till sells on
   with the version before until it is opened again. On macOS the app replaces itself, and a second opening shows the running one. On Linux
   the package manager replaces the file under a running program. None needed a change.

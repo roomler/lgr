@@ -3233,11 +3233,17 @@ fn start_guard_inner() {
             if let Some(e) = keeper.missing() {
                 logger.warn(&format!("update: no keeper beside the installer ({e})"));
             }
+            // #1526: the version gone back to shows the app again, if it was shown when this one came. ⚠ Before the
+            // installer, which closes this shell before it comes to anything else.
+            let window = reopen::path_in(&dir);
+            let was = reopen::hand_back(&window, running);
             let started = match (&to_run, kept) {
                 (Some(k), Ok(())) => rollback::run_installer(&k.installer),
                 (Some(_), Err(e)) => Err(format!("installer_not_started: {e}")),
                 (None, _) => Err("installer_not_started: none was verified".into()),
             };
+            #[cfg(windows)]
+            keeper.settle(started.is_ok());
             match started {
                 Ok(pid) => {
                     if let Some(turn) = &turn {
@@ -3249,13 +3255,10 @@ fn start_guard_inner() {
                         "update: the installer of {fallback} is running (pid {pid}, {}); exiting for it",
                         rollback::INSTALLER_ARGS.join(" ")
                     ));
-                    // #1526: the version gone back to shows the app again, if it was shown when this one came.
-                    reopen::hand_back(&reopen::path_in(&dir), running);
                     std::process::exit(0);
                 }
                 Err(e) => {
-                    #[cfg(windows)]
-                    keeper.call_off();
+                    reopen::not_handed_back(&window, was);
                     logger.error(&format!("update: the installer of {fallback} could not be started ({e}); the crash loop is reported instead"));
                     update::change_state_at(&state_path, |s| s.rollback_not_started(running, now));
                 }
@@ -3503,8 +3506,13 @@ mod tests {
         assert!(quit.find("\n    prepare_exit(app);").is_some_and(|n| n < closed), "after the reporter is told to stop, or it keeps 'open' again");
         assert!(body("start_turn_reporter").contains("keep_window(&handle, open);"));
         let guard = body("start_guard_inner");
-        let hand = guard.find("reopen::hand_back(").expect("the crash loop's way back");
-        assert!(guard[hand..].find("std::process::exit(0)").is_some_and(|n| n < 120), "handed back right before it exits for the installer");
+        let at = |what: &str| guard.find(what).unwrap_or_else(|| panic!("{what}"));
+        let (hand, run) = (at("let was = reopen::hand_back(&window, running);"), at("rollback::run_installer("));
+        assert!(hand < run, "the crash loop's way back: before its installer, which closes this shell");
+        let undone = at("Err(e) => {\n                    reopen::not_handed_back(&window, was);");
+        assert!(run < undone && undone < at("s.rollback_not_started("), "and not where it did not start");
+        let beside = at("                Ok(()) => {\n                    reopen::hand_back(");
+        assert!(guard[beside..].find("std::process::exit(0)").is_some_and(|n| n < 150), "handed back right before it exits for the one beside");
     }
 
     #[test]
