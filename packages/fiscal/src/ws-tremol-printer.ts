@@ -20,7 +20,7 @@ import { buildTremolFrame, parseTremolResponse, readTremolClock, tremolClock, tr
 import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
-import { assertNotStoodStill } from './device-turn.js'
+import { assertNotStoodStill, throughTill } from './device-turn.js'
 import { BridgedCommands, CommandNumbers } from './late-answers.js'
 import type { SendCommandFn } from './ws-fiscal-printer.js'
 
@@ -39,7 +39,7 @@ export class WsTremolFiscalPrinter implements IFiscalPrinter {
   private deviceId: string
 
   constructor(sendCommand: SendCommandFn, deviceId: string) {
-    this.sendCommand = sendCommand
+    this.sendCommand = throughTill(deviceId, sendCommand)
     this.commands = new BridgedCommands(
       (frame, opts) => this.sendCommand(frame, opts), new CommandNumbers(deviceId, TREMOL_NUMBERS), seq => buildTremolFrame(seq, TREMOL_CMD.STATUS), assertNotStoodStill,
     )

@@ -41,7 +41,7 @@ import { fiscalCapabilities, lineNameMaxOf, unsupportedReason } from 'fiscal/cap
 import { receiptMode } from 'services/biz/cash-register/receipt-mode'
 import { mapTaxRateToVatGroup } from 'fiscal/vat-groups'
 import { fiscalOperation } from 'fiscal/in-flight'
-import { deviceTurn, inDeviceTurn, lookingAnew, runStoodStill, whileHeld } from 'fiscal/device-turn'
+import { deviceTurn, inDeviceTurn, lookingAnew, refusedByShell, runStoodStill, whileHeld } from 'fiscal/device-turn'
 // FR-9.12: a Z a session's close owes its device goes first in each turn on it (installed on import).
 import { printOwedZOfDevice, readZEvidence, type ZEvidence } from './owed-z.js'
 import { printerForOperation } from 'fiscal/bridge-hold'
@@ -253,6 +253,8 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     async failed() {
       // #1617: it was this run that stood still, and a device marked in error refuses every sale.
       if (await runStoodStill()) return
+      // #1845: nor where the till's shell is shut for its update.
+      if (refusedByShell(fiscal.deviceId)) return
       await r.fiscalDevices.update(fiscal.deviceId, { status: 'error' } as any)
     },
     // Counted from the moment it is asked for, so a graceful stop waits for one still in the queue.

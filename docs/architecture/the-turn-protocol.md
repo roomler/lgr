@@ -1059,7 +1059,8 @@ again (#1434 mend 3).
   the device gives no part of a yes meanwhile (`no` + `receipt_open`), 2 minutes at most for a request that never ends.
   Every document that owes a receipt goes through that door: a sale, a storno, a back-office sale in a session, an invoice
   in cash or on delivery, its payment, a refund. A document that reaches its print while the question is still being asked
-  waits for the answer, 20 seconds at most, and then prints (#1845); the question's note on the record alone refused it before. What stays, with more than one API process: a till's line that DROPS
+  waits for the answer, 20 seconds at most, and then prints (#1845); the question's note on the record alone refused it before. 0.1.18 still refuses commands until it has heard that answer:
+  each is asked again within the same 20 seconds, for `till_updating` is said before anything reaches the port (`bridge.rs#relay`). What stays, with more than one API process: a till's line that DROPS
   between the two. That is enough, it need not come back anywhere: the device is then held by no process, so the one that
   the second question reaches, which knows no document on its way, gives the part itself. The print is refused at the
   device's turn, and the page says that no receipt printed (a storno, a payment or a refund does not happen).

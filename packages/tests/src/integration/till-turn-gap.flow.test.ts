@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
-import { Desktop, DesktopRollout, Invoice } from 'db/models'
+import { Desktop, DesktopRollout, FiscalDevice, Invoice } from 'db/models'
 import { leaveRequest, runInRequest } from 'db/home/request-context'
-import { DeviceUpdatingError, deviceTurn, documentOnItsWay, giveYesPart, setTurnRefusal, takeYesPartBack, ON_ITS_WAY_MS } from 'fiscal/device-turn'
+import { DeviceUpdatingError, deviceTurn, documentOnItsWay, giveYesPart, setTurnRefusal, takeYesPartBack, ASKING_WAIT_MS, ON_ITS_WAY_MS, TILL_SHUT_WORDS } from 'fiscal/device-turn'
+import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { registerPrinter } from 'fiscal/fiscal-device.service'
 import { askTurn, deviceRefusedBy, takeTurnWord, type TurnCtx } from 'services/biz/desktop/till-turn.service'
 import { confirmTurn, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { confirmAlone, takeAloneWord } from 'services/biz/desktop/till-yes-alone.service'
@@ -320,5 +322,127 @@ describe('#1845: a document past its door meets a question that nobody has answe
     expect(await print()).toBeInstanceOf(DeviceUpdatingError)
     over()
     expect([ran, performance.now() - began < 5_000]).toEqual([false, true])
+  })
+})
+
+/**
+ * #1845: LGR Desktop 0.1.18 before the printer. From the moment it SENDS its second question until it HEARS the answer it carries
+ * no command, and says so before anything reaches the port (`desktop-v0.1.18`, `bridge.rs#relay`: `begin_command`, then
+ * `answer_error(TILL_UPDATING)`). The hub's record is free sooner, by the answer's way to the till. `after`: shut from that command on.
+ */
+function shellOf018(w: TillWorld) {
+  const its = { shut: false, refused: 0, asked: 0, after: Infinity, onShut: () => {} }
+  registerPrinter(w.deviceId, new EltradeFiscalPrinter(async (frame: any) => {
+    await Bun.sleep(5)
+    if (++its.asked === its.after) { its.shut = true; its.onShut() }
+    if (its.shut) { its.refused++; throw new Error(TILL_SHUT_WORDS) }
+    return w.sim!.exchange(frame)
+  }, w.deviceId))
+  return its
+}
+const failure = (out: any) => out.json.receiptError ?? out.json.transaction?.receiptError ?? (out.status < 300 ? undefined : out.json.message)
+/** The same, read off the document: the answer to a back-office sale does not say it. */
+const onRecord = async (w: TillWorld) => (await Invoice.findOne({ orgId: w.oid, 'register.receiptError': { $exists: true } }).sort({ _id: -1 }).lean<any>())?.register.receiptError
+const statusOf = async (w: TillWorld) => (await FiscalDevice.findById(w.deviceId).lean<any>()).status
+type Shop = { name: string; w: TillWorld; till: Till; shell: ReturnType<typeof shellOf018>; go: () => Promise<any>; before: number }
+/** A shop for each path, all at once: a wait is waited once. */
+const shops = (names = Object.keys(PATHS)): Promise<Shop[]> => Promise.all(names.map(async (name) => {
+  const w = await tillWorld(app)
+  const till = await desktopOf(w)
+  const go = await PATHS[name](w)
+  return { name, w, till, shell: shellOf018(w), go, before: receipts(w) }
+}))
+/** `then` run once for each shop, as its document reads the record in the device's turn. */
+const asEachTakesItsTurn = (all: Shop[], then: (s: Shop) => Promise<unknown>) => {
+  const met = new Set<string>()
+  setTurnRefusal(async (id, ms) => {
+    const s = all.find(x => x.w.deviceId === id)
+    if (s && !met.has(id)) { met.add(id); await then(s) }
+    return refusalOfRecord(id, ms)
+  })
+}
+
+describe('#1845: the till\'s shell hears that the question is over later than the record says it', () => {
+  for (const late of [0, 40, 150, 400, 2_000]) it(`${late} ms later, on every path: one receipt each, and the printer is not marked as failed`, async () => {
+    const all = await shops()
+    const turns = new Map<string, string>()
+    for (const s of all) turns.set(s.name, (await s.till.ask()).turn)
+    const answers: Promise<void>[] = []
+    asEachTakesItsTurn(all, async (s) => {
+      s.shell.shut = true
+      let over = false
+      answers.push(s.till.confirm(turns.get(s.name)!).then(async (said) => {
+        over = true
+        expect(said).toMatchObject({ answer: 'no', reason: 'receipt_open' })
+        await Bun.sleep(late)
+        s.shell.shut = false
+      }))
+      while (!over && !(await DesktopRollout.exists({ orgId: s.w.oid, 'turn.parts.deviceIds': s.w.deviceId }))) await Bun.sleep(1)
+    })
+    const got = await Promise.all(all.map(async (s) => { const out = await s.go(); return [s.name, failure(out) ?? await onRecord(s.w), receipts(s.w) - s.before, await statusOf(s.w)] }))
+    await Promise.all(answers)
+    expect(got).toEqual(all.map(s => [s.name, undefined, 1, 'online']))
+    if (late >= 400) expect(all.every(s => s.shell.refused > 0)).toBe(true)
+  })
+
+  it('the wait ends after 20 s, in a question that never ends and at a shell that never opens: nothing prints, then or later, and the next sale does', async () => {
+    const asked = await shops()
+    const shut = await shops(['a sale in cash', 'a storno', 'a payment of an invoice'])
+    const all = [...asked, ...shut]
+    const began = new Map<Shop, number>()
+    const ends: ReturnType<typeof setTimeout>[] = []
+    asEachTakesItsTurn(all, async (s) => {
+      began.set(s, performance.now())
+      // ⚠ Each ends by itself, but long after the cap: a wait with no cap prints then, late, and is told by it.
+      if (shut.includes(s)) { s.shell.shut = true; ends.push(setTimeout(() => { s.shell.shut = false }, 2 * ASKING_WAIT_MS)); return }
+      await DesktopRollout.create({ orgId: s.w.oid, version: V, yeses: [{ name: QUESTION, desktopId: s.till.row._id, deviceIds: [s.w.deviceId], at: new Date(), until: new Date(Date.now() + 2 * ASKING_WAIT_MS) }] } as any)
+    })
+    const got = await Promise.all(all.map(async (s) => {
+      const opened = prints(s.w)
+      const out = await s.go()
+      const took = performance.now() - began.get(s)!
+      return [s.name, String(failure(out) ?? await onRecord(s.w)).includes('is updating'), took >= ASKING_WAIT_MS && took < ASKING_WAIT_MS + 2_000 ? 'in time' : took, prints(s.w) - opened, await statusOf(s.w)]
+    }))
+    expect(got).toEqual(all.map(s => [s.name, true, 'in time', 0, 'online']))
+    ends.forEach(clearTimeout)
+    await DesktopRollout.deleteMany({})
+    for (const s of all) {
+      s.shell.shut = false
+      const next = await s.w.sell(1)
+      expect([s.name, next.status, failure(next), receipts(s.w) - s.before]).toEqual([s.name, 200, undefined, 1])
+    }
+  })
+
+  it('it shuts between two commands of a receipt, with nothing on the record: the receipt goes on where it stood, whole and once', async () => {
+    const [plain] = await shops(['a sale in cash'])
+    await plain.go()
+    const whole = plain.w.sim!.executed.map(c => c.cmd)
+    for (const after of [1, 4, whole.length - 2]) {
+      const [s] = await shops(['a sale in cash'])
+      s.shell.after = after
+      s.shell.onShut = () => { setTimeout(() => { s.shell.shut = false }, 400) }
+      const out = await s.go()
+      expect([after, failure(out), s.w.sim!.executed.map(c => c.cmd), s.shell.refused > 3, await statusOf(s.w)]).toEqual([after, undefined, whole, true, 'online'])
+    }
+  })
+
+  it('a yes that was said ends the wait at once: nothing goes out under it', async () => {
+    const [s] = await shops(['a sale in cash'])
+    s.shell.after = 1
+    s.shell.onShut = () => {
+      const at = new Date()
+      void DesktopRollout.create({ orgId: s.w.oid, version: V, yeses: [{ name: QUESTION, desktopId: s.till.row._id, deviceIds: [s.w.deviceId], at, until: new Date(+at + 120_000) }] } as any)
+      setTimeout(() => { s.shell.shut = false }, 3_000)
+    }
+    const began = performance.now()
+    const out = await s.go()
+    expect([String(failure(out)).includes('is updating'), prints(s.w), performance.now() - began < 2_500]).toEqual([true, 0, true])
+  })
+
+  it('a day with no update: the record is read once in the turn, and no command is sent twice', async () => {
+    const all = await shops()
+    const reads = new Map<string, number>()
+    setTurnRefusal(async (id, ms) => { reads.set(id, (reads.get(id) ?? 0) + 1); return refusalOfRecord(id, ms) })
+    for (const s of all) { s.shell.asked = 0; const was = s.w.sim!.executed.length; await s.go(); expect([s.name, reads.get(s.w.deviceId), s.shell.asked]).toEqual([s.name, 1, s.w.sim!.executed.length - was]) }
   })
 })

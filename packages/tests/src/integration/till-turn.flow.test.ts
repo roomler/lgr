@@ -1169,14 +1169,38 @@ describe('#1540: no sale on a till whose shell may still keep its printer shut; 
     const w = await world()
     // The bridge's own answer, through the hub's handler and the driver, to a sale the door let through.
     const ws = await bridge(w, w.tillA)
-    ws.send = (s: string) => {
+    let asked = 0
+    ws.send = async (s: string) => {
       const msg = JSON.parse(s)
-      if (msg.type === 'fiscal:command') void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
+      if (msg.type !== 'fiscal:command') return
+      // #1845: the sale asks again, for a shell that has not heard yet that its question is over. A yes that was said ends that at once.
+      if (++asked === 5) {
+        const at = new Date()
+        await DesktopRollout.create({ orgId: w.orgId, version: OFFER.version, yeses: [{ name: 'said', desktopId: w.tillA.id, deviceIds: [w.deviceId], at, until: new Date(+at + 120_000) }] } as any)
+      }
+      void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
     }
     const sold = await w.sell()
     const said = JSON.stringify(sold.body)
     expect(said).toContain(TILL_SHUT_WORDS)
     expect(said).not.toContain('115200')
+    expect(asked).toBeGreaterThanOrEqual(5)
+    await handleClose(ws)
+  })
+
+  it('#1845: a shell that opens a moment later has the same command again, over its bridge, and the receipt prints once', async () => {
+    const w = await world()
+    const ws = await bridge(w, w.tillA)
+    const printer = new EltradeSimulator()
+    let asked = 0
+    ws.send = (s: string) => {
+      const msg = JSON.parse(s)
+      if (msg.type !== 'fiscal:command') return
+      if (++asked <= 4) return void handleMessage(ws, { type: 'fiscal:response:error', commandId: msg.commandId, error: 'till_updating' })
+      void printer.exchange(Buffer.from(msg.frame, 'base64')).then((answer: any) => handleMessage(ws, { type: 'fiscal:response', commandId: msg.commandId, frame: Buffer.from(answer).toString('base64') }))
+    }
+    const sold = await w.sell()
+    expect([sold.status, sold.body.receiptError, printer.executed.filter(c => c.cmd === 0x38).length]).toEqual([200, undefined, 1])
     await handleClose(ws)
   })
 

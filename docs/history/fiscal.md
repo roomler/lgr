@@ -1986,6 +1986,8 @@ It happens once in 16 million ids of a process, and with two API processes two p
 either way; which receipt was reversed first was not the one FR-23 names.
 
 - **Now** the order is the moment a receipt was made, and its id within one millisecond (`refund-budget.ts#newestFirst`), for the money and for the device.
+  Since #1845 what a refusal names follows it too: the devices of "printed on device ED2, ED1", the one to connect first at the head, and the receipt
+  whose number is missing. Both went by the ids.
 - Tests: `unit/refund-newest-first.test.ts`, and `cash-invoice-refunds.flow` with the counter set to begin again between the two payments. The test
   of a payment another run prints (`print-taken-by-another.flow`) waits until its run's own renewal of the lease has landed (`two-runs.ts#renewals`).
 
