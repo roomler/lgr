@@ -13,12 +13,14 @@ let products: any[]
 let customer: any
 let other: any
 const ARTICLES = 75
-const stamp = Date.now().toString(36).toUpperCase()
+let stamp = ''
 const today = () => new Date().toISOString().split('T')[0]
 /** A code of thirty characters. */
 const code = (i: number) => `SCAN${stamp}${String(i).padStart(26 - stamp.length, '0')}`
 
 test.beforeAll(async () => {
+  // Here, not above: a worker that gets this file a second time runs this again, and the same codes were refused.
+  stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.toUpperCase()
   api = await uxApi()
   ;[customer, other] = await Promise.all(['А', 'Б'].map(async n => (await api.post('/invoicing/contact', { type: 'customer', companyName: `E2E клиент ${n} ${stamp}` })).contact))
   products = await Promise.all(Array.from({ length: ARTICLES }, async (_, i) => (await api.post('/warehouse/product', {

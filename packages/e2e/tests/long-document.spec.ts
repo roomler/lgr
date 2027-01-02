@@ -12,10 +12,12 @@ let api: Api
 let products: any[]
 const contacts: Record<'customer' | 'supplier', any> = {} as any
 let papers = 0
-const stamp = Date.now().toString(36)
+let stamp = ''
 const today = () => new Date().toISOString().split('T')[0]
 
 test.beforeAll(async () => {
+  // Here, not above: a worker that gets this file a second time runs this again, and the same codes were refused.
+  stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`
   api = await uxApi()
   products = await Promise.all(Array.from({ length: 70 }, async (_, i) => (await api.post('/warehouse/product', {
     sku: `E2E-LD-${stamp}-${i}`, name: `E2E дълъг ${stamp} ${String(i).padStart(2, '0')}`, category: 'General', type: 'goods', unit: 'pcs', purchasePrice: 2, sellingPrice: 10 + i, taxRate: 20,

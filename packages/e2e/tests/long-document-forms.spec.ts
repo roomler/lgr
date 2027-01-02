@@ -13,12 +13,15 @@ let api: Api
 let products: any[]
 let customer: any
 let supplier: any
-const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.toUpperCase()
-const batch = String(Math.floor(Math.random() * 8e8) + 1e8) // each worker makes its own articles
+let stamp = ''
+let batch = ''
 const today = () => new Date().toISOString().split('T')[0]
 const LONG = 80
 
 test.beforeAll(async () => {
+  // Here, not above: a worker that gets this file a second time runs this again, and the same codes were refused.
+  stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.toUpperCase()
+  batch = String(Math.floor(Math.random() * 8e8) + 1e8)
   api = await uxApi()
   ;[customer, supplier] = await Promise.all(['customer', 'supplier'].map(async type => (await api.post('/invoicing/contact', { type, companyName: `E2E дълга ${type} ${stamp}` })).contact))
   products = await Promise.all(Array.from({ length: 12 }, async (_, i) => (await api.post('/warehouse/product', {
