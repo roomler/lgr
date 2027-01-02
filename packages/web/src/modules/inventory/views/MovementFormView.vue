@@ -968,9 +968,10 @@ const lineTableRef = ref<HTMLElement>()
 /** The caret to the line's quantity, what it needs next, once its article is chosen. */
 const focusQuantity = (idx: number) => focusMovementQuantity(lineTableRef.value, idx)
 
+let awaitsArticle = !isEdit.value && !!route.query.productId && !route.query.restore
 const { missed, waiting, clearMissed } = useMovementScan({
   orgUrl: () => appStore.orgUrl(), enabled: () => !readonly.value, lines: () => form.value.lines, root: () => lineTableRef.value,
-  blank: emptyLine, take: onLineProductSelected,
+  blank: emptyLine, take: onLineProductSelected, firstKept: () => awaitsArticle,
 })
 
 /**
@@ -1141,13 +1142,14 @@ function applyNewReceiptDefaults() {
  * cost the receipt uses (its purchase price), what the destination holds of it, its staged product
  * update when that switch is on, and the next blank line, with the cursor in the quantity. It
  * runs after the receipt's defaults, so the stock shown is the chosen destination's. An article
- * that cannot be read leaves the blank receipt „Нова стокова разписка" opens.
+ * that cannot be read leaves the blank receipt „Нова стокова разписка" opens. #1914: a line taken meanwhile stays.
  */
 async function prefillFromProduct(id: string) {
   try {
     const { product } = await getProduct(encodeURIComponent(id))
-    await onLineProductSelected(0, product)
-  } catch { /* the blank receipt */ }
+    const free = form.value.lines.findIndex((l, i) => !l.productId && !(productPickerOpen.value && i === productPickerRowIdx.value))
+    await onLineProductSelected(free < 0 ? form.value.lines.push(emptyLine()) - 1 : free, product)
+  } catch { /* the blank receipt */ } finally { awaitsArticle = false }
 }
 
 onMounted(async () => {

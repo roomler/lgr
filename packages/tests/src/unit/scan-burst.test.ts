@@ -92,9 +92,9 @@ describe('what the keys changed on a line', () => {
 describe('where a scanned article goes', () => {
   const blank = (): any => ({})
   const free = (l: any) => !l.productId
-  const at = (ids: string[], line: number | null, here = false) => {
+  const at = (ids: string[], line: number | null, here = false, firstKept = false) => {
     const lines: any[] = ids.map((productId) => ({ productId }))
-    const idx = lineForScan(lines, line === null ? null : lines[line], here, blank, free)
+    const idx = lineForScan(lines, line === null ? null : lines[line], here, blank, free, firstKept)
     return { idx, lines: lines.map((l) => l.productId || '') }
   }
   it('the free line it was read on, or the very line for a code read into its search', () => {
@@ -107,6 +107,13 @@ describe('where a scanned article goes', () => {
     expect(at(['a', 'b'], 0)).toEqual({ idx: 2, lines: ['a', 'b', ''] })
     expect(at(['a', ''], null)).toEqual({ idx: 1, lines: ['a', ''] })
     expect(at([], null)).toEqual({ idx: 0, lines: [''] })
+  })
+  it('the line after the first, while that one waits for the article the form was opened with (#1914), whatever the cursor is on', () => {
+    for (const [line, here] of [[0, true], [0, false], [null, false]] as const) expect(at([''], line, here, true)).toEqual({ idx: 1, lines: ['', ''] })
+    expect(at(['', 'b', ''], 0, true, true)).toEqual({ idx: 2, lines: ['', 'b', ''] })
+    // Its own article is there, or the person's: nothing waits for the line any more.
+    expect(at(['a', ''], 0, true, true)).toEqual({ idx: 0, lines: ['a', ''] })
+    expect(at(['a', ''], 0, false, true)).toEqual({ idx: 1, lines: ['a', ''] })
   })
 })
 

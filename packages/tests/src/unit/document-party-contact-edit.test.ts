@@ -36,7 +36,7 @@ function formOf(opts: { isEdit: boolean; status: string; captureBillingAddress: 
     contacts: ref<any[]>([{ _id: 'c0', companyName: 'Fixture First' }, { ...OLD }, { _id: 'c2', companyName: 'Fixture Other' }]),
     warehouses: ref([]),
     invoices: ref([]),
-    loadingContacts: ref(false),
+    loadingContacts: ref(false), sourceUnread: ref(false), reader: {}, unreadInvoice: ref(null), awaitsArticle: ref(false),
     selectedContact: computed(() => null),
     emptyLine: () => ({}),
   }

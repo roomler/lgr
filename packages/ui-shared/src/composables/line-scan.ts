@@ -189,6 +189,9 @@ export function useLineScan(opts: LineScanOptions) {
   /** A run of keys is not over: its end is told a little after `SCAN_IDLE_MS`. */
   const typing = () => !!burst && !burst.ended && performance.now() - burst.last < 2 * SCAN_IDLE_MS
 
+  /** The form does not hold its stored record yet (`EntityFormShell`): a line put on it now went with the ones the record replaced (#1914). */
+  const filling = () => !!document.querySelector('.form-record-load:disabled')
+
   function notEntered(e: KeyboardEvent) {
     e.preventDefault()
     e.stopPropagation()
@@ -238,12 +241,14 @@ export function useLineScan(opts: LineScanOptions) {
     burst ??= { ...start(at, e.timeStamp), before }
     if (at.field === 'number') burst.field = 'number'
     const { fields, changes } = burst
-    if (at.input && !fields.has(at.input)) fields.set(at.input, textOf(at.input))
-    const line = at.input && opts.lineOf(at.input)
-    if (line) changes.before(line)
     if (early) {
+      // Not entered, so there is nothing to take back: what came on that line meanwhile was emptied (#1914).
       notEntered(e)
       burst.held = true
+    } else {
+      if (at.input && !fields.has(at.input)) fields.set(at.input, textOf(at.input))
+      const line = at.input && opts.lineOf(at.input)
+      if (line) changes.before(line)
     }
     burst.typed += e.key
     burst.last = e.timeStamp
@@ -338,6 +343,8 @@ export function useLineScan(opts: LineScanOptions) {
       const [{ product, why }] = await Promise.all([answer, back])
       // With no Enter behind it, the rest of the code may still come.
       while (!entered && performance.now() - b.last <= SCAN_PAUSE_MS && !gone) await wait(20)
+      const asked = performance.now()
+      while (filling() && performance.now() - asked < LOOKUP_TIMEOUT_MS && !gone) await wait(20)
       // Nothing is put on a line under the keys of the next code.
       while (typing() && !gone) await wait(20)
       if (gone || b.off) return
@@ -419,11 +426,16 @@ export function useLineScan(opts: LineScanOptions) {
  * Where a scanned article goes among a form's lines: `line` itself (`here`, or a free line), else the first free line
  * under it, else a new one at the end: never between two lines, so the document keeps the order the codes were read in.
  * With no line: the last one, when it is free.
+ *
+ * `firstKept` (#1914): the first line waits for the article the form is opened with. A code read before that came took it, and one
+ * of the two was lost; the code's line is the next one, at once.
  */
-export function lineForScan<L extends { productId?: string }>(lines: L[], line: L | null, here: boolean, blank: () => L, free: (l: L) => boolean): number {
+export function lineForScan<L extends { productId?: string }>(lines: L[], line: L | null, here: boolean, blank: () => L, isFree: (l: L) => boolean, firstKept = false): number {
+  const kept = firstKept && lines[0] && isFree(lines[0]) ? toRaw(lines[0]) : null
+  const free = (l: L) => isFree(l) && toRaw(l) !== kept
   const at = line ? lines.findIndex((l) => toRaw(l) === toRaw(line)) : -1
   const from = at >= 0 ? at : lines.length - 1
-  if (lines[from] && ((here && at >= 0) || free(lines[from]))) return from
+  if (lines[from] && ((here && at >= 0 && toRaw(lines[from]) !== kept) || free(lines[from]))) return from
   const next = lines.findIndex((l, i) => i > from && free(l))
   return next >= 0 ? next : lines.push(blank()) - 1
 }

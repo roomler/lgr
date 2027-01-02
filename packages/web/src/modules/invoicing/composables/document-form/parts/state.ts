@@ -91,7 +91,7 @@ export function useFormState(config: DocumentTypeConfig) {
 
   const isEdit = computed(() => !!route.params.id)
   /** #1808: `load.ts#loadDocument`, which is built after the guard that asks for it. */
-  const reader = { load: async (): Promise<unknown> => undefined, keptBack: () => {} }
+  const reader = { load: async (): Promise<unknown> => undefined, keptBack: () => {}, unanswered: () => false }
 
   // ── refs / collections ──
   const formRef = ref<any>()
@@ -320,13 +320,25 @@ export function useFormState(config: DocumentTypeConfig) {
    */
   const companionNote = ref('')
 
+  /** #1898: what the form is filled from (a note's invoice, a copy's source, an article) is asked for and not on it yet. */
+  const sourceUnread = ref(false)
+  /** #1914: the article a new document is opened with is not on it yet: its first line waits for it. */
+  const awaitsArticle = ref(false)
+  /**
+   * #1915: the invoice a note asked for and has not read: its lines are not on the note. Not read, the field is empty (`party.ts`),
+   * and what is kept still names it, so that opening the entry reads it again.
+   */
+  const unreadInvoice = ref<{ id: string; number: string; failed?: boolean } | null>(null)
+
   // ── pending changes ──
-  const { markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
+  const { wasLeft, markSaved, markLoaded, tryRestore, unsaved, mayWrite, noteRead } = usePendingChanges({
     appId: 'invoicing',
     entityType: config.pendingEntityType,
     icon: config.pendingIcon,
     // #1801: the two print notes with them. They live outside `form`, and what was typed there was neither asked about nor kept.
-    getFormData: () => ({ ...form, lines: [...form.lines], printNote: printNote.value, companionNote: companionNote.value }),
+    getFormData: () => ({ ...form, relatedInvoiceId: form.relatedInvoiceId || unreadInvoice.value?.id || '', lines: [...form.lines], printNote: printNote.value, companionNote: companionNote.value }),
+    // Kept before that came, it is read when the entry is opened (`load.ts`): it held no line, and no invoice.
+    getRecord: () => (sourceUnread.value || unreadInvoice.value ? { sourceUnread: true, unreadInvoice: unreadInvoice.value?.number } : {}),
     // What tells it from another of its kind: its number, its party, its first article.
     getPreviewFields: () => [
       { label: t('invoicing.invoiceNumber'), value: invoiceNumber.value },
@@ -390,7 +402,7 @@ export function useFormState(config: DocumentTypeConfig) {
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, roundsLines, storedDocument, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
-    markSaved, markLoaded, tryRestore, rules, orgUrl,
+    sourceUnread, awaitsArticle, unreadInvoice, wasLeft, markSaved, markLoaded, tryRestore, rules, orgUrl,
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, mayWrite, noteRead, reader,
   }
 }

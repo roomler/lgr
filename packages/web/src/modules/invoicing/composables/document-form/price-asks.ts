@@ -20,6 +20,8 @@ export function usePriceAsks(lines: () => Line[]) {
   /** How many times a person gave the line its price. The line's list of prices watches it (`PriceCombobox`). */
   const given = shallowReactive(new WeakMap<object, number>())
   const questions = new WeakMap<object, number>()
+  /** How many times the line got the price it should have: from the form's own question, or from its list of prices. */
+  const right = shallowReactive(new WeakMap<object, number>())
   // #1895: no save waits for a price of a form that was left.
   let left = false
   if (getCurrentScope()) onScopeDispose(() => { left = true })
@@ -59,8 +61,21 @@ export function usePriceAsks(lines: () => Line[]) {
     next(questions, line)
   }
 
+  /** #1898: the price resolved for the line is on it. */
+  function came(line: Line) {
+    next(right, line)
+  }
+  /** From now: true once it came, whichever question it answered. One that got no answer is then no reason not to save. */
+  function cameSince(line: Line): () => boolean {
+    const at = count(right, line)
+    return () => count(right, line) > at
+  }
+  const cameTo = (line: Line) => count(right, line)
+  /** The form is still open. */
+  const here = () => !left
+
   /** That count, for the page. */
   const givenTo = (line: Line) => count(given, line)
 
-  return { gave, givenTo, since, sinceAll, question, settled }
+  return { gave, givenTo, came, cameSince, cameTo, here, since, sinceAll, question, settled }
 }

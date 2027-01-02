@@ -11,7 +11,8 @@
     "onLine": "Zeile {line}, {field}"
   },
   "linePrice": {
-    "notRun": "Nicht ausgeführt: Der Server hat für eine Zeile keinen Preis geliefert. Angezeigt wird der bisherige Preis. Prüfen Sie ihn und drücken Sie dann erneut, um damit fortzufahren."
+    "notRun": "Nicht ausgeführt: Der Server hat für eine Zeile keinen Preis geliefert. Angezeigt wird der bisherige Preis. Prüfen Sie ihn und drücken Sie dann erneut, um damit fortzufahren.",
+    "sourceNotRead": "Es wurde nichts ausgeführt: Der Server hat das Dokument oder den Artikel nicht geliefert, aus dem dieses Dokument ausgefüllt wird. Prüfen Sie die Zeilen und drücken Sie dann erneut, um mit dem Angezeigten fortzufahren."
   },
   "lineScan": {
     "unknown": "Der gescannte Code {code} wurde nicht übernommen: Er gehört zu keinem oder zu mehreren Artikeln. Suchen Sie den Artikel nach seinem Namen.",
@@ -3394,6 +3395,9 @@
     "priceUnstated": "Der Beleg nennt keinen Preis für: {items}. Die Ware wird mit ihren Durchschnittskosten bewertet, sonst mit dem Einkaufspreis des Artikels. Fehlt beides, wird sie mit 0 bewertet.",
     "keptFromNote": "Das war eine Gutschrift oder eine Lastschrift und kam aus „Ausstehende Änderungen“ als Rechnung zurück. Nichts davon sagt, welche der beiden es war. Speichern Sie es nicht als Rechnung, sondern beginnen Sie den Beleg neu aus der Rechnung, die er berichtigt.",
     "keptFromNoteOpen": "Diese Rechnung öffnen",
+    "invoiceNotRead": "Rechnung {number} konnte nicht gelesen werden und ist daher im Dokument nicht angegeben. Wählen Sie sie erneut aus oder eine andere Rechnung: Deren Zeilen werden dann übernommen.",
+    "invoiceNotReadNoNumber": "Die Rechnung konnte nicht gelesen werden und ist daher im Dokument nicht angegeben. Wählen Sie sie erneut aus oder eine andere Rechnung: Deren Zeilen werden dann übernommen.",
+    "ownLinesStay": "Zeilen, die Sie eingegeben oder geändert haben, bleiben im Dokument: {n}. Prüfen Sie sie.",
     "documentType": "Belegart",
     "docType": {
       "invoice": "Rechnung",
@@ -5329,6 +5333,7 @@
   },
   "pendingChanges": {
     "title": "Ausstehende Änderungen",
+    "notSaved": "Ihre Eingaben wurden nicht gespeichert: Sie haben die Seite verlassen, während auf den Server gewartet wurde. Sie finden sie unter „Ausstehende Änderungen“ über das Symbol in der oberen Leiste.",
     "empty": "Keine ausstehenden Änderungen",
     "clearAll": "Alle löschen",
     "clearAllConfirm": "Alle ausstehenden Änderungen entfernen?",

@@ -85,7 +85,7 @@ function formOf(opts: { isEdit: boolean; status: string; docType?: string; docPr
     contacts: ref<any[]>([{ ...OLD }, { ...NEW }]),
     warehouses: ref([]),
     invoices: ref([]),
-    loadingContacts: ref(false),
+    loadingContacts: ref(false), sourceUnread: ref(false), reader: {}, unreadInvoice: ref(null), awaitsArticle: ref(false),
     selectedContact: computed(() => null),
     emptyLine: () => ({}),
   }

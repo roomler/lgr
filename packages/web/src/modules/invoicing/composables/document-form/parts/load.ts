@@ -11,6 +11,7 @@ import { wholeDiscountOf } from 'config/document-discount'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { reportError } from 'ui-shared/composables/report-error'
+import { keptEntry } from 'ui-shared/composables/usePendingChanges'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
 import { emptyBillingAddress, type FormState, type Line } from './state'
@@ -23,13 +24,13 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, deliveryState, noteRead, reader,
+    companionNumbers, deliveryState, noteRead, reader, unreadInvoice, awaitsArticle,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
   const {
     ensureSelectedContactLoaded, ensureSelectedRelatedInvoiceLoaded, fetchContacts, fetchWarehouses, fetchInvoices,
-    followInvoiceDiscount, takeKept, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
+    readSource, followInvoiceDiscount, takeKept, prefillFromCopy, prefillFromInvoice, prefillFromProduct,
   } = party
   const { dayOf } = useOrgDay()
 
@@ -229,9 +230,40 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
   reader.load = loadDocument
   reader.keptBack = () => { takeKept(); fillKept() }
 
+  /**
+   * FR-22.24: a copy starts as its source; FR-22.21: a note opened from the invoice it corrects starts as that invoice;
+   * FR-22.47: a document opened from an article starts with it on the first line. False: it was not read.
+   */
+  async function fillFromAddress(): Promise<boolean> {
+    const { copyOf, relatedInvoiceId, productId } = route.query
+    if (copyOf) return prefillFromCopy(String(copyOf))
+    if (relatedInvoiceId && config.relatedInvoiceAutofill) return prefillFromInvoice(String(relatedInvoiceId))
+    return productId ? prefillFromProduct(String(productId)) : true
+  }
+  /** #1898: kept before that was read: it is read now, the invoice picked last where there is one (`party.ts#linesWithOwn`). */
+  async function readAgain(): Promise<boolean> {
+    if (form.relatedInvoiceId) return prefillFromInvoice(form.relatedInvoiceId)
+    const [first] = form.lines
+    if (route.query.productId && (first?.productId || first?.description?.trim())) form.lines.unshift(emptyLine()) // the article goes on the first line
+    return fillFromAddress()
+  }
+
   /** Registers the form's `onMounted`. Called once, last, by `useDocumentForm` (see the head of this file). */
   function mountForm() {
     onMounted(async () => {
+      const { copyOf, relatedInvoiceId, productId, restore } = route.query
+      const entry = keptEntry(restore)
+      const unread = !!entry?.record?.sourceUnread
+      if (isEdit.value || !(copyOf || relatedInvoiceId || productId || unread)) return void await start(false)
+      awaitsArticle.value = !!productId && !copyOf && !(relatedInvoiceId && config.relatedInvoiceAutofill) && (!entry || unread)
+      // #1898: a save waits until the form is filled from it: before that it stored a document with no lines.
+      await readSource(async () => {
+        if ((await start(unread)) === false) throw new Error('not read')
+      }, { start: true, unread: !entry || unread })
+    })
+    /** False: what a new document is made from was not read. `again`: the entry it opens was kept before that came. */
+    async function start(again: boolean): Promise<boolean | void> {
+      let read = true
       const tasks: Promise<any>[] = [fetchContacts(), fetchWarehouses()]
       if (config.showRelatedInvoice) tasks.push(fetchInvoices())
       // The switch starts on: the category column's options are loaded as the switch would load them.
@@ -241,12 +273,14 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // #1808: a stored document is read first, a kept edit of it too, which then goes over what is stored (`tryRestore`): its
       // status (#1391), what it may still do and where the two differ are the document's own.
       if (isEdit.value && !(await loadDocument())) return void tryRestore() // it waits for Retry (#1815)
+      const kept = keptEntry(route.query.restore)?.record
       if (tryRestore()) {
+        if (again && form.relatedInvoiceId) unreadInvoice.value = { id: form.relatedInvoiceId, number: String(kept?.unreadInvoice || '') }
         takeKept()
         keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
         if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does
         fillKept()
-        return
+        return again ? readAgain() : undefined
       }
       if (!isEdit.value) {
         // What a new document starts with (its defaults, the copy or the invoice it was opened from) is its clean state,
@@ -265,18 +299,11 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
           // FR-22.26: how this user last paid a document of this type.
           const method = rememberedPaymentMethod()
           if (method !== null) form.paymentMethod = method
-          // FR-22.24: a copy starts as its source; FR-22.21: a note opened from the invoice it
-          // corrects starts as that invoice; FR-22.47: a document opened from an article starts with
-          // it on the first line.
-          const copyOf = String(route.query.copyOf || '')
-          const relatedId = String(route.query.relatedInvoiceId || '')
-          const productId = String(route.query.productId || '')
-          if (copyOf) await prefillFromCopy(copyOf)
-          else if (relatedId && config.relatedInvoiceAutofill) await prefillFromInvoice(relatedId)
-          else if (productId) await prefillFromProduct(productId)
+          read = await fillFromAddress()
         })
+        return read
       }
-    })
+    }
   }
 
   return { applyImportedDocument, loadDocument, mountForm, keptFromNote }

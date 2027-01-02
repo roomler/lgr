@@ -92,6 +92,8 @@ const props = withDefaults(defineProps<{
   typed?: boolean
   /** How many times a person gave the line its price or its article: another count takes away a text that is no price. */
   given?: number
+  /** How many times the line got the price it should have, here or by the form's own question (#1898). */
+  came?: number
 }>(), {
   currency: 'EUR',
   quantity: 1,
@@ -109,6 +111,8 @@ const emit = defineEmits<{
    * `update:modelValue` cannot say so: a resolved price arrives by it too.
    */
   'chosen': []
+  /** The resolved price is on the line. */
+  'resolved': []
 }>()
 
 const { t, locale } = useI18n()
@@ -182,9 +186,11 @@ const lookup = latestOnly((signal, orgUrl: string, productId: string, contactId:
 
 /** Which question a save waits for (#1895): the latest, and none once the person gave the price or the line is gone. */
 let question = 0
-function loadOptions(): Promise<void> {
-  const mine = ++question
-  return priceAsked(readOptions, () => mine === question && !!props.autoApplyResolved)
+/** `look`: the person opens the price to see the others. The line's price is no question then, so no answer holds no save (#1898). */
+function loadOptions(look = false): Promise<void> {
+  const mine = look ? question : ++question
+  const came = props.came
+  return priceAsked(readOptions, () => mine === question && !!props.autoApplyResolved, { stands: () => look || props.came !== came })
 }
 async function readOptions() {
   if (!props.productId) {
@@ -268,6 +274,7 @@ function autoSelectResolved() {
   if (!resolved) return
 
   const chain = buildExplanationChain(resolved)
+  emit('resolved')
 
   if (props.modelValue === resolved.price) {
     // Price is already correct — just ensure the explanation chain is set
@@ -367,7 +374,8 @@ function onFocused(focused: boolean) {
   if (!focused) keepTyped()
   if (!focused || opened.value) return
   opened.value = true
-  if (!options.value.length || !resolvedKey.value) void loadOptions()
+  // The first question is on its way still: its answer is this one's.
+  if (!loading.value && (!options.value.length || !resolvedKey.value)) void loadOptions(true)
 }
 /**
  * #1892: the price typed is the one the line already shows. The combobox takes no notice of it, so nothing said the

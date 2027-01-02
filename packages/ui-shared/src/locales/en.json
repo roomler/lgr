@@ -11,7 +11,8 @@
     "onLine": "Line {line}, {field}"
   },
   "linePrice": {
-    "notRun": "Nothing was done: the server gave no price for a line. The page shows the price from before. Check it, then press again to go on with it."
+    "notRun": "Nothing was done: the server gave no price for a line. The page shows the price from before. Check it, then press again to go on with it.",
+    "sourceNotRead": "Nothing was done: the server did not give the document or the article this one is filled from. Check the lines, then press again to go on with what the page shows."
   },
   "lineScan": {
     "unknown": "Scanned code {code} is not on the lines: it names no article, or more than one. Search for the article by its name.",
@@ -2488,6 +2489,9 @@
     "priceUnstated": "The document states no price for: {items}. The goods will come in at their average cost, or at the article's purchase price if they have none. With neither, they will come in at a cost of 0.",
     "keptFromNote": "This was a credit or a debit note, and Pending Changes brought it back as an invoice. Nothing kept says which of the two it was, so do not save it as an invoice: start the note again from the invoice it corrects.",
     "keptFromNoteOpen": "Open that invoice",
+    "invoiceNotRead": "Invoice {number} could not be read, so this document does not name it. Choose it again, or another invoice: its lines come with it.",
+    "invoiceNotReadNoNumber": "The invoice could not be read, so this document does not name it. Choose it again, or another invoice: its lines come with it.",
+    "ownLinesStay": "Lines you entered or changed stay on the document: {n}. Check them.",
     "documentType": "Document Type",
     "docType": {
       "invoice": "Invoice",
@@ -5329,6 +5333,7 @@
   },
   "pendingChanges": {
     "title": "Pending Changes",
+    "notSaved": "What you entered was not saved: you left the page while it waited for the server. It is under \"Pending Changes\", the icon in the top bar.",
     "empty": "No pending changes",
     "clearAll": "Clear All",
     "clearAllConfirm": "Remove all pending changes?",
