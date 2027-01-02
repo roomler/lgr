@@ -88,6 +88,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import { columnsWidth, fitColumns } from '../../composables/order-tree/columns'
 import type { TreeColumn, TreeNode } from '../../composables/order-tree/types'
 import {
@@ -110,6 +111,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 
 /** The user's changes to what is open; a node without one is open when its data says so. */
 const state = ref<OpenState>({})
@@ -175,11 +177,20 @@ function toggleLabel(node: TreeNode, open: boolean): string {
 }
 
 // ── state ──
+/** What is open from now on. A row whose field holds a text that is no figure stays: folded, the text went and the 3 of „3,,50" was saved (#1882). */
+function show(next: OpenState) {
+  const stay = new Set(visibleRows(props.nodes, next).map((r) => r.node.id))
+  const goes = (root: HTMLElement) => {
+    const row = root.closest<HTMLElement>('tr[data-node-id]')
+    return !!row && tableRef.value.$el.contains(row) && !stay.has(row.dataset.nodeId!)
+  }
+  if (figuresRead(goes)) state.value = next
+}
 function toggle(node: TreeNode) {
-  state.value = toggled(state.value, node)
+  show(toggled(state.value, node))
 }
 function setOpen(id: string, open: boolean) {
-  state.value = setOpenRow(state.value, id, open)
+  show(setOpenRow(state.value, id, open))
 }
 function isOpen(id: string): boolean {
   const n = lookup.value.nodes.get(id)
@@ -189,7 +200,7 @@ function expandAll() {
   state.value = expandAllRows(state.value, props.nodes)
 }
 function collapseAll() {
-  state.value = collapseAllRows(state.value, props.nodes)
+  show(collapseAllRows(state.value, props.nodes))
 }
 
 /** Open the way to a row, scroll it into view and mark it for a moment (a link that names it). */

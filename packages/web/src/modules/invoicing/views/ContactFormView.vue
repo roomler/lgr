@@ -107,10 +107,10 @@
                 <v-text-field v-model="form.representative" :label="$t('invoicing.representative')" :rules="[rules.representative]" data-testid="contact-representative" />
               </v-col>
               <v-col cols="12" md="4">
-                <v-text-field
-                  v-model.number="form.paymentTermsDays"
+                <DecimalField
+                  v-model="form.paymentTermsDays"
                   :label="$t('invoicing.paymentTerms')"
-                  type="number"
+                  blank
                   :suffix="$t('invoicing.days')"
                 />
               </v-col>
@@ -203,6 +203,7 @@ import { buildContactPayload, isValidOptionalEmail } from 'ui-shared/composables
 import { cleanContactAliases, contactAliasesFit, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
 import { representativeMoveOf } from 'config/contact-representative'
 import { MAX_REPRESENTATIVE_LENGTH } from 'config/party-identity'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const { t, te } = useI18n()
 const route = useRoute()

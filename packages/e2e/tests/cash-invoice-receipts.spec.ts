@@ -198,7 +198,7 @@ test.describe('FR-23 — a receipt for a payment on an invoice', () => {
 
     // The rest, by card: the dialog opens on what is still due.
     await page.getByRole('button', { name: 'Record Payment' }).first().click()
-    await expect(dialog.getByLabel('Amount')).toHaveValue(String(cents(total - first)))
+    await expect(dialog.getByLabel('Amount')).toHaveValue(cents(total - first).toFixed(2))
     await openSelect(dialog, /Payment Method/i)
     await page.getByRole('option', { name: 'Card', exact: true }).click()
     answer = paying(page)

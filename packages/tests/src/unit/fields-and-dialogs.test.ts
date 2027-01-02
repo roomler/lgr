@@ -8,16 +8,66 @@ import { answerConfirm, askConfirm, confirmState } from 'ui-shared/composables/c
  *
  * - UI source calls no `confirm`, `alert` or `prompt` of the browser: their „OK" / „Отказ" both read as cancelling, and
  *   they speak the browser's language, not the session's.
- * - The raw `type="number"` inputs only get fewer: a new one is a `DecimalField` (the ceiling is lowered as forms move).
+ * - No raw `type="number"` input: a figure is a `DecimalField` (#1882; 92 raw ones when FR-31 counted them).
+ * - What saves a `DecimalField` asks first whether every figure is one.
  * - The four daily grids type their quantities, prices and discounts into `DecimalField`s.
  */
 
 const PACKAGES = resolve(import.meta.dir, '../../..')
-/**
- * Raw number inputs in UI source after FR-31 B2 (92 when the audit counted them). Lower it as forms move; never raise.
- * 73 since the last prices moved to `DecimalField` (owner, 2026-12-07: a price shows four decimals on every screen).
- */
-const RAW_NUMBER_INPUTS_CEILING = 73
+/** Forms whose figures are a parent's to ask about: the parent that saves them, by a gate of its own. */
+const ASKED_BY_THE_PARENT: Record<string, string> = {
+  'ui-shared/src/components/CurrencyInput.vue': 'web/src/modules/payroll/views/payroll/EmployeeFormView.vue',
+  'ui-shared/src/components/GRProductUpdateCell.vue': 'web/src/modules/inventory/views/MovementFormView.vue',
+  'ui-shared/src/components/cash-register/RegisterTerminal.vue': 'web/src/modules/invoicing/pos/views/PosTerminalView.vue',
+  'ui-shared/src/components/product-form/ProductFormTabs.vue': 'ui-shared/src/components/product-form/NewProductDialog.vue',
+  'web/src/modules/accounting/components/JournalDocumentCard.vue': 'web/src/modules/accounting/views/accounting/JournalEntryFormView.vue',
+  'web/src/modules/inventory/components/MovementCostField.vue': 'web/src/modules/inventory/views/MovementFormView.vue',
+  'web/src/modules/invoicing/components/deliveries/DeliveryLinesEditor.vue': 'web/src/modules/invoicing/components/deliveries/DeliveryCreateDialog.vue',
+  'web/src/modules/invoicing/components/document-form/CashSaleTerminal.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+  'web/src/modules/invoicing/components/document-form/DocumentLineTable.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+  'web/src/modules/invoicing/components/document-form/DocumentTotalsCard.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+  'web/src/modules/invoicing/components/document-form/DocumentUpperSection.vue': 'web/src/modules/invoicing/components/document-form/DocumentForm.vue',
+}
+/** A filter of a list: nothing is saved by it. */
+const SAVES_NOTHING = ['ui-shared/src/components/product-list/ProductFilterBar.vue']
+/** A write of a form with figures that sends none of them. */
+const SENDS_NO_FIGURE: Record<string, string[]> = {
+  // The preview of what would be ordered: a read, by POST.
+  'ui-shared/src/components/product-list/OrderFromProductsDialog.vue': ['open'],
+  'web/src/modules/accounting/views/accounting/ReconciliationView.vue': ['importFile', 'matchSelected', 'unmatch'],
+  'web/src/modules/portal/views/settings/LastNumbersCard.vue': ['lock'],
+  'web/src/modules/portal/views/settings/OrganizationView.vue': ['sendTestDigest'],
+}
+/** What asks in each form that asks for itself: one gone is seen here, and one that is new. */
+const ASKING = [
+  'StockTransferDialog: confirmTransfers',
+  'StornoDialog: submit',
+  'OrderFromProductsDialog: submit',
+  'GroupCostsView: save',
+  'JournalEntriesView: save, saveAndPost',
+  'ReconciliationView: addLine, completeReconciliation',
+  'ProductSuppliersTab: save',
+  'CashSaleInvoiceDialog: submit',
+  'RecordPaymentDialog: save',
+  'ReservationCreateDialog: submit',
+  'ReservationQuantityDialog: save',
+  'ReservationReleaseDialog: release',
+  'ClientChangeDialog: (template)',
+  'ShortageDialogs: reserveFromStock, reserveFromOrder, preempt, submitGenerate',
+  'CloseSessionDialog: submit',
+  'PosDeviceDetailView: (template)',
+  'PosSessionsView: printDeviceReport',
+  'PosTerminalView: doOpenSession, completeSale',
+  'InternalOrderFormView: onSave',
+  'OrderFormView: onSave',
+  'EmployeeFormView: save',
+  'EmployeesView: save',
+  'InvitesView: handleCreate',
+  'LastNumbersCard: saveLastNumbers',
+  'LinkedInviteDialog: send',
+  'OrganizationView: save',
+]
+const asks = (text: string) => /<EntityFormShell|useAfterScans\(|figuresRead\(\)/.test(text)
 
 function* sources(dir: string, ext: RegExp): Generator<string> {
   for (const name of readdirSync(dir)) {
@@ -75,12 +125,43 @@ describe('no browser dialogs (FR-31.17)', () => {
   })
 })
 
+/** The functions of a component, each: does it ask whether the figures are read, and does it send anything to the server. */
+function savesOf(text: string) {
+  const script = text.match(/<script setup[^>]*>([\s\S]*?)<\/script>/)?.[1].replace(/\r/g, '') ?? ''
+  const asksHere = /\b(?:figuresRead|apartRead)\(\)/g
+  const functions = [...script.matchAll(/^(?:async )?function (\w+)[^\n]*\n[\s\S]*?^\}/gm)].map(([body, name]) => ({
+    name, asks: new RegExp(asksHere).test(body), writes: /\bhttpClient\.(post|put|patch)\b/.test(body),
+  }))
+  return { inTemplate: (text.slice(0, text.indexOf('<script setup')).match(asksHere) ?? []).length, functions }
+}
+
 describe('decimal fields (FR-31.16)', () => {
-  it('raw number inputs only get fewer', () => {
-    const count = uiFiles(/\.vue$/)
-      .filter(f => f.rel !== 'ui-shared/src/components/DecimalField.vue')
-      .reduce((n, f) => n + (f.text.match(/type="number"/g)?.length ?? 0), 0)
-    expect(count).toBeLessThanOrEqual(RAW_NUMBER_INPUTS_CEILING)
+  it('no raw number input, on any page', () => {
+    const raw = uiFiles(/\.vue$/).filter(f => /<v-text-field\b(?:"[^"]*"|[^">])*\stype="number"/.test(f.text)).map(f => f.rel)
+    expect(raw).toEqual([])
+  })
+
+  it('a form with a figure does not act over a text that is none', () => {
+    const files = uiFiles(/\.vue$/)
+    const text = (rel: string) => files.find(f => f.rel === rel)?.text ?? ''
+    const typed = files.filter(f => /<(DecimalField|CurrencyInput)\b/.test(f.text)).map(f => f.rel)
+    expect(typed.length).toBeGreaterThan(40)
+    expect(typed.filter(rel => !asks(text(rel)) && !SAVES_NOTHING.includes(rel) && !asks(text(ASKED_BY_THE_PARENT[rel] ?? '')))).toEqual([])
+  })
+
+  // Per save, not per file: a reconciliation is completed by one function and a line of it added by another (#1882).
+  it('each save of such a form asks, and one that sends a figure is not left out', () => {
+    const asking: string[] = []
+    const silent: string[] = []
+    for (const f of uiFiles(/\.vue$/).filter(f => /<(DecimalField|CurrencyInput|PriceCombobox|TaxRateCombobox)\b/.test(f.text))) {
+      const { inTemplate, functions } = savesOf(f.text)
+      const names = [...Array(inTemplate).fill('(template)'), ...functions.filter(fn => fn.asks).map(fn => fn.name)]
+      if (names.length) asking.push(`${f.rel.match(/(\w+)\.vue$/)![1]}: ${names.join(', ')}`)
+      if (/<EntityFormShell/.test(f.text)) continue
+      silent.push(...functions.filter(fn => fn.writes && !fn.asks && !SENDS_NO_FIGURE[f.rel]?.includes(fn.name)).map(fn => `${f.rel}: ${fn.name}`))
+    }
+    expect(silent).toEqual([])
+    expect(asking.sort()).toEqual([...ASKING].sort())
   })
 
   it('the four daily grids type quantities, prices and discounts into DecimalFields', () => {

@@ -282,7 +282,7 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
 
     await notice.getByTestId('receipt-retry').click()
     const dialog = page.getByRole('dialog').filter({ hasText: 'Refund' })
-    await expect(dialog.getByLabel('Amount')).toHaveValue(String(note.total))
+    await expect(dialog.getByLabel('Amount')).toHaveValue(Number(note.total).toFixed(2))
     const answer = paying(page)
     await dialog.getByTestId('payment-save').click()
     expect((await answer).status()).toBe(200)

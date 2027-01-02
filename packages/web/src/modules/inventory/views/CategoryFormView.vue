@@ -22,7 +22,7 @@
           <v-text-field v-model="form.color" :label="$t('warehouse.categoryColor')" placeholder="#FF5733" density="compact" />
         </v-col>
         <v-col cols="12" md="4">
-          <v-text-field v-model.number="form.sortOrder" :label="$t('warehouse.sortOrder')" type="number" density="compact" />
+          <DecimalField v-model="form.sortOrder" :label="$t('warehouse.sortOrder')" blank density="compact" />
         </v-col>
       </v-row>
       <!-- #1805: the way back for a deleted one, whose name nothing else may take. The list's Delete is the way out. -->
@@ -48,6 +48,7 @@ import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const route = useRoute()
 const router = useRouter()

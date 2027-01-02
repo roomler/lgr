@@ -5,9 +5,9 @@
       <v-card-text>
         <div v-if="subtitle" class="text-body-2 text-medium-emphasis mb-3">{{ subtitle }}</div>
         <v-alert v-if="error" type="error" variant="tonal" density="compact" class="mb-3" role="alert">{{ error }}</v-alert>
-        <v-text-field
-          v-model.number="quantity"
-          type="number"
+        <DecimalField
+          v-model="quantity"
+          blank
           :min="floor"
           :label="$t('invoicing.qty')"
           :hint="floor > 0 ? $t('invoicing.reservations.minQuantity', { min: floor }) : ''"
@@ -34,6 +34,8 @@ import { useI18n } from 'vue-i18n'
 import { updateReservation } from '../api/reservations'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { reservationErrorMessage } from '../composables/reservation-errors'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * #203: change a reservation's quantity in place (`POST /invoicing/reservations/:id/update`). A raise
@@ -44,6 +46,7 @@ const props = defineProps<{ modelValue: boolean; reservation: any | null; subtit
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [reservation: any] }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const { showSuccess } = useSnackbar()
 
 const quantity = ref(0)
@@ -58,6 +61,7 @@ watch(() => props.modelValue, (open) => {
 })
 
 async function save() {
+  if (!figuresRead()) return
   saving.value = true
   error.value = ''
   try {

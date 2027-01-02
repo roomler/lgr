@@ -192,9 +192,10 @@
                   </td>
                   <td class="text-end">{{ fmt(expected[m]) }}</td>
                   <td class="text-end">
-                    <v-text-field
-                      v-model.number="counted[m]"
-                      type="number"
+                    <DecimalField
+                      v-model="counted[m]" :aria-label="$t(`pos.close.method.${m}`)"
+                      :decimals="2"
+                      blank
                       density="compact"
                       hide-details
                       variant="outlined"
@@ -285,6 +286,8 @@ import { otherDevicesOwing, type OtherDevice } from 'ui-shared/cash-register/oth
 import { useAppStore } from '../../store/app.store'
 import UnsentSales from './UnsentSales.vue'
 import SessionReportCard, { type SessionReportData } from './SessionReportCard.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * FR-9.9/9.10 (#18) — the end-of-day close, modeled on the legacy PlusMinus screen: one row
@@ -317,6 +320,7 @@ const METHOD_ICON: Record<string, string> = {
 }
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const { showSuccess, showError } = useSnackbar()
 const appStore = useAppStore()
 
@@ -432,6 +436,7 @@ async function loadPreview() {
 const attempt = createIdempotentAction()
 
 async function submit() {
+  if (!figuresRead()) return
   submitting.value = true
   result.value = null
   try {

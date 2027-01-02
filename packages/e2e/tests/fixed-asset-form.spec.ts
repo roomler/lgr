@@ -65,7 +65,7 @@ test.describe('Fixed asset form', () => {
     await openSelect(form, /^tax category$/i)
     await page.getByRole('option', { name: /^II\s/ }).click()
     await expect(form.getByLabel(/^tax depreciation rate$/i)).toHaveValue('30')
-    await expect(form.getByLabel(/^tax value$/i)).toHaveValue('1200')
+    await expect(form.getByLabel(/^tax value$/i)).toHaveValue('1200.00')
     await form.getByLabel(/^put into service$/i).fill('2026-02-01')
 
     const response = await saveAndWait(page, 'POST')

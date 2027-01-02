@@ -52,10 +52,11 @@
             />
           </v-col>
           <v-col cols="12" md="3">
-            <v-text-field
-              v-model.number="statementBalance"
+            <DecimalField
+              v-model="statementBalance"
               :label="$t('accounting.statementBalance')"
-              type="number"
+              :decimals="2"
+              blank
             />
           </v-col>
           <v-col cols="12" md="2" class="d-flex align-center">
@@ -198,12 +199,13 @@
         <v-card-text>
           <v-text-field v-model="line.date" :label="$t('accounting.reconciliationUi.lineDate')" type="date" density="compact" />
           <v-text-field v-model="line.description" :label="$t('accounting.reconciliationUi.lineDescription')" density="compact" />
-          <v-text-field
-            v-model.number="line.amount"
+          <DecimalField
+            v-model="line.amount"
             :label="$t('accounting.reconciliationUi.lineAmount')"
             :hint="$t('accounting.reconciliationUi.lineAmountHint')"
             persistent-hint
-            type="number"
+            :decimals="2"
+            blank
             density="compact"
           />
           <v-text-field v-model="line.bankReference" :label="$t('accounting.reconciliationUi.lineReference')" density="compact" class="mt-2" />
@@ -230,6 +232,8 @@ import { useAccountingStore } from '../../store/accounting.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 interface RecTxn {
   _id: string
@@ -243,6 +247,7 @@ interface RecTxn {
 }
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const store = useAccountingStore()
 const { showSuccess, showError } = useSnackbar()
@@ -334,6 +339,7 @@ function openLineDialog() {
 }
 
 async function addLine() {
+  if (!figuresRead()) return
   saving.value = true
   try {
     await httpClient.post(`${url()}/lines`, {
@@ -382,6 +388,7 @@ async function unmatch(txn: RecTxn) {
 }
 
 async function completeReconciliation() {
+  if (!figuresRead()) return
   try {
     await httpClient.post(`${url()}/complete`, {
       bankAccountId: selectedBankAccount.value,

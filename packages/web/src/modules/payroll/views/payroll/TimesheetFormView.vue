@@ -30,10 +30,10 @@
       <v-text-field v-model="form.date" :label="$t('common.date')" type="date" density="compact" class="mb-2" />
       <v-row>
         <v-col cols="12" md="6">
-          <v-text-field v-model.number="form.hoursWorked" :label="$t('payroll.hoursWorked')" type="number" step="0.5" min="0" max="24" density="compact" />
+          <DecimalField v-model="form.hoursWorked" :label="$t('payroll.hoursWorked')" blank min="0" max="24" density="compact" />
         </v-col>
         <v-col cols="12" md="6">
-          <v-text-field v-model.number="form.overtimeHours" :label="$t('payroll.overtime')" type="number" step="0.5" min="0" max="24" density="compact" />
+          <DecimalField v-model="form.overtimeHours" :label="$t('payroll.overtime')" blank min="0" max="24" density="compact" />
         </v-col>
       </v-row>
       <!-- #675: the model's own values (`timesheet.model.ts`): lower case, and no draft. -->
@@ -60,6 +60,7 @@ import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { latestOnly } from 'ui-shared/composables/latest-only'
 import EntityFormShell from 'ui-shared/components/EntityFormShell'
 import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const route = useRoute()
 const router = useRouter()

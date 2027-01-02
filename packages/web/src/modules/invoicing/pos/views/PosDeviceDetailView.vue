@@ -88,7 +88,7 @@
               />
             </v-col>
             <v-col cols="12" md="2">
-              <v-text-field v-model.number="device.tcpPort" :label="t('pos.device.port')" type="number" density="compact" />
+              <DecimalField v-model="device.tcpPort" :label="t('pos.device.port')" blank density="compact" />
             </v-col>
           </v-row>
         </v-tabs-window-item>
@@ -270,11 +270,11 @@
 
             <!-- Fiscal Memory Report by Number -->
             <v-col v-if="runs" cols="12" md="6" lg="4">
-              <v-card variant="outlined" data-testid="report-fmReportByNumber">
+              <v-card variant="outlined" data-testid="report-fmReportByNumber" data-figures-apart>
                 <v-card-title class="text-subtitle-1">{{ t('pos.device.reports.fmByNumber') }}</v-card-title>
                 <v-card-text>
-                  <v-text-field v-model.number="reportParams.fmStartNumber" :label="t('pos.device.reports.startNumber')" type="number" :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
-                  <v-text-field v-model.number="reportParams.fmEndNumber" :label="t('pos.device.reports.endNumber')" type="number" :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
+                  <DecimalField v-model="reportParams.fmStartNumber" :label="t('pos.device.reports.startNumber')" blank :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
+                  <DecimalField v-model="reportParams.fmEndNumber" :label="t('pos.device.reports.endNumber')" blank :disabled="!has('fmReportByNumber')" density="compact" hide-details class="mb-2" />
                   <v-switch v-model="reportParams.fmNumberDetailed" :label="t('pos.deviceReport.detailed')" :disabled="!has('fmReportByNumber')" density="compact" hide-details color="primary" />
                   <p v-if="!has('fmReportByNumber')" class="text-caption text-medium-emphasis mt-2" data-testid="why-fmReportByNumber">
                     <v-icon icon="mdi-information-outline" size="small" class="mr-1" />{{ why('fmReportByNumber') }}
@@ -282,7 +282,7 @@
                 </v-card-text>
                 <v-card-actions>
                   <v-spacer />
-                  <v-btn color="primary" :disabled="!has('fmReportByNumber')" :loading="reportLoading.fmReportNumber" @click="printFmReportByNumber">{{ t('common.print') }}</v-btn>
+                  <v-btn color="primary" :disabled="!has('fmReportByNumber')" :loading="reportLoading.fmReportNumber" @click="apartRead() && printFmReportByNumber()">{{ t('common.print') }}</v-btn>
                 </v-card-actions>
               </v-card>
             </v-col>
@@ -443,8 +443,11 @@ import { grantOfViewer, runsDevices } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
 import { zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { clockOffsetKind, formatClockStep, type ClockHeld } from 'config/fiscal-clock'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const { t, te } = useI18n()
+const { apartRead } = useFigures()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()

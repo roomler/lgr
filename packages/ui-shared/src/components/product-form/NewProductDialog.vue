@@ -30,7 +30,7 @@
       <v-card-text>
         <v-defaults-provider :defaults="FIELD_DEFAULTS">
           <v-form ref="formRef" @submit.prevent="create">
-            <ProductFormTabs ref="tabsRef" :pf="pf" :tab="tab" :category-hint="categoryHint" />
+            <ProductFormTabs ref="tabsRef" :pf="pf" v-model:tab="tab" :category-hint="categoryHint" />
           </v-form>
         </v-defaults-provider>
       </v-card-text>

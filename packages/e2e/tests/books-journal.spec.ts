@@ -56,7 +56,7 @@ test('an imported entry shows its document header, as booked, and refuses an edi
   await expect(number).toBeDisabled()
   await expect(card.getByRole('combobox', { name: /^register type$/i })).toHaveValue('01 · Invoice')
   await expect(card.getByRole('combobox', { name: /^paid by$/i })).toHaveValue('Bank')
-  await expect(card.getByLabel(/^paid$/i)).toHaveValue(String(PART_PAID_INVOICE.paid))
+  await expect(card.getByLabel(/^paid$/i)).toHaveValue(PART_PAID_INVOICE.paid.toFixed(2))
   await expect(card.getByLabel(/^partner$/i)).toHaveValue(CUSTOMER.name)
   // The total, and what of it is still open.
   await expect(card).toContainText(`${PART_PAID_INVOICE.total.toFixed(2)}`)
