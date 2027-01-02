@@ -589,6 +589,19 @@ fn an_installer_that_cannot_be_started_opens_the_till() {
     assert_eq!(concluded(first, SHORT, start, |_| {}).0, "Opens(\"installer_not_started\") open");
 }
 
+/// ⚠ It has the machine from its own start on: a till that opened beside it would be closed by it, or be a second one.
+#[test]
+fn an_installer_that_was_started_keeps_the_till_shut_whatever_comes_after() {
+    let first = Arc::new(First::default());
+    let mine = first.clone();
+    let start = move || {
+        let spawn = || std::process::Command::new(std::env::current_exe()?).arg("--list").stdout(std::process::Stdio::null()).spawn();
+        crate::install::spawn_for(Some(&mine), spawn).unwrap().wait().unwrap();
+        panic!("the disk")
+    };
+    assert_eq!(concluded(first, SHORT, start, |_| {}).0, "leave");
+}
+
 /// A virus scan holds the installer's file, so that its start comes back only after the whole start's bound.
 #[test]
 fn an_installer_whose_own_start_outlasts_the_bound_opens_the_till_and_is_ended() {
