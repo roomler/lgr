@@ -617,7 +617,7 @@ supplier bill and its credit and debit note. The cash sale, the two orders and t
 
 Before and after, the middle of three runs each, on one PC with other work on it, headless Chromium at 1366 x 768.
 Built: `ui-shared/composables/rows-in-view.ts`, `document-form/DocumentLineText.vue`, `line-text.ts`.
-Tests: `unit/rows-in-view.test.ts`, `e2e/long-document.spec.ts`.
+Tests: `unit/rows-in-view.test.ts`, `e2e/long-document.spec.ts`, and with the sales forms of 5 January `e2e/long-document-forms.spec.ts`.
 
 ### FR-30.34 (#1833), 2026-12-30
 
@@ -629,6 +629,8 @@ Requests after the click on "Add", 25 articles ticked, headless Chromium, before
 | A bill with the product update on | 25 | 1 |
 | A receipt with the product update on, its stock among them | 26 | 2 |
 
-Built: `ui-shared/composables/asked-together.ts`, `GET /pricing/resolve/for-lines` and `/pricing/options/for-lines`, `seedPicked`.
+Built: `ui-shared/composables/asked-together.ts`, `GET /pricing/resolve/for-lines` and `/pricing/options/for-lines`,
+`gr-product-update.ts#articleReader`. Beside the sales forms of 5 January (FR-31.16, FR-31.29) each line keeps its own rules; only its
+requests are shared.
 Tests: `unit/asked-together.test.ts`, `integration/access-price-levels.flow.test.ts`, `e2e/long-document-checks.spec.ts`.
 Checked by hand in Chromium and Firefox, with the browser's own find bar: it goes from line to line through 300 lines and round.

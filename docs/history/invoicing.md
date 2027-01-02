@@ -1805,4 +1805,9 @@ A shop entered 3,200 pieces at a price below zero, a slip of a sign, and sold 1,
   receipt, with the product update on reads all its articles in one request.
 - **The questions are gathered where they are asked** (`asked-together.ts`): the line's code and the price field still ask about one line.
 - **The stock movement's „stock"** showed a dash after a refused confirm until the warehouse changed: its lines are asked about again.
+- **Carried onto the sales forms of 5 January** (#1906, #1917, #1922), where the two disagreed without a conflict: a text that is no
+  figure went with its row and „3,,50" was saved as 3; a price typed and not entered was lost by a click on a far line; a scanned
+  code's line out of view did not get the cursor; a line drawn again took today's price when its list was opened; the price request
+  for many lines read articles in a way master had dropped (#1872), a 500 each time. Tests: `e2e/long-document-forms.spec.ts`,
+  `unit/typed-price-late-answer.test.ts`, `unit/rows-in-view.test.ts`.
 - Tests: `e2e/long-document-checks.spec.ts` (a scanner, copying, a refused line, a kept sale, another customer), `e2e/movement-line-stock.spec.ts`.

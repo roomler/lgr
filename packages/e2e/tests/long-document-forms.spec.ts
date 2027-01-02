@@ -155,10 +155,15 @@ test('codes read on a full line go to the end of the document, out of view, and 
 test('a price that did not come is said by Save, its line scrolled away meanwhile', async ({ page }) => {
   await open(page, await draft())
   const sent = sends(page)
-  await page.route(/\/pricing\/(resolve|options)/, route => route.fulfill({ status: 500, json: { message: 'x' } }))
   const line = await addArticle(page, 8)
   await expect(qty(page, line)).toBeFocused()
+  await expect(row(page, line)).toContainText('18.0000')
+  // Another quantity: its list of prices asks, and nothing else does.
+  await page.route(/\/pricing\/options/, route => route.fulfill({ status: 500, json: { message: 'x' } }))
+  const failed = page.waitForResponse(/\/pricing\/options/)
+  await page.keyboard.type('6')
   await leaveTo(page)
+  await failed
   await page.waitForTimeout(300)
   await page.keyboard.press('Control+s')
   await expect(page.locator('.v-snackbar').filter({ hasText: /цена/i })).toBeVisible()

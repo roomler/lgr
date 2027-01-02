@@ -366,8 +366,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   gets it and the total is wrong until somebody scrolls. Better: work it out in the form's parts, not in a cell.
 - ⚠ **A new column gets its words in `line-text.ts`**, and what hangs under a field its place in `DocumentLineText`: a row
   must keep its height when its fields come.
-- ⚠ **Code that puts the cursor in another row draws it first** (`drawRow`; `useGridNavigation` does). A browser test scrolls
-  to the row (`scrollIntoViewIfNeeded`) before it looks for its field.
+- ⚠ **Code that puts the cursor in another row draws it first** (`drawRow`; `useGridNavigation` and the scanner's `focusQuantity`
+  do). A browser test scrolls to the row (`scrollIntoViewIfNeeded`) before it looks for its field.
+- ⚠ **What a field holds and its line does not goes with the row.** A text that is no figure keeps its row drawn
+  (`typed-figures.ts#textStandsIn`), and the row a person leaves stays until its fields have told what they hold: without them
+  „3,,50" was saved as 3, and a price typed and not entered was lost. A new field that keeps something to itself says so there.
+- ⚠ **A price that got no answer is not `answered`**: its row stays drawn, and Save says so (#1895). Drawn again, a price field asks
+  nothing, and opened then it only shows its list: the line keeps its price.
 
 ## What a line asks goes with the other lines' questions (2026-12-30, FR-30.34, #1833)
 
@@ -375,3 +380,5 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   that awaits each line's price before it asks for the next undoes it: put the articles on their lines first, then ask with `Promise.all`.
 - ⚠ **The two `/for-lines` routes read the org's articles themselves** and answer null for another's; their answers pass the same
   redaction as the ones for one line. A change to `redactResolution` or `redactPriceOptions` goes to both.
+- ⚠ **Each line keeps its own rules** (`products.ts#afterPick`): its own wait for a save, its own typed price, its own article by then. Only the
+  requests are shared, never one wait or one check for all lines: that would put a price over a typed one.
