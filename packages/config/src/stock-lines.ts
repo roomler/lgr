@@ -4,3 +4,6 @@
  * string: 200 of them are 5 KB.
  */
 export const STOCK_IDS_PER_REQUEST = 200
+
+/** How many of a document's lines one price request names (`/pricing/resolve/for-lines`, `/pricing/options/for-lines`, #1833). */
+export const PRICED_LINES_PER_REQUEST = 100

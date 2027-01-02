@@ -23,7 +23,12 @@ import { productSearchMenuOpen } from './useProductSearchMenu'
  * its list closes, as on any blur. The non-input action
  * buttons (magnify, delete) carry `tabindex="-1"` so native Tab order also lands on cell inputs.
  */
-export function useGridNavigation(opts: { addLine: () => void; getLines: () => any[] }) {
+export function useGridNavigation(opts: {
+  addLine: () => void
+  getLines: () => any[]
+  /** #1833: a row out of view is text (`rows-in-view.ts`): its fields are drawn before the cursor goes there. */
+  drawRow?: (row: Element) => Promise<void>
+}) {
   function rowInputs(row: Element): HTMLInputElement[] {
     return (Array.from(row.querySelectorAll('td input')) as HTMLInputElement[])
       .filter((i) => !i.disabled && !i.readOnly && i.type !== 'hidden')
@@ -35,9 +40,10 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
     try { input.select() } catch { /* not all inputs support select() */ }
   }
 
-  function moveRow(rows: Element[], rowIdx: number, colIdx: number, dir: number): boolean {
+  async function moveRow(rows: Element[], rowIdx: number, colIdx: number, dir: number): Promise<boolean> {
     const targetRow = rows[rowIdx + dir]
     if (!targetRow) return false
+    if (opts.drawRow) await opts.drawRow(targetRow)
     const cell = (targetRow.children[colIdx] as Element | undefined)?.querySelector('input') as HTMLInputElement | null
     focusCell(cell && !cell.disabled && !cell.readOnly ? cell : rowInputs(targetRow)[0])
     return true
@@ -56,6 +62,7 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
     const rows = Array.from(tbody.querySelectorAll(':scope > tr'))
     const newRow = rows[rows.length - 1]
     if (!newRow) return true
+    if (opts.drawRow) await opts.drawRow(newRow)
     const byCol = (newRow.children[colIdx] as Element | undefined)?.querySelector('input') as HTMLInputElement | null
     focusCell(byCol && !byCol.disabled && !byCol.readOnly ? byCol : rowInputs(newRow)[0])
     return true
@@ -89,19 +96,25 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
     if (target.getAttribute('aria-expanded') === 'true' && !offTheEnd) return // defer to an open dropdown
     if (offTheEnd && !lastHasContent()) return // the browser's own Tab leaves the grid
     const colIdx = Array.from(tr.children).indexOf(td)
+    /** The row's first field, or its last. */
+    const enterRow = async (row: Element, end: 'first' | 'last') => {
+      if (opts.drawRow) await opts.drawRow(row)
+      const cells = rowInputs(row)
+      focusCell(cells[end === 'first' ? 0 : cells.length - 1])
+    }
 
     // ── Horizontal ──
     if (k === 'Tab' && !e.shiftKey) {
       e.preventDefault()
       if (inputIdx < inputs.length - 1) focusCell(inputs[inputIdx + 1])
-      else if (rows[rowIdx + 1]) focusCell(rowInputs(rows[rowIdx + 1])[0])
+      else if (rows[rowIdx + 1]) await enterRow(rows[rowIdx + 1], 'first')
       else await appendAndFocus(tbody, 0)
       return
     }
     if (k === 'Tab' && e.shiftKey) {
       e.preventDefault()
       if (inputIdx > 0) focusCell(inputs[inputIdx - 1])
-      else if (rows[rowIdx - 1]) { const pi = rowInputs(rows[rowIdx - 1]); focusCell(pi[pi.length - 1]) }
+      else if (rows[rowIdx - 1]) await enterRow(rows[rowIdx - 1], 'last')
       return
     }
     if (k === 'ArrowRight') {
@@ -121,15 +134,15 @@ export function useGridNavigation(opts: { addLine: () => void; getLines: () => a
       const dir = (k === 'Enter' && e.shiftKey) ? -1 : 1
       e.preventDefault()
       if (dir === 1) {
-        if (!moveRow(rows, rowIdx, colIdx, 1) && rowIdx === rows.length - 1) await appendAndFocus(tbody, colIdx)
+        if (!(await moveRow(rows, rowIdx, colIdx, 1)) && rowIdx === rows.length - 1) await appendAndFocus(tbody, colIdx)
       } else {
-        moveRow(rows, rowIdx, colIdx, -1)
+        await moveRow(rows, rowIdx, colIdx, -1)
       }
       return
     }
     if (k === 'ArrowUp') {
       e.preventDefault()
-      moveRow(rows, rowIdx, colIdx, -1)
+      await moveRow(rows, rowIdx, colIdx, -1)
     }
   }
 

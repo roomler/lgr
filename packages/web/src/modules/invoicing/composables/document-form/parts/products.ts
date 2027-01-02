@@ -7,7 +7,7 @@ import { computed, toRaw } from 'vue'
 import { lineForScan } from 'ui-shared/composables/line-scan'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { priceAsked, SOURCE_NOT_READ } from 'ui-shared/composables/price-lookups'
-import type { FormState } from './state'
+import type { FormState, Line } from './state'
 import type { FormPricing } from './pricing'
 import type { FormProductUpdate } from './product-update'
 
@@ -40,10 +40,17 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
   async function onProductSelected(idx: number, product: any) {
     const line = form.lines[idx]
     if (!line) return
+    await finishPicks([takeArticle(line, product)])
+  }
+
+  /** The article on its line, as far as it is known without asking, and what its answers are held against. */
+  function takeArticle(line: Line, product: any) {
     const pick = (picks.get(toRaw(line)) ?? 0) + 1
     picks.set(toRaw(line), pick)
     // Its codes come with it: the code columns show them without reading the article again.
     rememberCodes(product)
+    // …and its name: the line's chip reads no article to show it (#1833: a request for each article picked).
+    if (product?._id && typeof product.name === 'string') line.knownProduct = { id: String(product._id), name: product.name }
     // A price chosen for the previous product means nothing for this one, nor the price the corrected
     // document charged for it (#1339)…
     line.pricePinned = false
@@ -57,10 +64,14 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     // #1892: from here a price the person types stays, whichever of the answers below comes after it.
     priceAsks.gave(line)
     const stillAsked = priceAsks.since(line)
-    const article = line.productId
     line.unit = product.unit || line.unit
     if (config.resetDiscountOnProductSelect) line.discount = 0
     line.taxRate = product.taxRate ?? line.taxRate
+    return { line, pick, priceAtPick, stillAsked, article: line.productId }
+  }
+
+  /** What an article on its line still needs, asked in turn. True: the line stands and holds it. */
+  async function afterPick({ line, pick, priceAtPick, stillAsked, article }: ReturnType<typeof takeArticle>): Promise<boolean> {
     // One wait for a save (#1895), over all that is asked in turn.
     await priceAsked(async () => {
       if (line.productId) await resolvePriceForLine(line, stillAsked)
@@ -69,18 +80,27 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
       // …and the customer's last price (#145), which wins over it.
       if (useLastPrice.value && line.productId) await applyLastPriceToLine(line, stillAsked)
     }, stillAsked)
-    if (line.productId !== article) return // picked again meanwhile: that pick finishes the line
+    if (line.productId !== article) return false // picked again meanwhile: that pick finishes the line
     // #1898: a save waits for it too. A bill saved before gave the article its new purchase price, and left the prices that follow it.
     if (grColumnsVisible.value && line.productId) {
       await priceAsked(() => seedLineProductUpdate(line, priceAtPick), () => priceAsks.here() && picks.get(toRaw(line)) === pick && line.productId === article && form.lines.includes(line), { notRun: SOURCE_NOT_READ })
     }
-    // Lines may have come and gone while the answers were awaited: this one's place now, or none.
-    idx = form.lines.indexOf(line)
-    if (idx < 0) return
+    return form.lines.includes(line)
+  }
+
+  /**
+   * The lines of one pick, side by side (#1833): each asks for itself, and what is asked in one moment goes in one
+   * request (`asked-together.ts`). The cursor goes to the first of them.
+   */
+  async function finishPicks(taken: ReturnType<typeof takeArticle>[]) {
+    const stands = await Promise.all(taken.map(afterPick))
+    const lines = taken.flatMap(({ line }, i) => (stands[i] ? [line] : []))
+    if (!lines.length) return
+    // Lines may have come and gone while the answers were awaited: the place each has now.
     // Selecting a product on the last row appends a fresh blank row (matches legacy UX).
-    if (idx === form.lines.length - 1) form.lines.push(emptyLine())
+    if (form.lines.indexOf(lines[lines.length - 1]) === form.lines.length - 1) form.lines.push(emptyLine())
     // FR-28.27: the quantity is what the line needs next, so the cursor goes there.
-    focusLineQuantity(idx)
+    focusLineQuantity(form.lines.indexOf(lines[0]))
   }
 
   /**
@@ -133,23 +153,22 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
 
   /**
    * FR-28.28: several articles at once. The first goes on the line the dialog was opened from, as one pick would;
-   * each of the others on the next free line. Each runs the line's own after-pick logic — price resolution, unit and
-   * tax — in the order ticked. A repeated article is a line of its own, as it is when picked one at a time.
+   * each of the others on the next free line, in the order ticked: all of them at once, and their prices after (#1833).
+   * A repeated article is a line of its own, as it is when picked one at a time.
    */
   async function onProductsPicked(products: any[]) {
     let idx = productPickerRowIdx.value
     productPickerRowIdx.value = -1
     if (idx < 0 || !products.length || !form.lines[idx]) return
-    for (let i = 0; i < products.length; i++) {
+    const taken: ReturnType<typeof takeArticle>[] = []
+    for (const [i, product] of products.entries()) {
       if (i > 0) idx = lineAfter(idx)
       const line = form.lines[idx]
-      line.productId = products[i]._id
-      line.description = products[i].name
-      await onProductSelected(idx, products[i])
-      // Its place now: lines may have come and gone meanwhile. Taken off by the person, the next goes where it stood.
-      const at = form.lines.indexOf(line)
-      idx = at < 0 ? Math.min(idx, form.lines.length) - 1 : at
+      line.productId = product._id
+      line.description = product.name
+      taken.push(takeArticle(line, product))
     }
+    await finishPicks(taken)
   }
 
   /** FR-33.21: a scanned article, on `line` (`here`) or on the next free line under it. Resolves with its line. */

@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref, shallowReactive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWayTo } from './way-to-field'
 import { useSnackbar } from './useSnackbar'
@@ -21,6 +21,11 @@ interface TypedText {
 }
 
 const fields = new Set<TypedText>()
+/** Those whose text is no figure now. */
+const wrongNow = shallowReactive(new Set<TypedText>())
+
+/** Does a text that is no figure stand in here? What would take its field away asks (a row out of view, `rows-in-view.ts`). */
+export const textStandsIn = (el: Element | undefined) => !!el && [...wrongNow].some((f) => el.contains(f.root() ?? null))
 
 /** A field's own part: the text in it that is no figure (empty: none), and whether it is marked for it. */
 export function useTypedText(root: () => HTMLElement | null | undefined, enter?: () => void) {
@@ -29,13 +34,13 @@ export function useTypedText(root: () => HTMLElement | null | undefined, enter?:
   const bring = useWayTo(root)
   const field: TypedText = { text: () => text.value, mark: () => { marked.value = true }, enter, root, bring }
   fields.add(field)
-  onBeforeUnmount(() => { fields.delete(field) })
+  onBeforeUnmount(() => { fields.delete(field); wrongNow.delete(field) })
   return {
     text,
     marked,
-    hold: (typed: string, mark = false) => { text.value = typed; if (mark) marked.value = true },
+    hold: (typed: string, mark = false) => { text.value = typed; if (mark) marked.value = true; wrongNow.add(field) },
     mark: () => { marked.value = !!text.value },
-    clear: () => { text.value = ''; marked.value = false },
+    clear: () => { text.value = ''; marked.value = false; wrongNow.delete(field) },
   }
 }
 

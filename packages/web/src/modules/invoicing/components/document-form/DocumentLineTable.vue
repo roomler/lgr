@@ -140,8 +140,14 @@
           <th style="width:32px"></th>
         </tr>
       </thead>
-      <tbody>
-        <tr v-for="(line, idx) in form.lines" :key="rowKey(line)" :class="{ 'line-refused': !!lineRefusalOf(line) }">
+      <tbody @focusin="touched" @pointerdown="touched" @mouseup="released">
+        <!-- #1833: past sixty lines a row out of view is its text (`rows-in-view.ts`); every line keeps its row. -->
+        <tr v-for="(line, idx) in form.lines" :key="rowKey(line)" v-row-in-view="rowKey(line)" :class="{ 'line-refused': !!lineRefusalOf(line) }">
+          <DocumentLineText
+            v-if="!drawn(line)" :line="line" :no="idx + 1" :cells="lineCells" :text="cellText"
+            :refusal="lineRefusalOf(line) || undefined" :note="receiptCostNote(line) || undefined"
+          />
+          <template v-else>
           <td class="line-no text-medium-emphasis">{{ idx + 1 }}</td>
           <td>
             <!-- From the top: the button stays beside the field, not beside the field and its chip. -->
@@ -230,11 +236,13 @@
                 :given="linePriceGivenTimes(line)"
                 :came="linePriceCameTimes(line)"
                 :typed="typesPrice"
+                :answered="priceAnswered(line)"
                 class="flex-grow-1"
                 @update:model-value="onLinePriceChange(idx, $event)"
                 @update:price-explanation="line.priceExplanation = $event"
                 @resolved="onLinePriceCame(line)"
                 @chosen="onLinePriceGiven(line)"
+                @answered="answeredPrices.set(rowKey(line), $event)"
               />
               <!-- A credit note (outgoing) and the bills take a typed figure here; on a SALES document only a role
                    that may type a price does (FR-27 `sales-docs.manual-price`): the others pick with the icon. -->
@@ -257,8 +265,7 @@
             </div>
             <!-- FR-22 D-2: the bill keeps the supplier's price; the cost it was received at is shown. -->
             <div v-if="receiptCostOf && receiptCostOf(line)" class="text-caption text-warning text-no-wrap" data-testid="receipt-cost">
-              {{ $t('invoicing.linkDelivery.receiptCost', { price: fmtPrice(receiptCostOf(line)!.cost) }) }}
-              ({{ receiptCostOf(line)!.diff > 0 ? '+' : '' }}{{ fmtPrice(receiptCostOf(line)!.diff) }})
+              {{ receiptCostNote(line) }}
             </div>
           </td>
           <td v-else-if="col.key === 'discount'" :class="lineCellAlign(col)">
@@ -294,6 +301,7 @@
           <td>
             <v-btn icon="mdi-close" size="x-small" variant="text" tabindex="-1" :title="$t('common.remove')" :aria-label="$t('common.remove')" @click="removeLine(idx)" />
           </td>
+          </template>
         </tr>
       </tbody>
       </v-table>
@@ -314,6 +322,8 @@
 import { rowKey } from 'ui-shared/composables/row-key'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, QTY_DECIMALS } from 'ui-shared/composables/price-precision'
+import DocumentLineText from './DocumentLineText.vue'
+import { lineText, type LineTextContext } from './line-text'
 import ProductLineDescription from '../ProductLineDescription.vue'
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import PriceCombobox from 'ui-shared/components/PriceCombobox.vue'
@@ -331,10 +341,14 @@ import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
 import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
 // The product form comes with its dialog, when it opens (as the column picker above).
 const NewProductDialog = defineAsyncComponent(() => import('ui-shared/components/product-form/NewProductDialog.vue'))
-import { computed, ref, defineAsyncComponent } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, watch, defineAsyncComponent } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
-import { flushPriceLookups } from 'ui-shared/composables/price-lookups'
+import { flushPriceLookups, priceQuestion } from 'ui-shared/composables/price-lookups'
+import { useRowsInView } from 'ui-shared/composables/rows-in-view'
+import { textStandsIn } from 'ui-shared/composables/typed-figures'
+import { useProductTypes } from 'ui-shared/composables/useProductTypes'
 import ScanMissed from 'ui-shared/components/ScanMissed.vue'
 import { useLineScan } from 'ui-shared/composables/line-scan'
 import { useAccess } from 'ui-shared/access/useAccess'
@@ -423,7 +437,45 @@ const lineCells = computed<LineGridColumn[]>(() =>
   activeLineColumns.value.filter((c: LineGridColumn) => c.key !== 'description'))
 
 // Spreadsheet-like Tab/Enter navigation across the line-item cells.
-const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.lines })
+const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.lines, drawRow: (row) => drawRow(row) })
+
+// ── #1833: past sixty lines only the rows in view have their fields ──
+/** What each line's price field was last answered for: a row leaves its fields only with its price on it. */
+const answeredPrices = shallowReactive(new Map<number, string>())
+const priceAnswered = (line: any) =>
+  answeredPrices.get(rowKey(line)) === priceQuestion(line.productId, form.contactId, line.quantity)
+// ⚠ Another question, and the answer is forgotten: asked again (customer A, B, then A), the line may have B's price by then.
+watch(() => form.lines.filter((line: any) => answeredPrices.has(rowKey(line)) && !priceAnswered(line)),
+  (changed: any[]) => { for (const line of changed) answeredPrices.delete(rowKey(line)) })
+const { drawn, touched, released, drawRow, vRowInView, stop } = useRowsInView<any>({
+  lines: () => form.lines,
+  unfinished: (line, row) =>
+    textStandsIn(row) ||
+    config.priceEditor === 'combobox' && !!line.productId && !line.loaded && !line.pricePinned && !priceAnswered(line),
+})
+onBeforeUnmount(stop)
+
+const { t } = useI18n()
+const { productTypeItems } = useProductTypes()
+const textContext = computed<LineTextContext>(() => ({
+  codeOf,
+  fmtAmount,
+  subtotalOf: computeLineSubtotal,
+  totalOf: computeLineTotal,
+  units: uomOptions.value,
+  warehouses: warehouses.value,
+  categories: grCategories.value,
+  productTypes: productTypeItems(),
+  editsCodes: grColumnsVisible.value,
+}))
+const cellText = (line: any, col: LineGridColumn) => lineText(line, col, textContext.value)
+
+/** What the article was received at, under a bill's price when it differs (FR-22 D-2). */
+function receiptCostNote(line: any): string {
+  const cost = props.receiptCostOf?.(line)
+  if (!cost) return ''
+  return `${t('invoicing.linkDelivery.receiptCost', { price: fmtPrice(cost.cost) })} (${cost.diff > 0 ? '+' : ''}${fmtPrice(cost.diff)})`
+}
 
 // FR-33.21: a code scanned on the lines, wherever the cursor stands, gives its line.
 const gridRef = ref<HTMLElement>()
@@ -433,8 +485,11 @@ const { missed, waiting, clearMissed } = useLineScan({
   enabled: () => true,
   lineOf: (el) => form.lines[gridRows().indexOf(el.closest('tr')!)] ?? null,
   place: onProductScanned,
-  focusQuantity: (line) => {
-    const input = gridRows()[form.lines.indexOf(line)]?.querySelector<HTMLInputElement>('.decimal-field input')
+  focusQuantity: async (line) => {
+    const row = () => gridRows()[form.lines.indexOf(line)]
+    // #1833: the line may be out of view, and its row a text.
+    if (row()) await drawRow(row())
+    const input = row()?.querySelector<HTMLInputElement>('.decimal-field input')
     if (!input || input.disabled || input.readOnly) return
     input.focus()
     input.select()

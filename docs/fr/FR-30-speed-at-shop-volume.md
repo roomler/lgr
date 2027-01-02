@@ -238,6 +238,14 @@ Production's sign-in page, anonymous, over HTTP/2 with brotli: 22 requests, 843 
 - Each figure is the one the line's own request gave it. An answer overtaken by a newer question writes nothing.
 - The answer says no more than the stock levels list does: no cost without the cost figures, nothing of another organization.
 
+**FR-30.33 — A long document draws the rows in view (MUST).** (#1833) A document of the invoice's line grid past 60 lines
+has fields only on the rows near the screen; every other line keeps its row, as text of the same height. The keyboard, the
+page's find, the row a person is in, the totals and the save behave as with every field drawn. Up to 60 lines nothing changes.
+
+**FR-30.34 — What is asked of all picked lines goes in one request (MUST).** (#1833) Articles ticked together, another customer on
+a document and one price for every line ask the server once for all lines, at most 100 a request, and not once a line. The
+articles of a bill and of a receipt with the product update on are read the same way. Each line's answer is what it gets asked alone.
+
 ### 3.6 PDFs (slice F)
 
 **FR-30.19 — One browser per process (MUST).** After a process's first PDF, a render starts no browser (a test counts launches over ten renders). Two renders never share a browser context. The renderer's existing guards are in place and their tests pass unmodified. The browser closes after a set idle time.
@@ -595,3 +603,34 @@ Which form shows stock by line. Counted in the browser at 100 lines, but for wha
 Production build, headless Chromium, one server and one database. Most of the time was the browser's: each answer drew the whole
 table again. Until a figure arrives its line shows a dash; after another warehouse is chosen it does so too, where the first
 warehouse's figures used to stand until each was replaced.
+
+### FR-30.33 (#1833), 2026-12-30
+
+Eight documents share the grid (`DocumentLineTable`): the sales invoice, credit and debit note, the proforma, the offer, the
+supplier bill and its credit and debit note. The cash sale, the two orders and the stock movement have grids of their own.
+
+| Lines | To the first key | A key | Memory after a collection | Fields | Requests |
+|---|---|---|---|---|---|
+| 20 | 1.7 s, now 1.8 s | 28 ms, now 31 | 40 MB, as before | 80, as before | 9, as before |
+| 100 | 3.0 s, now 1.6 s | 91 ms, now 28 | 121 MB, now 33 | 400, now 40 | 9, as before |
+| 700 | 14.4 s, now 2.4 s | 832 ms, now 70 | 725 MB, now 55 | 2,800, now 40 | 9, as before |
+
+Before and after, the middle of three runs each, on one PC with other work on it, headless Chromium at 1366 x 768.
+Built: `ui-shared/composables/rows-in-view.ts`, `document-form/DocumentLineText.vue`, `line-text.ts`.
+Tests: `unit/rows-in-view.test.ts`, `e2e/long-document.spec.ts`, and with the sales forms of 5 January `e2e/long-document-forms.spec.ts`.
+
+### FR-30.34 (#1833), 2026-12-30
+
+Requests after the click on "Add", 25 articles ticked, headless Chromium, before and now:
+
+| Where | Before | Now |
+|---|---|---|
+| A sale, and again for another customer | 50 each time | 2 each time |
+| A bill with the product update on | 25 | 1 |
+| A receipt with the product update on, its stock among them | 26 | 2 |
+
+Built: `ui-shared/composables/asked-together.ts`, `GET /pricing/resolve/for-lines` and `/pricing/options/for-lines`,
+`gr-product-update.ts#articleReader`. Beside the sales forms of 5 January (FR-31.16, FR-31.29) each line keeps its own rules; only its
+requests are shared.
+Tests: `unit/asked-together.test.ts`, `integration/access-price-levels.flow.test.ts`, `e2e/long-document-checks.spec.ts`.
+Checked by hand in Chromium and Firefox, with the browser's own find bar: it goes from line to line through 300 lines and round.

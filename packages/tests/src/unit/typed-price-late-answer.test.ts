@@ -10,7 +10,9 @@ const { useAppStore } = await import('ui-shared/stores/app.store')
 useAppStore().currentOrg = { id: 'o1', name: 'Fixture Org', slug: 'fixture' } as any
 const { useFormPricing } = await import('../../../web/src/modules/invoicing/composables/document-form/parts/pricing')
 const { useFormProducts } = await import('../../../web/src/modules/invoicing/composables/document-form/parts/products')
-const { seedPicked } = await import('ui-shared/composables/gr-product-update')
+const { seedPicked, articleReader } = await import('ui-shared/composables/gr-product-update')
+const { pricesSettled } = await import('ui-shared/composables/price-lookups')
+const { fetchPriceOptions } = await import('ui-shared/composables/usePriceOptions')
 
 /**
  * #1892: a price a person typed stays, whichever answer about the line comes after it: the price of its article, of its
@@ -18,11 +20,12 @@ const { seedPicked } = await import('ui-shared/composables/gr-product-update')
  * gives it. What replaces a typed price as a rule (the customer changed after it, a price chosen for the whole document
  * after it) still does.
  */
-interface Ask { what: 'resolve' | 'options' | 'last-prices'; params: Record<string, string>; answer: (data: unknown) => Promise<void> }
+interface Ask { what: 'resolve' | 'options' | 'last-prices' | 'for-lines'; params: Record<string, string>; answer: (data: unknown) => Promise<void>; refuse: (status: number) => void }
 let asks: Ask[] = []
 const adapter = httpClient.defaults.adapter
-httpClient.defaults.adapter = (config: any) => new Promise((resolve) => {
+httpClient.defaults.adapter = (config: any) => new Promise((resolve, reject) => {
   asks.push({
+    refuse: (status) => reject(Object.assign(new Error('refused'), { response: { status, data: {} }, config })),
     what: String(config.url).split('/').pop() as Ask['what'],
     params: config.params,
     answer: async (data) => { resolve({ data, status: 200, statusText: 'OK', headers: {}, config } as any); await settle() },
@@ -67,6 +70,58 @@ function setup(config: Record<string, unknown> = {}) {
   return { form, pricing, products, pick, type, said }
 }
 const prices = (form: { lines: any[] }) => form.lines.filter((l) => l.productId).map((l) => [l.productId, l.unitPrice])
+
+/** Articles as the server names them: the lines of one pick ask in one request (#1833), and each keeps its own rules. First in this
+ * file: a question the tests below leave without an answer would hold a save here. */
+describe('several articles picked at once, priced in one request', () => {
+  const ids = ['a', 'b', 'c'].map((x) => x.repeat(24))
+  const pickAll = (w: ReturnType<typeof setup>) => {
+    w.products.openProductPicker(0)
+    return w.products.onProductsPicked(ids.map((_id) => ({ _id, name: _id[0], sellingPrice: 10, taxRate: 20 })))
+  }
+  const shown = (w: ReturnType<typeof setup>) => w.form.lines.filter((l) => l.productId).map((l) => [l.description, l.unitPrice])
+
+  it('a price typed on one meanwhile stays, a line taken off is not put back, and the last prices go in one request too', async () => {
+    const w = setup()
+    w.pricing.useLastPrice.value = true
+    const done = pickAll(w)
+    expect(shown(w)).toEqual([['a', 10], ['b', 10], ['c', 10]])
+    w.type(w.form.lines[1], 9.5)
+    const ask = await next('for-lines')
+    expect(ask.params.lines).toBe(ids.map((id) => `${id}:1`).join())
+    w.form.lines.splice(0, 1)
+    await ask.answer({ lines: [price(1), price(2), price(3)] })
+    const last = await next('last-prices')
+    expect(last.params.productIds).toBe(ids.join())
+    expect(asks).toEqual([])
+    await last.answer({ prices: { [ids[2]]: { price: 6, invoiceNumber: 'INV-1', issueDate: '' } } })
+    await done
+    expect(shown(w)).toEqual([['b', 9.5], ['c', 6]])
+    expect(w.form.lines.length).toBe(3)
+  })
+
+  it('a save waits for every one of them; an article that is gone among them has no price, and the save says so (#1895)', async () => {
+    const w = setup()
+    const done = pickAll(w)
+    const waits = pricesSettled()
+    expect(waits).not.toBeNull()
+    await (await next('for-lines')).answer({ lines: [price(1), null, price(3)] })
+    await done
+    expect(shown(w)).toEqual([['a', 1], ['b', 10], ['c', 3]])
+    expect(await waits).toBe('linePrice.notRun')
+    // Told once.
+    expect(pricesSettled()).toBeNull()
+  })
+
+  it('the list of prices: an article that is gone has none, among many lines as alone; a refused request is every line\'s failure (#1898)', async () => {
+    const all = Promise.all(ids.slice(0, 2).map((id) => fetchPriceOptions('/org/o1', id, 'c1', 1)))
+    await (await next('for-lines')).answer({ lines: [named('T', 7), null] })
+    expect((await all).map((a) => [a.options.length, !!a.failed])).toEqual([[2, false], [0, false]])
+    const refused = Promise.all(ids.slice(0, 2).map((id) => fetchPriceOptions('/org/o1', id, 'c1', 1)))
+    ;(await next('for-lines')).refuse(500)
+    expect((await refused).map((a) => !!a.failed)).toEqual([true, true])
+  })
+})
 
 describe('a price typed while an answer is on its way (#1892)', () => {
   for (const priceEditor of ['combobox', 'plain']) {
@@ -217,6 +272,14 @@ describe('the article\'s prices typed on a bill or a receipt while the article l
     seedPicked(line, article, 'a', 11)
     expect(line.productUpdate).toMatchObject({ purchasePrice: 11, sellingPrice: 25, code: 'K1' })
     expect(line.priceTiers.map((t: any) => [t.name, t.finalPrice])).toEqual([['Цена 1', 17], ['Цена 2', 13.2]])
+  })
+  it('the articles of one pick are read in one request; one that is not in the answer was not read, and a save says so', async () => {
+    const read: string[][] = []
+    const reader = articleReader<any>(async (id) => { read.push(['alone', id]); return { _id: id } }, async (ids) => { read.push(ids); return ids.filter((id) => id !== 'gone').map((_id) => ({ _id })) })
+    const said = await Promise.allSettled(['a', 'gone', 'a', 'b'].map(reader))
+    expect(said.map((x) => (x.status === 'fulfilled' ? x.value._id : x.status))).toEqual(['a', 'rejected', 'a', 'b'])
+    await reader('a')
+    expect(read).toEqual([['a', 'gone', 'b'], ['alone', 'a']])
   })
   it('nothing typed: the article\'s own', () => {
     const line: any = { productId: 'a', productUpdate: {}, priceTiers: [] }

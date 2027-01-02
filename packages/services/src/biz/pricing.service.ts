@@ -19,6 +19,9 @@ export interface PriceOptionsResult {
   resolvedKey: string
 }
 
+/** What a price is read from. Typed, so that the reads of many lines (`reposForLines`) cannot fall behind a renamed one. */
+export type PricingRepos = { [K in 'products' | 'contacts']: Pick<RepositoryRegistry[K], 'findByIdInOrg'> }
+
 /**
  * Resolve the effective price for a product given a contact.
  *
@@ -38,7 +41,7 @@ export async function resolvePrice(
   productId: string,
   contactId?: string,
   quantity?: number,
-  repos?: RepositoryRegistry,
+  repos?: PricingRepos,
 ): Promise<PriceResolution> {
   const r = repos ?? getRepos()
 
@@ -185,7 +188,7 @@ export async function listPriceOptions(
   productId: string,
   contactId?: string,
   quantity?: number,
-  repos?: RepositoryRegistry,
+  repos?: PricingRepos,
   opts?: { all?: boolean },
 ): Promise<PriceOptionsResult> {
   const r = repos ?? getRepos()
@@ -284,4 +287,38 @@ export async function listPriceOptions(
   }
 
   return { options, resolvedKey }
+}
+
+/** One line of a document, as its price is asked for. */
+export interface PricedLine {
+  productId: string
+  quantity?: number
+}
+
+/**
+ * #1833: the prices of a document's lines at once, each as `resolvePrice` and `listPriceOptions` answer it: the articles
+ * are read in one query and the contact once. An article that is not the org's, or is gone, answers null.
+ */
+async function reposForLines(orgId: string, lines: readonly PricedLine[], contactId?: string, repos?: RepositoryRegistry) {
+  const r = repos ?? getRepos()
+  const [products, contacts] = await Promise.all([
+    r.products.findMany({ orgId, id: { $in: [...new Set(lines.map(l => l.productId))] } }),
+    contactId ? r.contacts.findMany({ orgId, id: contactId }) : [],
+  ])
+  const byId = new Map(products.map(p => [String(p.id), p]))
+  const read: PricingRepos = {
+    products: { findByIdInOrg: async (id) => byId.get(id) ?? null },
+    contacts: { findByIdInOrg: async () => contacts[0] ?? null },
+  }
+  return { read, has: (id: string) => byId.has(id) }
+}
+
+export async function resolvePriceForLines(orgId: string, lines: readonly PricedLine[], contactId?: string): Promise<(PriceResolution | null)[]> {
+  const { read, has } = await reposForLines(orgId, lines, contactId)
+  return Promise.all(lines.map(l => (has(l.productId) ? resolvePrice(orgId, l.productId, contactId, l.quantity, read) : null)))
+}
+
+export async function listPriceOptionsForLines(orgId: string, lines: readonly PricedLine[], contactId?: string, opts: { all?: boolean } = {}): Promise<(PriceOptionsResult | null)[]> {
+  const { read, has } = await reposForLines(orgId, lines, contactId)
+  return Promise.all(lines.map(l => (has(l.productId) ? listPriceOptions(orgId, l.productId, contactId, l.quantity, read, opts) : null)))
 }

@@ -355,3 +355,30 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **An open list keeps its keys** (`useGridNavigation` returns on `aria-expanded="true"`), and Vuetify opens the price's
   list on focus once its prices are there: a key of the grid that has to work from the price field is let through by name,
   as Tab off the last field is. A test that presses it at once meets a list still closed: wait for `aria-expanded`.
+
+## Past 60 lines a row out of view is text (2026-12-30, FR-30.33, #1833)
+
+`DocumentLineTable` keeps a `<tr>` for every line, but past 60 lines only the rows near the screen hold fields
+(`ui-shared/composables/rows-in-view.ts`); the rest are `DocumentLineText`.
+
+- ⚠ **A field that asks for something asks only while it is drawn.** A line whose price is not answered yet stays drawn
+  (`unfinished`); a new cell that loads or works out a value of the line names its wait there, or a line out of view never
+  gets it and the total is wrong until somebody scrolls. Better: work it out in the form's parts, not in a cell.
+- ⚠ **A new column gets its words in `line-text.ts`**, and what hangs under a field its place in `DocumentLineText`: a row
+  must keep its height when its fields come.
+- ⚠ **Code that puts the cursor in another row draws it first** (`drawRow`; `useGridNavigation` and the scanner's `focusQuantity`
+  do). A browser test scrolls to the row (`scrollIntoViewIfNeeded`) before it looks for its field.
+- ⚠ **What a field holds and its line does not goes with the row.** A text that is no figure keeps its row drawn
+  (`typed-figures.ts#textStandsIn`), and the row a person leaves stays until its fields have told what they hold: without them
+  „3,,50" was saved as 3, and a price typed and not entered was lost. A new field that keeps something to itself says so there.
+- ⚠ **A price that got no answer is not `answered`**: its row stays drawn, and Save says so (#1895). Drawn again, a price field asks
+  nothing, and opened then it only shows its list: the line keeps its price.
+
+## What a line asks goes with the other lines' questions (2026-12-30, FR-30.34, #1833)
+
+- ⚠ **`resolvePrice` and `fetchPriceOptions` gather what is asked in one moment** (`ui-shared/composables/asked-together.ts`). A loop
+  that awaits each line's price before it asks for the next undoes it: put the articles on their lines first, then ask with `Promise.all`.
+- ⚠ **The two `/for-lines` routes read the org's articles themselves** and answer null for another's; their answers pass the same
+  redaction as the ones for one line. A change to `redactResolution` or `redactPriceOptions` goes to both.
+- ⚠ **Each line keeps its own rules** (`products.ts#afterPick`): its own wait for a save, its own typed price, its own article by then. Only the
+  requests are shared, never one wait or one check for all lines: that would put a price over a typed one.

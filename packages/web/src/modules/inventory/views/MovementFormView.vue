@@ -339,7 +339,7 @@ import { listWarehouses } from '../api/warehouses'
 import { grColumnLabel } from 'ui-shared/composables/useGRColumns'
 // What a line stages for its product, and what reaches it — shared with the supplier bill's form.
 import {
-  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice, type GRBase, type GRTier,
+  articleReader, buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice, type GRBase, type GRTier,
 } from 'ui-shared/composables/gr-product-update'
 
 interface Warehouse { _id: string; name: string; isDefault?: boolean; isExternal?: boolean }
@@ -953,8 +953,8 @@ function putArticle(idx: number, product: any) {
 async function afterPick(lines: any[]) {
   const costs = lines.map(line => line.unitCost)
   await readStock(lines, { prefill: true })
-  // When grWithUpdate is ON, load the full product so we can show/edit its fields.
-  for (const [i, line] of lines.entries()) if (grWithUpdate.value) await seedLineProductUpdate(line, costs[i])
+  // When grWithUpdate is ON, load the articles so we can show/edit their fields.
+  if (grWithUpdate.value) await Promise.all(lines.map((line, i) => seedLineProductUpdate(line, costs[i])))
 }
 
 async function onLineProductSelected(idx: number, product: any) {
@@ -974,16 +974,18 @@ const { missed, waiting, clearMissed } = useMovementScan({
   blank: emptyLine, take: onLineProductSelected, firstKept: () => awaitsArticle,
 })
 
+const productsByIds = async (ids: string[]) => (await listProducts({ ids: ids.join(','), size: ids.length })).products
+const readArticle = articleReader(async (id) => (await getProduct(id)).product, productsByIds)
+
 /**
- * Load the line's product and stage its current fields and tiers on the line, with their base —
- * what the payload compares against, so only what the user changes reaches the product
- * (`ui-shared/composables/gr-product-update.ts`). Tiers go by name: none is padded in.
+ * Load the line's product and stage its current fields and tiers on it, with the base the payload compares them against:
+ * only what the user changes reaches the product (`gr-product-update.ts`). Tiers go by name: none is padded in.
  */
 async function seedLineProductUpdate(line: any, costAtPick: number) {
   if (!line.productId) return
   const productId = String(line.productId)
   try {
-    const { product } = await getProduct(productId)
+    const product = await readArticle(productId)
     // The line may have been given another product while this one loaded.
     if (String(line.productId) !== productId) return
     // A cost typed while the product loaded is its new purchase price, as if typed after.
@@ -998,9 +1000,7 @@ async function seedLineProductUpdate(line: any, costAtPick: number) {
 async function seedUnseededLines() {
   const pending = form.value.lines.filter((l: any) => needsSeed(l))
   if (!pending.length) return
-  const products = await productsForSeed(async (ids) => {
-    return (await listProducts({ ids: ids.join(','), size: ids.length })).products
-  }, [...new Set(pending.map((l: any) => String(l.productId)))])
+  const products = await productsForSeed(productsByIds, [...new Set(pending.map((l: any) => String(l.productId)))])
   for (const line of pending) {
     const p = products.get(String(line.productId))
     // Staged meanwhile (a price typed while these loaded): that line keeps what was typed.
@@ -1078,8 +1078,9 @@ async function onQuickProductCreated(product: any) {
   await onLineProductSelected(quickLine, product)
 }
 
-// Refreshes the „stock" chips when the warehouse they read changes. Info only — see `useLineStock`.
-watch(stockWarehouseId, () => { void readStock(form.value.lines) })
+// Refreshes the „stock" chips when the warehouse they read changes, or the movement is read again (an edit cancelled, a
+// confirmation refused): its lines are new ones then, with no stock (#1833). Info only — see `useLineStock`.
+watch([stockWarehouseId, () => form.value.lines], () => { void readStock(form.value.lines) })
 
 // From one movement to another the shell mounts this view afresh (#1274); where the view stays, load the one shown.
 watch(() => route.params.id, (id, was) => {

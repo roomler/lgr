@@ -3,9 +3,9 @@
  * product, and the purchase price that cascades to the tiers. The switch and the columns are `state.ts`'s.
  */
 import { watch } from 'vue'
-import { getProduct, listProducts, type Product } from '../../../api/products'
+import { getProduct, listProducts } from '../../../api/products'
 import { listProductCategories } from '../../../api/product-categories'
-import { cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice } from 'ui-shared/composables/gr-product-update'
+import { articleReader, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, seedPicked, setProductField, setTierPrice } from 'ui-shared/composables/gr-product-update'
 import type { FormState, Line } from './state'
 
 export function useFormProductUpdate(s: FormState) {
@@ -22,12 +22,15 @@ export function useFormProductUpdate(s: FormState) {
     setTierPrice(line, tierName, val)
   }
 
+  const productsByIds = async (ids: string[]) => (await listProducts({ ids: ids.join(','), size: ids.length })).products
+  const readArticle = articleReader(async (id) => (await getProduct(id)).product, productsByIds)
+
   /** Load the line's product and stage its current fields and tiers on the line, with their base. Throws when it was not read. */
   async function seedLineProductUpdate(line: Line, priceAtPick?: number) {
     if (!line.productId) return
     const productId = String(line.productId)
     const priceBefore = priceAtPick ?? line.unitPrice
-    const product: Product | undefined = (await getProduct(productId)).product
+    const product = await readArticle(productId)
     // The line may have been given another product while this one loaded.
     if (!product || String(line.productId) !== productId) return
     // A price typed while the product loaded is its new purchase price, as if typed after.
@@ -42,10 +45,7 @@ export function useFormProductUpdate(s: FormState) {
     if (!grColumnsVisible.value) return
     const pending = form.lines.filter(needsSeed)
     if (!pending.length) return
-    const products = await productsForSeed(
-      async (ids) => (await listProducts({ ids: ids.join(','), size: ids.length })).products,
-      [...new Set(pending.map((l) => String(l.productId)))],
-    )
+    const products = await productsForSeed(productsByIds, [...new Set(pending.map((l) => String(l.productId)))])
     for (const line of pending) {
       const p = products.get(String(line.productId))
       // Staged meanwhile (a product picked again while these loaded): that line keeps its own.

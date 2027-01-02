@@ -8,10 +8,12 @@ import { ref, computed } from 'vue'
 import { tierLabel } from 'config/price-tiers'
 import { getLastPrices, resolvePrice, type LastPricesParams, type PriceResolveParams } from '../../../api/pricing'
 import { fetchPriceOptions, type PriceOption } from 'ui-shared/composables/usePriceOptions'
+import { PRICED_LINES_PER_REQUEST } from 'config/stock-lines'
+import { askedTogether } from 'ui-shared/composables/asked-together'
 import { priceAsked } from 'ui-shared/composables/price-lookups'
 import { rememberedFlag } from 'ui-shared/composables/useUserDefaults'
 import { resolvesSalesPrice } from '../document-payload'
-import { BASE_CHOICE, collectDocPriceChoices, mapLimit, optionForChoice, type DocPriceChoice } from '../doc-price'
+import { BASE_CHOICE, collectDocPriceChoices, optionForChoice, type DocPriceChoice } from '../doc-price'
 import { usePriceAsks } from '../price-asks'
 import type { FormState, Line } from './state'
 import type { FormProductUpdate } from './product-update'
@@ -37,6 +39,8 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
       if (!latest() || !stillAsked()) return
       // The price of a quantity already replaced: the line's list of prices asks for the one on the screen.
       if (config.priceEditor === 'combobox' && !line.loaded && line.quantity !== quantity) return
+      // ⚠ An article that is gone is null among many lines and a refusal alone: no answer, either way (#1895).
+      if (!data) throw new Error('no answer')
       line.unitPrice = data.finalPrice
       line.priceExplanation = data.steps
       line.resolvedPrice = data.finalPrice
@@ -155,7 +159,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     }
     docPriceLoading.value = true
     try {
-      docPriceChoices.value = collectDocPriceChoices(await mapLimit(lines, 6, lineOptions))
+      docPriceChoices.value = collectDocPriceChoices(await Promise.all(lines.map((l) => lineOptions(l))))
     } finally {
       docPriceLoading.value = false
     }
@@ -203,7 +207,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     docPriceLoading.value = true
     let applied = 0
     try {
-      applied = (await mapLimit(lines, 6, (l) => applyDocPriceToLine(l, asked(l)))).filter(Boolean).length
+      applied = (await Promise.all(lines.map((l) => applyDocPriceToLine(l, asked(l))))).filter(Boolean).length
     } finally {
       docPriceLoading.value = false
     }
@@ -277,6 +281,16 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     }, wanted)
   }
 
+  /** One article's last price. The lines of one pick ask in one request (#1833). */
+  const lastPriceOf = askedTogether<string, any>({
+    key: () => `${form.contactId}|${form.currency}`,
+    most: PRICED_LINES_PER_REQUEST,
+    send: async (articles) => {
+      const prices = await fetchLastPrices(articles)
+      return articles.map((id) => prices[id])
+    },
+  })
+
   /** One line, as a product is picked while the checkbox is on. */
   async function applyLastPriceToLine(line: Line, stillAsked = asks.since(line)) {
     if (!useLastPrice.value || !form.contactId || !line.productId) return
@@ -286,7 +300,7 @@ export function useFormPricing(s: FormState, gr: FormProductUpdate) {
     const wanted = () => mine === lastAsk && useLastPrice.value && form.contactId === contact && stillAsked()
     // No answer: the line keeps the price it resolved to.
     await priceAsked(async () => {
-      const lp = (await fetchLastPrices([article]))[article]
+      const lp = await lastPriceOf(article)
       if (lp && wanted()) setLastPrice(line, lp)
     }, wanted)
   }
