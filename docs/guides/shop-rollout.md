@@ -245,7 +245,7 @@ The book is used up to the next slip that is free. A slip that was spoilt stays 
 
 ### A shop on lgrai.app without internet
 
-The owner allowed the book for this case too (2 January 2027). The second line comes first: wait two minutes, and try LGR again.
+The owner allowed the book for this case too (2 January 2027). The second line comes first. It does not take over by itself: connect the PC to it by hand, and try LGR again.
 1. Write down the hour at which LGR stopped answering, and sell from the book as above.
 2. Nothing is rung up on the fiscal device's own keyboard: under sales software it works only as a printer.
 3. When LGR answers again, write down that hour too, and enter each slip as a sale the same day. Its receipt is printed then.
