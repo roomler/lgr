@@ -189,3 +189,23 @@ test('a line drawn again keeps its price when its list is opened', async ({ page
   await page.waitForTimeout(300)
   await expect(row(page, line)).toContainText('18.0000')
 })
+
+for (const [what, cell, typed, field] of [['quantity', 2, '7', 'quantity'], ['price', 4, '7,5', 'unitPrice']] as const) {
+  test(`a ${what} pressed in the moment of a jump, its row still a text, takes what is typed`, async ({ page }) => {
+    await open(page, await draft())
+    const sent = sends(page)
+    await qty(page, 3).click()
+    const at = await row(page, LONG - 10).evaluate((tr, nth) => {
+      tr.scrollIntoView({ block: 'center' })
+      const { x, y, width } = tr.children[nth].getBoundingClientRect()
+      return { x: x + width / 2, y: y + 18, text: !tr.querySelector('input') }
+    }, cell)
+    await page.mouse.click(at.x, at.y)
+    expect(at.text).toBe(true)
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type(typed)
+    await save(page)
+    expect(sent[0].lines[LONG - 11]).toMatchObject({ [field]: Number(typed.replace(',', '.')) })
+    expect(sent[0].lines[2]).toMatchObject({ quantity: 1, unitPrice: 1 })
+  })
+}

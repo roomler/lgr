@@ -140,7 +140,7 @@
           <th style="width:32px"></th>
         </tr>
       </thead>
-      <tbody @focusin="touched" @pointerdown="touched">
+      <tbody @focusin="touched" @pointerdown="touched" @mouseup="released">
         <!-- #1833: past sixty lines a row out of view is its text (`rows-in-view.ts`); every line keeps its row. -->
         <tr v-for="(line, idx) in form.lines" :key="rowKey(line)" v-row-in-view="rowKey(line)" :class="{ 'line-refused': !!lineRefusalOf(line) }">
           <DocumentLineText
@@ -341,7 +341,7 @@ import { isProductCodeKey } from 'ui-shared/composables/line-product-codes'
 import NewProductButton from 'ui-shared/components/product-form/NewProductButton.vue'
 // The product form comes with its dialog, when it opens (as the column picker above).
 const NewProductDialog = defineAsyncComponent(() => import('ui-shared/components/product-form/NewProductDialog.vue'))
-import { computed, onBeforeUnmount, ref, shallowReactive, defineAsyncComponent } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, watch, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DocumentFormApi } from '../../composables/document-form/useDocumentForm'
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
@@ -444,7 +444,10 @@ const { onGridKeydown } = useGridNavigation({ addLine, getLines: () => form.line
 const answeredPrices = shallowReactive(new Map<number, string>())
 const priceAnswered = (line: any) =>
   answeredPrices.get(rowKey(line)) === priceQuestion(line.productId, form.contactId, line.quantity)
-const { drawn, touched, drawRow, vRowInView, stop } = useRowsInView<any>({
+// ⚠ Another question, and the answer is forgotten: asked again (customer A, B, then A), the line may have B's price by then.
+watch(() => form.lines.filter((line: any) => answeredPrices.has(rowKey(line)) && !priceAnswered(line)),
+  (changed: any[]) => { for (const line of changed) answeredPrices.delete(rowKey(line)) })
+const { drawn, touched, released, drawRow, vRowInView, stop } = useRowsInView<any>({
   lines: () => form.lines,
   unfinished: (line, row) =>
     textStandsIn(row) ||

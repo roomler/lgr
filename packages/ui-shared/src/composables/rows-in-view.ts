@@ -46,6 +46,8 @@ export function useRowsInView<L extends object>(opts: RowsInViewOptions<L>) {
   /** The row the person is in, and the one the keyboard is about to enter. */
   const held = shallowRef<number>()
   const wanted = shallowRef<number>()
+  /** The row pressed last, if it had no fields then. */
+  let pressedText: Element | null = null
   /** The rows left just now, or still with the cursor in them (a finger that scrolls presses another row and leaves nothing). */
   const leaving = shallowReactive(new Set<number>())
 
@@ -84,11 +86,21 @@ export function useRowsInView<L extends object>(opts: RowsInViewOptions<L>) {
     const row = (e.target as Element | null)?.closest?.('tr')
     const key = row ? keys.get(row) : undefined
     if (key === undefined) return
+    if (e.type === 'pointerdown') pressedText = row?.querySelector('input') ? null : row ?? null
     if (held.value !== undefined && held.value !== key) leaving.add(held.value)
     held.value = key
     wanted.value = undefined
     // The fields tell what they hold as they are left, and that is over by then.
     if (leaving.size) setTimeout(() => { for (const left of leaving) if (!rows.get(left)?.matches(':focus-within')) leaving.delete(left) })
+  }
+
+  /** On the `<tbody>`, `@mouseup`. A press on a row still a text drew its fields and went to none: it goes to the one under it. */
+  function released(e: MouseEvent) {
+    const row = pressedText
+    pressedText = null
+    if (!row || row.contains(document.activeElement)) return
+    const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest('td')
+    if (cell && row.contains(cell)) cell.querySelector('input')?.focus()
   }
 
   /** The row's fields are in the page when this ends. */
@@ -99,5 +111,5 @@ export function useRowsInView<L extends object>(opts: RowsInViewOptions<L>) {
     await nextTick()
   }
 
-  return { drawn, touched, drawRow, vRowInView, stop: () => observer.disconnect() }
+  return { drawn, touched, released, drawRow, vRowInView, stop: () => observer.disconnect() }
 }

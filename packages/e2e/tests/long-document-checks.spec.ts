@@ -110,6 +110,34 @@ test('a long sale kept over a reload comes back with the figures of lines in and
   await expect(qty(page, 110)).toHaveValue('44')
 })
 
+/** All the articles, ticked in the dialog and put on the document together. */
+async function tickAll(page: Page) {
+  await page.getByTestId('product-details').first().click()
+  const dialog = page.getByTestId('product-picker')
+  await dialog.locator('[data-testid="filter-search"] input').fill(`E2E проверка ${stamp}`)
+  const found = dialog.locator('tbody tr').filter({ hasText: `E2E проверка ${stamp}` })
+  await expect(found).toHaveCount(25)
+  await dialog.locator('.v-data-table-footer__items-per-page .v-select').click()
+  await page.locator('.v-overlay--active .v-list-item').filter({ hasText: /^100$/ }).click()
+  await expect(found).toHaveCount(ARTICLES)
+  await dialog.locator('thead input[type="checkbox"]').first().click()
+  await expect(page.getByTestId('product-picker-selected')).toContainText(String(ARTICLES))
+  await page.getByTestId('product-picker-add').click()
+  await expect(rows(page)).toHaveCount(ARTICLES + 1)
+  await expect(qty(page, 1)).toBeFocused()
+}
+/** Each line's article and its price, read from the row's text. */
+const priced = (page: Page) => () => rows(page).evaluateAll(all => all.slice(0, -1).map((r) => {
+  const text = `${(r.querySelector('input') as HTMLInputElement | null)?.value ?? ''} ${r.textContent}`
+  return Number(text.match(/(\d+\.\d{4})/)?.[1]) - Number(text.match(/E2E проверка \S+ (\d\d)/)?.[1])
+}))
+async function choose(page: Page, who: any) {
+  await page.getByRole('combobox', { name: /Контрагент|Клиент/ }).first().click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type(who.companyName)
+  await page.locator('.v-overlay--active .v-list-item').filter({ hasText: who.companyName }).first().click()
+}
+
 test('seventy-five articles ticked, then another customer: one request for all prices each time, and every line has its own', async ({ page }) => {
   test.setTimeout(90_000)
   await signInForUx(page)
@@ -117,36 +145,37 @@ test('seventy-five articles ticked, then another customer: one request for all p
   await expect(qty(page, 1)).toBeEnabled()
   const asked: string[] = []
   page.on('request', r => { const { pathname } = new URL(r.url()); if (/\/pricing\/|\/warehouse\/product\/[0-9a-f]{24}/.test(pathname)) asked.push(pathname.replace(/^.*\/org\/[^/]+/, '')) })
-  await page.getByTestId('product-details').first().click()
-  const dialog = page.getByTestId('product-picker')
-  await dialog.locator('[data-testid="filter-search"] input').fill(`E2E проверка ${stamp}`)
-  for (let n = 25; n <= ARTICLES; n += 25) {
-    await expect(dialog.locator('tbody tr').filter({ hasText: `E2E проверка ${stamp}` })).toHaveCount(25)
-    if (n > 25) await expect(dialog.locator('tbody tr').filter({ hasText: products[n - 25].name })).toHaveCount(1)
-    await dialog.locator('thead input[type="checkbox"]').first().click()
-    await expect(page.getByTestId('product-picker-selected')).toContainText(String(n))
-    if (n < ARTICLES) {
-      const next = page.waitForResponse(r => /\/warehouse\/product\?/.test(r.url()))
-      await dialog.locator('.v-data-table-footer__pagination button[aria-label*="ледващ"]').first().dispatchEvent('click')
-      await next
-    }
-  }
-  await page.getByTestId('product-picker-add').click()
-  await expect(rows(page)).toHaveCount(ARTICLES + 1)
-  await expect(qty(page, 1)).toBeFocused()
+  await tickAll(page)
   expect(asked.sort()).toEqual(['/pricing/options/for-lines', '/pricing/resolve/for-lines'])
 
-  /** Each line's article and its price, read from the row's text. */
-  const priced = () => rows(page).evaluateAll(all => all.slice(0, -1).map((r) => {
-    const text = `${(r.querySelector('input') as HTMLInputElement | null)?.value ?? ''} ${r.textContent}`
-    return Number(text.match(/(\d+\.\d{4})/)?.[1]) - Number(text.match(/E2E проверка \S+ (\d\d)/)?.[1])
-  }))
-  await expect.poll(priced).toEqual(Array(ARTICLES).fill(10))
+  await expect.poll(priced(page)).toEqual(Array(ARTICLES).fill(10))
 
   asked.length = 0
-  await page.getByRole('combobox', { name: /Контрагент|Клиент/ }).first().click()
-  await page.keyboard.type(other.companyName)
-  await page.locator('.v-overlay--active .v-list-item').filter({ hasText: other.companyName }).first().click()
-  await expect.poll(priced).toEqual(Array(ARTICLES).fill(200))
+  await choose(page, other)
+  await expect.poll(priced(page)).toEqual(Array(ARTICLES).fill(200))
   expect(asked.sort()).toEqual(['/pricing/options/for-lines', '/pricing/resolve/for-lines'])
+})
+
+test('two answers lost, another customer and back: every line has the price of the customer on the document', async ({ page }) => {
+  test.setTimeout(90_000)
+  await signInForUx(page)
+  await page.goto('/invoicing/invoices/new')
+  await expect(qty(page, 1)).toBeEnabled()
+  await choose(page, customer)
+  await tickAll(page)
+  await expect.poll(priced(page)).toEqual(Array(ARTICLES).fill(10))
+  const lose = (what: RegExp) => page.route(what, route => route.fulfill({ status: 503, json: { message: 'x' } }))
+
+  // The other customer's prices come, their lists do not.
+  await lose(/\/pricing\/options/)
+  const lists = page.waitForResponse(/\/pricing\/options/)
+  await choose(page, other)
+  await lists
+  await expect.poll(priced(page)).toEqual(Array(ARTICLES).fill(200))
+  await page.unroute(/\/pricing\/options/)
+
+  // Back again, and now only the lists come: a line far down has to ask for its own.
+  await lose(/\/pricing\/resolve/)
+  await choose(page, customer)
+  await expect.poll(priced(page)).toEqual(Array(ARTICLES).fill(10))
 })
