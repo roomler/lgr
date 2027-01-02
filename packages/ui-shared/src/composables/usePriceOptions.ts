@@ -2,7 +2,9 @@ import { priceRefused } from './price-lookups'
 import { formatNumber } from '../format/format'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'config/price-precision'
 import { tierLabel, type TierLabelForm } from 'config/price-tiers'
+import { PRICED_LINES_PER_REQUEST } from 'config/stock-lines'
 import { httpClient } from './useHttpClient'
+import { askedTogether, pricedLineText } from './asked-together'
 
 export interface PriceOption {
   key: string
@@ -23,6 +25,40 @@ export interface PriceOptionsResult {
   failed?: boolean
 }
 
+interface OptionsQuestion { orgUrl: string; productId: string; contactId?: string; quantity?: number; all: boolean; signal?: AbortSignal }
+const noOptions = (): PriceOptionsResult => ({ options: [], resolvedKey: '' })
+
+/** The options of the lines asked about in one moment, in one request (#1833). */
+const askOptions = askedTogether<OptionsQuestion, PriceOptionsResult>({
+  // One the route for many lines cannot carry shares its key with nothing but its like.
+  key: q => (pricedLineText(q.productId, q.quantity) ? [q.orgUrl, q.contactId ?? '', q.all].join('|') : `${q.productId}|${q.quantity}|${q.contactId}|${q.all}`),
+  most: PRICED_LINES_PER_REQUEST,
+  async send(questions) {
+    const wanted = questions.filter(q => !q.signal?.aborted)
+    const [{ orgUrl, contactId, all }] = questions
+    const params: Record<string, string> = {}
+    if (contactId) params.contactId = contactId
+    if (all) params.all = 'true'
+    const lines = wanted.map(q => pricedLineText(q.productId, q.quantity))
+    if (wanted.length < 2 || lines.includes(null)) {
+      const answers = new Map(await Promise.all(wanted.map(async (q) => {
+        try {
+          const { data } = await httpClient.get(`${orgUrl}/pricing/options`, { params: { productId: q.productId, ...params, ...(q.quantity ? { quantity: String(q.quantity) } : {}) }, signal: q.signal })
+          return [q, data as PriceOptionsResult] as const
+        } catch (e) {
+          // One taken back is no refusal of the others.
+          if (q.signal?.aborted) return [q, noOptions()] as const
+          throw e
+        }
+      })))
+      return questions.map(q => answers.get(q) ?? noOptions())
+    }
+    const { data } = await httpClient.get(`${orgUrl}/pricing/options/for-lines`, { params: { lines: lines.join(','), ...params } })
+    // An article that is gone is null here and a refusal alone: no answer, either way (#1898).
+    return questions.map(q => data.lines[wanted.indexOf(q)] ?? { ...noOptions(), failed: !q.signal?.aborted })
+  },
+})
+
 export async function fetchPriceOptions(
   orgUrl: string,
   productId: string,
@@ -32,14 +68,9 @@ export async function fetchPriceOptions(
   signal?: AbortSignal,
 ): Promise<PriceOptionsResult> {
   try {
-    const params: Record<string, string> = { productId }
-    if (contactId) params.contactId = contactId
-    if (quantity) params.quantity = String(quantity)
-    if (all) params.all = 'true'
-    const { data } = await httpClient.get(`${orgUrl}/pricing/options`, { params, signal })
-    return data
+    return await askOptions({ orgUrl, productId, contactId, quantity, all, signal })
   } catch (e) {
-    return { options: [], resolvedKey: '', failed: !priceRefused(e) }
+    return { ...noOptions(), failed: !priceRefused(e) }
   }
 }
 

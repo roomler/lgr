@@ -91,7 +91,7 @@ describe('the keyboard walks onto a row that is only text', () => {
       const tr: any = {}
       const td: any = {}
       const input: any = { tagName: 'INPUT', type: 'text', value: '', disabled: false, readOnly: false, selectionStart: 0, selectionEnd: 0, getAttribute: () => null, focus: () => at.push(i), select: () => {} }
-      input.closest = () => td
+      input.closest = (what: string) => (what === 'td' ? td : null)
       td.closest = () => tr
       tr.closest = () => tbody
       tr.drawn = drawn

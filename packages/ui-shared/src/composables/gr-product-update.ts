@@ -1,4 +1,5 @@
 import { MAX_PRICE_TIERS } from 'config/constants'
+import { askedTogether } from './asked-together'
 import { followsPurchasePrice, priceAtMargin } from './price-precision'
 
 /**
@@ -307,4 +308,30 @@ export async function productsForSeed(
     } catch { /* those lines stay as they are */ }
   }
   return out
+}
+
+/**
+ * Reads the article of a line just picked. The lines of one pick, a hundred of them too, ask in one moment and are
+ * answered by one request (#1833); each then stages its own (`seedPicked`). One article goes by itself. It rejects for an
+ * article that was not read, one the answer leaves out too: a save says so (#1898).
+ */
+export function articleReader<P extends { id?: string; _id?: string }>(
+  one: (id: string) => Promise<P>,
+  many: (ids: string[]) => Promise<P[]>,
+): (id: string) => Promise<P> {
+  const ask = askedTogether<string, P | undefined>({
+    key: () => '',
+    most: SEED_BATCH,
+    async send(asked) {
+      const ids = [...new Set(asked)]
+      if (ids.length === 1) return one(ids[0]).then((p) => asked.map(() => p))
+      const byId = new Map((await many(ids)).map((p) => [String(p.id ?? p._id), p]))
+      return asked.map((id) => byId.get(id))
+    },
+  })
+  return async (id) => {
+    const product = await ask(id)
+    if (!product) throw new Error('not read')
+    return product
+  }
 }

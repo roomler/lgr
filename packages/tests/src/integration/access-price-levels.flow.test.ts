@@ -128,6 +128,22 @@ describe('C.6 resolution is not visibility', () => {
     expect(admins.json.options.map((o: any) => o.name)).toContain('Цена 3')
   })
 
+  // #1833: a document's lines priced in one request answer as each would alone, hidden levels included.
+  it('the prices of several lines at once are the answers of each alone, and none for another org\'s article', async () => {
+    const other = await Product.create({ orgId: (await createTestOrg())._id, sku: 'OTHER', name: 'Other', category: 'x', type: 'goods', unit: 'pcs', purchasePrice: 1, sellingPrice: 77, taxRate: 20 } as any)
+    const lines = `${productId}:1,${other._id},${productId}:12.5`
+    for (const who of ['seller', 'admin']) {
+      for (const [path, over] of [['resolve', ''], ['options', ''], ['options', '&all=true']]) {
+        const alone = await Promise.all(['&quantity=1', '&quantity=12.5'].map(q => call('GET', `/pricing/${path}?productId=${productId}&contactId=${contactId}${q}${over}`, tokens[who])))
+        const many = await call('GET', `/pricing/${path}/for-lines?lines=${lines}&contactId=${contactId}${over}`, tokens[who])
+        expect(many.status).toBe(200)
+        expect(many.json.lines).toEqual([alone[0].json, null, alone[1].json])
+      }
+    }
+    expect((await call('GET', '/pricing/resolve/for-lines?lines=nonsense', tokens.admin)).status).toBe(422)
+    expect((await call('GET', `/pricing/resolve/for-lines?lines=${Array(101).fill(productId).join(',')}`, tokens.admin)).status).toBe(422)
+  })
+
   it("the customer on Цена 3 pays Цена 3 whoever issues the document, and the Seller is not told the level's name", async () => {
     const mine = await call('GET', `/pricing/resolve?productId=${productId}&contactId=${contactId}`, tokens.seller)
     const admins = await call('GET', `/pricing/resolve?productId=${productId}&contactId=${contactId}`, tokens.admin)
