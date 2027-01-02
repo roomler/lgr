@@ -27,7 +27,7 @@ const EXE: &str = "lgr-desktop-updating.exe";
 /// How long the installer of a keeper begun ahead may take to be there, with the shell that starts it still open: a virus
 /// scan reads its 42 MB first.
 const COMES: Duration = Duration::from_secs(60);
-/// The longest an installer may be at work.
+/// The longest an installer may be at work, from when the keeper first saw it: one begun ahead may see it a minute later.
 const LIMIT: Duration = Duration::from_secs(120);
 /// How long after its end the till it starts may take to be there.
 const TILL_WAIT: Duration = Duration::from_secs(10);
@@ -40,6 +40,13 @@ const ENDED_WAIT: Duration = Duration::from_secs(5);
 const TRIES: Duration = Duration::from_secs(30);
 const AGAIN: Duration = Duration::from_secs(1);
 const AGAIN_LATER: Duration = Duration::from_secs(10);
+
+/// A name that the shells and the keeper of this app share on a machine. ⚠ A test has its own, or it would meet the LGR
+/// Desktop that is open where it runs.
+fn named(what: &str) -> String {
+    let app = if cfg!(test) { format!("com.lgr.test-{}", std::process::id()) } else { APP_IDENTIFIER.to_string() };
+    format!("{app}-{what}")
+}
 
 /// What the keeper does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +67,8 @@ pub enum Act {
 pub struct Watch {
     /// Begun ahead of its installer, which was not seen yet: the till that is open is the shell that starts it.
     awaits: bool,
+    /// When the installer was first seen.
+    seen: Option<Duration>,
     gone: Option<Duration>,
     ended: Option<Duration>,
     started: Option<Duration>,
@@ -69,17 +78,23 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// A keeper begun before its installer.
-    pub fn ahead() -> Self {
-        Watch { awaits: true, ..Watch::default() }
+    /// `ahead`: the keeper was begun before its installer.
+    pub fn begun(ahead: bool) -> Self {
+        Watch { awaits: ahead, ..Watch::default() }
+    }
+
+    /// Whether the person is told of an update. ⚠ Not before the installer is there: the shell may still call this keeper off.
+    pub fn tells(&self, installer: bool) -> bool {
+        installer || !self.awaits
     }
 
     pub fn step(&mut self, installer: bool, till: bool, at: Duration) -> Act {
         if installer {
             self.awaits = false;
             self.gone = None;
+            let seen = *self.seen.get_or_insert(at);
             return match self.ended {
-                None if at >= LIMIT => {
+                None if at - seen >= LIMIT => {
                     self.ended = Some(at);
                     Act::EndInstaller
                 }
@@ -88,7 +103,8 @@ impl Watch {
             };
         }
         if till {
-            return if self.awaits && at < COMES { Act::Wait } else { Act::Done };
+            // (where none was there for a moment, this is another one than the shell that was to start the installer)
+            return if self.awaits && self.gone.is_none() && at < COMES { Act::Wait } else { Act::Done };
         }
         let gone = *self.gone.get_or_insert(at);
         match (self.started, self.failed) {
@@ -178,13 +194,10 @@ pub fn prepare(dir: &Path) -> Result<PathBuf, String> {
     Ok(keeper)
 }
 
-/// Start `keeper`: for this program, in `dir`, and `own` are the arguments a till is started with again.
-pub fn begin(keeper: &Path, dir: &Path, own: &[std::ffi::OsString]) -> Result<u32, String> {
-    start(FLAG, keeper, dir, own).map(|c| c.id())
-}
-
-fn start(flag: &str, keeper: &Path, dir: &Path, own: &[std::ffi::OsString]) -> Result<std::process::Child, String> {
+/// Start `keeper`: for this program, in `dir`, with the arguments a till is started with again.
+fn start(flag: &str, keeper: &Path, dir: &Path) -> Result<std::process::Child, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let own = std::env::args_os().skip(1);
     let child = std::process::Command::new(keeper).arg(flag).arg(me).arg(dir).args(own).current_dir(dir).spawn();
     child.map_err(|e| format!("the keeper did not start: {e}"))
 }
@@ -194,23 +207,60 @@ fn start(flag: &str, keeper: &Path, dir: &Path, own: &[std::ffi::OsString]) -> R
 /// ⚠ Before the installer, never after it: an installer with our guard closes this shell within 0.4 s of its own start, and
 /// with the keeper begun after it there was none in one of two runs (1 January 2027): nobody was told, and an
 /// installer that hung would have had nobody to end it. Without one the installer runs all the same.
-pub struct Ahead(Result<std::process::Child, String>);
+pub struct Ahead {
+    dir: PathBuf,
+    /// Its program and its process.
+    keeper: Result<(PathBuf, std::process::Child), String>,
+}
 
 pub fn begin_ahead(dir: &Path) -> Ahead {
-    let own: Vec<_> = std::env::args_os().skip(1).collect();
-    Ahead(prepare(dir).and_then(|k| start(FLAG_AHEAD, &k, dir, &own)))
+    Ahead::begin(prepare(dir), dir)
 }
 
 impl Ahead {
+    fn begin(program: Result<PathBuf, String>, dir: &Path) -> Self {
+        Ahead { dir: dir.to_path_buf(), keeper: program.and_then(|k| start(FLAG_AHEAD, &k, dir).map(|child| (k, child))) }
+    }
+
     /// Why there is none.
     pub fn missing(&self) -> Option<&str> {
-        self.0.as_ref().err().map(String::as_str)
+        self.keeper.as_ref().err().map(String::as_str)
+    }
+
+    /// Right after the installer's spawn: `runs` says whether it is at work.
+    pub fn settle(mut self, runs: bool) {
+        if runs {
+            self.stays();
+        } else {
+            self.call_off();
+        }
+    }
+
+    /// The spawn took longer than the keeper waits for an installer (`COMES`), so it has left: another one is begun.
+    /// ⚠ Ahead too: this shell may still be open. ⚠ Never two: one that finds another at work leaves (`only_keeper`).
+    fn stays(&mut self) {
+        let Ok((program, child)) = &mut self.keeper else { return };
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let log = Logger::new(self.dir.join("logs"));
+        match start(FLAG_AHEAD, program, &self.dir) {
+            Ok(c) => {
+                log.info(&format!("keeper: the one begun ahead had left before the installer came; another is begun (pid {})", c.id()));
+                *child = c;
+            }
+            Err(e) => log.warn(&format!("keeper: the one begun ahead had left before the installer came, and no other was begun ({e})")),
+        }
     }
 
     /// No installer runs after all, and this till stays open: nobody is told of an update.
-    pub fn call_off(self) {
-        if let Ok(mut child) = self.0 {
-            let _ = child.kill();
+    fn call_off(&mut self) {
+        let Ok((_, child)) = &mut self.keeper else { return };
+        let log = Logger::new(self.dir.join("logs"));
+        // (ended so, it says nothing itself, and its last word was that an update is made)
+        match child.kill() {
+            Ok(()) => log.info("keeper: called off, no installer runs"),
+            Err(e) => log.warn(&format!("keeper: no installer runs, and it could not be called off ({e}): it leaves by itself")),
         }
     }
 }
@@ -242,9 +292,9 @@ pub fn leaves(dir: &Path, running: &str, installs_here: bool, log: &Logger) -> b
         log.info(&format!("opened again while the installer of {v} runs (pid {pid}): this start leaves, the till opens after it"));
         return true;
     }
-    let own: Vec<_> = std::env::args_os().skip(1).collect();
-    let e = match prepare(dir).and_then(|k| begin(&k, dir, &own)) {
+    let e = match prepare(dir).and_then(|k| start(FLAG, &k, dir)) {
         Ok(keeper) => {
+            let keeper = keeper.id();
             log.info(&format!("opened again while the installer of {v} runs (pid {pid}): this start leaves, and its keeper (pid {keeper}) waits"));
             return true;
         }
@@ -273,14 +323,13 @@ pub fn run(args: &[std::ffi::OsString], ahead: bool) -> i32 {
     }
     let locale = std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|s| s["locale"].as_str().map(str::to_string));
     let open = || win::Ui::open(words(locale.as_deref().unwrap_or_default(), &crate::closing::system_language()));
-    // ⚠ Begun ahead, it says nothing before the installer is there: the shell may still call it off.
-    let mut ui = (!ahead).then(open);
-    let (began, mut watch, mut pressed) = (Instant::now(), if ahead { Watch::ahead() } else { Watch::default() }, Instant::now());
+    let mut ui = None;
+    let (began, mut watch, mut pressed) = (Instant::now(), Watch::begun(ahead), Instant::now());
     let mut failure = String::new();
     log.info(&format!("keeper: an update is made; waiting for its installer {:?}", at_work(&dir)));
     loop {
         let work = at_work(&dir);
-        if !work.is_empty() && ui.is_none() {
+        if ui.is_none() && watch.tells(!work.is_empty()) {
             ui = Some(open());
         }
         let act = watch.step(!work.is_empty(), win::till_comes(), began.elapsed());
@@ -350,7 +399,7 @@ pub fn words(chosen: &str, system: &str) -> Words {
 /// two through when the second comes before the first has made its window: two tills on one printer.
 pub fn alone() -> bool {
     let began = Instant::now();
-    while !win::take(&format!("{APP_IDENTIFIER}-one")) {
+    while !win::take(&named("one")) {
         // There is a window to hand over to: the plugin does it.
         if win::instance_window() || began.elapsed() >= Duration::from_secs(10) {
             return true;
@@ -361,7 +410,7 @@ pub fn alone() -> bool {
 }
 
 mod win {
-    use super::{Words, APP_IDENTIFIER, EXE};
+    use super::{named, Words, EXE};
     use std::sync::atomic::{AtomicU8, Ordering};
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::BOOL;
@@ -390,11 +439,11 @@ mod win {
     }
 
     pub fn only_keeper() -> bool {
-        take(&format!("{APP_IDENTIFIER}-keeper"))
+        take(&named("keeper"))
     }
 
     fn event() -> Vec<u16> {
-        wide(&format!("{APP_IDENTIFIER}-keeper-show"))
+        wide(&named("keeper-show"))
     }
 
     /// The keeper that runs shows itself again. False: none runs.
@@ -413,12 +462,12 @@ mod win {
 
     /// A till runs, or one is starting.
     pub fn till_comes() -> bool {
-        crate::rollback::another_instance_running() || crate::rollback::named_mutex_exists(&format!("{APP_IDENTIFIER}-one"))
+        ["sim", "one"].iter().any(|n| crate::rollback::named_mutex_exists(&named(n)))
     }
 
     /// The running shell's window that takes a second start (tauri-plugin-single-instance).
     pub fn instance_window() -> bool {
-        let (class, name) = (wide(&format!("{APP_IDENTIFIER}-sic")), wide(&format!("{APP_IDENTIFIER}-siw")));
+        let (class, name) = (wide(&named("sic")), wide(&named("siw")));
         // SAFETY: both are NUL-terminated and outlive the call.
         !unsafe { FindWindowW(class.as_ptr(), name.as_ptr()) }.is_null()
     }
@@ -517,6 +566,13 @@ mod win {
     }
 
     fn dialog(words: &Words, what: u8, state: &AtomicU8) {
+        // (no window of a test on anybody's screen)
+        while cfg!(test) && state.load(Ordering::SeqCst) == what {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if cfg!(test) {
+            return;
+        }
         let (caption, title) = (wide("LGR Desktop"), wide(&words.title));
         let text = wide(if what == STUCK { &words.stuck } else { &words.text });
         let shown = Shown { what, state };
@@ -545,3 +601,5 @@ mod win {
 #[cfg(test)]
 #[path = "keeper_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub use tests::remove_soon;

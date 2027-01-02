@@ -576,6 +576,52 @@ fn an_installer_that_runs_has_the_machine_whatever_hangs_or_fails_after_it() {
     assert_eq!(concluded(first, brief, fails, |_| {}).0, "leave");
 }
 
+/// With the installer's own way to start (`install.rs`), wired as `StartTill::install` has it.
+#[test]
+fn an_installer_that_cannot_be_started_opens_the_till() {
+    let none = std::env::temp_dir().join(format!("lgr-1752-none-{}", std::process::id()));
+    let first = Arc::new(First::default());
+    let mine = first.clone();
+    let start = move || match crate::install::spawn_installer_if(&none, None, std::path::Path::new("lgr-no-such-installer.exe"), &|_| {}, Some(&mine)) {
+        Ok(_) => End::Installing,
+        Err(e) => End::Opens(e.split(':').next().unwrap().into()),
+    };
+    assert_eq!(concluded(first, SHORT, start, |_| {}).0, "Opens(\"installer_not_started\") open");
+}
+
+/// ⚠ It has the machine from its own start on: a till that opened beside it would be closed by it, or be a second one.
+#[test]
+fn an_installer_that_was_started_keeps_the_till_shut_whatever_comes_after() {
+    let first = Arc::new(First::default());
+    let mine = first.clone();
+    let start = move || {
+        let spawn = || std::process::Command::new(std::env::current_exe()?).arg("--list").stdout(std::process::Stdio::null()).spawn();
+        crate::install::spawn_for(Some(&mine), spawn).unwrap().wait().unwrap();
+        panic!("the disk")
+    };
+    assert_eq!(concluded(first, SHORT, start, |_| {}).0, "leave");
+}
+
+/// A virus scan holds the installer's file, so that its start comes back only after the whole start's bound.
+#[test]
+fn an_installer_whose_own_start_outlasts_the_bound_opens_the_till_and_is_ended() {
+    let (let_go, held) = mpsc::channel::<()>();
+    let (tx, came) = mpsc::channel();
+    let first = Arc::new(First::default());
+    let mine = first.clone();
+    let start = move || {
+        let spawn = || {
+            held.recv().unwrap();
+            std::process::Command::new(std::env::current_exe()?).arg("--list").stdout(std::process::Stdio::null()).spawn()
+        };
+        tx.send(crate::install::spawn_for(Some(&mine), spawn).map(drop)).unwrap();
+        End::Installing
+    };
+    assert_eq!(concluded(first, Waits { all: MS(300), ..SHORT }, start, |_| {}).0, "Missed(Slow, \"took_too_long\") open");
+    let_go.send(()).unwrap();
+    assert_eq!(came.recv_timeout(Duration::from_secs(20)).unwrap(), Err("installer_too_late".into()), "it started beside the open till");
+}
+
 // ── The shell opened again while the installer of its last start runs (F2) ───────────────────────
 
 #[test]
@@ -620,7 +666,7 @@ fn a_start_counts_its_end_before_the_till_opens_and_shares_one_first_with_its_in
     assert!(begin.find("counted(t, &version, end)").unwrap() < begin.find("before();").unwrap());
     assert!(begin.contains("proven: Mutex::new(None), first };") && begin.contains("conclude(&first, WAITS, start, late, leave, said, opens);"));
     let install = include_str!("install.rs").replace("\r\n", "\n");
-    assert_eq!(install.matches("&|| self.first.is(crate::start_install::Side::Installer)").count(), 1);
+    assert!(install.contains("match spawn_installer_if(&self.dir, Some(turn), &installer, &|m| self.log(m), Some(&self.first)) {"));
     assert_eq!(install.matches("self.first.till_opened()").count(), 3, "before the notice and `installing`, before the installer, and when it could not be ended");
 }
 

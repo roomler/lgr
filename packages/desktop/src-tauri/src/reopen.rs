@@ -47,10 +47,17 @@ pub fn after_update(kept: Option<&Shown>, running: &str, server: &str) -> bool {
 
 /// A crash-looping `running` hands over to the version before it. It never kept its own window (nothing
 /// is kept before the UI is up), so what is kept is still the word of the very version gone back to:
-/// named as `running`'s, that version's start reads it as the start an update made.
-pub fn hand_back(path: &Path, running: &str) {
-    if let Some(kept) = read(path) {
-        let _ = keep(path, &Shown { version: running.to_string(), ..kept });
+/// named as `running`'s, that version's start reads it as the start an update made. What was kept is the answer.
+pub fn hand_back(path: &Path, running: &str) -> Option<Shown> {
+    let was = read(path)?;
+    let _ = keep(path, &Shown { version: running.to_string(), ..was.clone() });
+    Some(was)
+}
+
+/// It hands over to nobody after all, and starts itself: what was kept stands, or this start would not show the app.
+pub fn not_handed_back(path: &Path, was: Option<Shown>) {
+    if let Some(was) = was {
+        let _ = keep(path, &was);
     }
 }
 
@@ -94,8 +101,11 @@ mod tests {
         for _ in 0..3 {
             assert!(after_update(read(&p).as_ref(), "0.1.19", SRV));
         }
-        hand_back(&p, "0.1.19");
+        let was = hand_back(&p, "0.1.19");
         assert!(after_update(read(&p).as_ref(), "0.1.18", SRV));
+        // Its installer did not start: 0.1.19 starts once more, and shows the app.
+        not_handed_back(&p, was);
+        assert!(after_update(read(&p).as_ref(), "0.1.19", SRV));
         // One that stood on the overview still does.
         keep(&p, &shown("0.1.18", false)).unwrap();
         hand_back(&p, "0.1.19");
@@ -107,7 +117,8 @@ mod tests {
     fn what_is_kept_reads_back_and_a_broken_file_is_nothing_kept() {
         let p = file("keep");
         assert_eq!(read(&p), None);
-        hand_back(&p, "0.1.19");
+        let was = hand_back(&p, "0.1.19");
+        not_handed_back(&p, was);
         assert_eq!(read(&p), None, "nothing kept is nothing to hand back");
         keep(&p, &shown("0.1.19", true)).unwrap();
         assert_eq!(read(&p), Some(shown("0.1.19", true)));

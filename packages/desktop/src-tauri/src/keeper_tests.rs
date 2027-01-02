@@ -50,15 +50,42 @@ fn an_installer_that_hangs_is_ended_and_a_till_started_at_once() {
 #[test]
 fn a_keeper_begun_ahead_waits_for_its_installer_beside_the_open_shell() {
     let run = |to: u64, see: fn(u64) -> (bool, bool)| {
-        let mut w = Watch::ahead();
+        let mut w = Watch::begun(true);
         (0..=to).map(|at| (at, w.step(see(at).0, see(at).1, S(at)))).filter(|(_, a)| *a != Act::Wait).collect::<Vec<_>>()
     };
+    // One that a press begins has no such till to wait beside.
+    assert_eq!(Watch::begun(false).step(false, true, S(0)), Act::Done);
     // The installer at 3 s closes the shell, ends at 8 s, and its own start of the app is there at 9 s.
     assert_eq!(run(9, |at| ((3..8).contains(&at), !(4..9).contains(&at))), [(9, Act::Done)]);
     // None comes and the shell stays open (it could not end its keeper): not for ever.
     assert_eq!(run(60, |_| (false, true)), [(60, Act::Done)]);
     // None comes and the shell is gone: a till is started, as after any installer.
     assert_eq!(run(12, |at| (false, at < 2)).first(), Some(&(12, Act::StartTill)));
+    // And another till came by itself: that is the end of it, or its person's closing it at 40 s would open one more.
+    assert_eq!(run(3, |at| (false, at != 2)), [(3, Act::Done)]);
+    // Its shell gone a moment before it was seen: the till it starts has its 10 s from its own end.
+    assert_eq!(run(18, |at| ((3..8).contains(&at), at < 2)), [(18, Act::StartTill)]);
+    // ⚠ The installer's 2 minutes are its own, however late it came.
+    for came in [0, 50, 59] {
+        let mut w = Watch::begun(true);
+        let end = (0..).find(|at| w.step(*at >= came, *at < came, S(*at)) == Act::EndInstaller);
+        assert_eq!(end, Some(came + 120), "one that came at {came} s");
+    }
+}
+
+/// Nobody is told of an update before its installer is there, which may be called off. From then on the window stays.
+#[test]
+fn a_keeper_begun_ahead_tells_nobody_before_it_sees_the_installer() {
+    let mut w = Watch::begun(true);
+    w.step(false, true, S(1));
+    assert!(!w.tells(false) && w.tells(true));
+    w.step(true, true, S(2));
+    assert!(w.tells(false));
+    assert!(Watch::begun(false).tells(false), "begun by a press: the person is there");
+    let run = include_str!("keeper.rs").replace("\r\n", "\n");
+    let run = &run[run.find("\npub fn run(").unwrap()..];
+    assert!(run.contains("Watch::begun(ahead)") && run.contains("let mut ui = None;"));
+    assert!(run.contains("if ui.is_none() && watch.tells(!work.is_empty()) {\n            ui = Some(open());"));
 }
 
 /// A till that could not be started is tried again each second for 30 s; then the person is told, once, and it is tried on.
@@ -173,6 +200,90 @@ fn an_installer_at_work_is_found_and_can_be_ended() {
     }
 }
 
+/// Remove `d`, once the program in it that was just ended lets go of its file.
+pub fn remove_soon(d: &Path) {
+    let gone = (0..100).any(|_| std::fs::remove_dir_all(d).is_ok() || { std::thread::sleep(Duration::from_millis(100)); !d.exists() });
+    assert!(gone, "{}", d.display());
+}
+
+/// The keeper itself, twice. ⚠ Two at work would be two windows, and two that start a till.
+#[test]
+fn a_keeper_stays_until_a_till_runs_and_is_the_only_one() {
+    let d = folder("run");
+    // (a program that can be neither put right nor started, whatever happens)
+    let args = [d.join("none").join("app.exe").into_os_string(), d.clone().into_os_string()];
+    let begin = || {
+        let (args, (tx, ended)) = (args.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || tx.send(run(&args, false)));
+        ended
+    };
+    let log = Logger::new(d.join("logs")).path();
+    let said = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().matches(what).count();
+    let first = begin();
+    assert!((0..200).any(|_| said("waiting for its installer") == 1 || { std::thread::sleep(Duration::from_millis(50)); false }));
+    assert!(first.recv_timeout(Duration::from_millis(500)).is_err(), "no till runs");
+    assert_eq!(begin().recv_timeout(S(10)), Ok(0), "one is at work: the second leaves");
+    assert_eq!(said("waiting for its installer"), 1);
+    assert!(win::take(&named("one")), "a till");
+    assert_eq!(first.recv_timeout(S(10)), Ok(0));
+    assert_eq!(said("a till runs"), 1);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A keeper's program that says with which flag it was begun, for which program and which folder, and leaves.
+fn says_and_leaves(d: &Path) -> PathBuf {
+    let k = d.join("keeper.cmd");
+    std::fs::write(&k, "@echo %~1,%~2,%~3>>\"%~dp0begun.txt\"\r\n").unwrap();
+    k
+}
+
+/// One begun ahead, which runs for 30 s.
+fn runs_on(d: &Path) -> (Ahead, crate::update::InstallerRun) {
+    let child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let run = procs::identify(child.id());
+    (Ahead { dir: d.to_path_buf(), keeper: Ok((says_and_leaves(d), child)) }, run)
+}
+
+/// An installer that came after the keeper had left gets another one, and only then.
+#[test]
+fn a_keeper_that_left_before_its_installer_came_is_begun_again() {
+    let d = folder("again");
+    let begun = || std::fs::read_to_string(d.join("begun.txt")).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+    let mut a = Ahead::begin(Ok(says_and_leaves(&d)), &d);
+    let wait = |a: &mut Ahead| a.keeper.as_mut().unwrap().1.wait().map(drop).unwrap();
+    wait(&mut a);
+    // ⚠ Ahead, both times: the shell that starts the installer is still open, and another keeper would leave at once.
+    let ahead = format!("{FLAG_AHEAD},{},{}", std::env::current_exe().unwrap().display(), d.display());
+    assert_eq!(begun(), std::slice::from_ref(&ahead));
+    a.stays();
+    wait(&mut a);
+    assert_eq!(begun(), [ahead.clone(), ahead]);
+    std::fs::remove_file(d.join("begun.txt")).unwrap();
+    // One that is there stays the only one.
+    let (mut a, run) = runs_on(&d);
+    a.stays();
+    assert_eq!(a.keeper.as_ref().unwrap().1.id(), run.pid);
+    a.settle(true);
+    assert_eq!(procs::start_of(run.pid), Ok(Some(run.start)), "an installer runs: its keeper stays");
+    procs::end(run.pid);
+    assert_eq!(begun(), [""; 0]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// No installer runs after all: its keeper is ended, and the log says so.
+#[test]
+fn a_keeper_that_is_called_off_ends_and_the_log_says_so() {
+    let d = folder("off");
+    let (a, run) = runs_on(&d);
+    a.settle(false);
+    let ended = |_: &u32| procs::start_of(run.pid) != Ok(Some(run.start.clone()));
+    assert!((0..100).inspect(|_| std::thread::sleep(Duration::from_millis(100))).any(|i| ended(&i)), "it runs on");
+    let log = std::fs::read_to_string(Logger::new(d.join("logs")).path()).unwrap();
+    assert!(log.trim_end().ends_with("keeper: called off, no installer runs"), "{log}");
+    assert!(!d.join("begun.txt").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn the_keeper_speaks_the_four_languages() {
     let all = ["en", "bg", "de", "mk"].map(|l| words(l, "en"));
@@ -205,9 +316,9 @@ fn a_shell_leaves_before_it_is_a_start_and_every_installer_has_its_keeper() {
     let install = include_str!("install.rs").replace("\r\n", "\n");
     let spawn = &install[at(&install, "pub fn spawn_installer_if(")..];
     // ⚠ Begun before the installer, which closes the shell before it comes to anything else.
-    assert!(at(spawn, "keeper::begin_ahead(dir)") < at(spawn, "command.spawn()") && at(spawn, "command.spawn()") < at(spawn, "keeper.call_off()"));
+    assert!(at(spawn, "keeper::begin_ahead(dir)") < at(spawn, "command.spawn()"));
     let guard = &main[at(&main, "\nfn start_guard_inner() {")..];
-    assert!(at(guard, "keeper::begin_ahead(&dir)") < at(guard, "rollback::run_installer(") && at(guard, "rollback::run_installer(") < at(guard, "keeper.call_off()"));
+    assert!(at(guard, "start_way_back(&dir, running, &logger, || match (&to_run, kept) {") < at(guard, "install::keep_installer("));
 }
 
 /// ⚠ A second start may reach the first before `setup` has made its state: asked for there, the first one ends.

@@ -19,7 +19,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
 - ⚠ **`open` runs however the install ends**, a panic too (`conclude`, tested without an app). A wait of the start is held by the clock
   (`within`), never by the call's own time-out: a proxy lookup, PowerShell, a disk and `CreateProcess` have none. A new step goes
   inside `WAITS.all`; what must be written before the till opens goes in `before`.
-- ⚠ **The till and the installer never both have the machine** (`First`): whichever comes first. The shell ends an installer only right
+- ⚠ **The till and the installer never both have the machine** (`First`): whichever comes first. ⚠ `First::is` takes it: asked before the
+  installer runs, an installer that cannot start, or is slow to, leaves no till at all (`spawn_for` only looks then). The shell ends an installer only right
   after its spawn, before the disk is written (`spawn_installer_if`): later, only the keeper does, which has the file to put back.
 - ⚠ **A till that misses at its starts must fall back** (`StartsMissed`): said `startInstall: true` for good, the cloud never updates it. A
   new end of a start is `End::Missed` unless somebody's word made it.
@@ -27,7 +28,8 @@ Part of [`nodes.md`](../nodes.md), the rule of its area. The turn itself: [`the-
   Tauri's passive installer (`/P`) then asks "Abort, Retry, Ignore" for good; the silent one (`/S`) skips the file and says 0. So the look comes
   before the start guard, again after a wait for another shell (`alone`), and first in `setup`. Nothing slow goes before it.
 - ⚠ **A plugin's callback may run before `setup`** (`second_start`): `try_state`, never `state`. A panic there ends the process.
-- ⚠ **Every new way to start an installer starts the keeper BEFORE it** (`begin_ahead`; `call_off` where no installer runs after all): the
+- ⚠ **Every new way to start an installer starts the keeper BEFORE it** (`begin_ahead`), and says right after the spawn whether one runs (`settle`: a
+  keeper that had left is begun again, one without an installer is ended). What must be on disk for the next start goes before the spawn too: the
   installer closes the shell within 0.4 s, and begun after it the keeper was missing in one of two runs. Ahead, it shows nothing until it sees the installer.
   The keeper's file never has the app's name, by which the installer closes it, and the keeper presses Retry, never Ignore.
   Always `/P`, the way back too: under `/S` nothing asks, and a file in use is skipped (22 of 22 with somebody opening the till again).

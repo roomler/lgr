@@ -163,9 +163,10 @@ whole wait.
 leaves at once, before it counts as a start or opens anything (#1752): it runs from the very file the installer has to replace. What
 stays is **the keeper**, a copy of the shell's program under another name, started before each installer. It shows that an update is made,
 presses Retry when the installer could not write the file, and starts a till where none is there 10 seconds after the installer ended.
-**An installer still at work after 2 minutes is ended.** The app's file is then the version before, or the new one with its Windows
-signature proven, or the version before is put back; and the till opens. Where another program holds the file, the keeper tries each
+**An installer still at work after 2 minutes is ended**, counted from when the keeper first saw it. The app's file is then the version
+before, or the new one with its Windows signature proven, or the version before is put back; and the till opens. Where another program holds the file, the keeper tries each
 second for 30 seconds, then tells the person and tries on, every 10 seconds, until a till runs. Its turn's word is decided as ever (section 6): no installer runs.
+A keeper whose installer is not there within a minute leaves, with the till open; another is started when that installer does start.
 
 **After `cloud_at_start`** the shell asks again after 4 hours, or at once on an admin's `desktop:update`: only a start or a newer
 version changes that answer.
