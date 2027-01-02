@@ -79,6 +79,8 @@ describe('roundTo: the figure as it is written', () => {
   it('a figure printed with an exponent is rounded as the double it is', () => {
     expect(roundTo(1e-7, 4)).toBe(0)
     expect(roundTo(1.5e21, 4)).toBe(1.5e21)
+    // A code scanned over „10" in a quantity: 15 digits, which 8 places would shift past 1e21.
+    expect([roundTo(103809958169491, 8), roundTo(-1e13, 8), roundTo(1e19, 2), roundTo(9999999999999.5, 8)]).toEqual([103809958169491, -1e13, 1e19, 9999999999999.5])
   })
 
   it('reads a number handed over as text', () => {
@@ -310,7 +312,11 @@ describe('the product form computes with the one rule', () => {
 
   it('every price and margin on the pricing tab is a DecimalField with its decimals named', () => {
     expect(pricing.length).toBeGreaterThan(0)
-    const fields = pricing.match(/<DecimalField[\s\S]*?\/>/g) ?? []
+    const all = pricing.match(/<DecimalField[\s\S]*?\/>/g) ?? []
+    // Two figures there are no price and no margin (#1882): the tax rate, and the quantity a tier starts at.
+    const plain = all.filter(f => /v-model="(form\.taxRate|tier\.minQuantity)"/.test(f))
+    expect(plain).toHaveLength(2)
+    const fields = all.filter(f => !plain.includes(f))
     // Top: purchase, selling, its margin, the read-only margin. Table: the two base rows (3 fields) and a tier's two.
     expect(fields.length).toBe(9)
     for (const f of fields) expect(f).toMatch(/:decimals="(PRICE_DECIMALS|PERCENT_DECIMALS)"/)

@@ -74,10 +74,10 @@
             />
           </v-col>
           <v-col cols="12" sm="6" md="2">
-            <v-text-field v-model.number="form.paidAmount" type="number" min="0" step="0.01" :label="$t('accounting.journalEntry.payment.paidAmount')" :disabled="!editable" />
+            <DecimalField v-model="form.paidAmount" :min-decimals="2" blank min="0" :label="$t('accounting.journalEntry.payment.paidAmount')" :disabled="!editable" />
           </v-col>
           <v-col cols="12" sm="6" md="2">
-            <v-text-field v-model.number="form.paidCash" type="number" min="0" step="0.01" :label="$t('accounting.journalEntry.payment.paidCash')" :disabled="!editable" :rules="rule('paidCash')" />
+            <DecimalField v-model="form.paidCash" :min-decimals="2" blank min="0" :label="$t('accounting.journalEntry.payment.paidCash')" :disabled="!editable" :rules="rule('paidCash')" />
           </v-col>
           <v-col cols="12" sm="6" md="3">
             <v-text-field v-model="form.bankOperation" :label="$t('accounting.journalEntry.payment.bankOperation')" :disabled="!editable" maxlength="100" />
@@ -156,8 +156,8 @@
               <td><v-text-field v-model="link.docType" density="compact" variant="underlined" hide-details maxlength="20" :aria-label="$t('accounting.journalEntry.links.docType')" /></td>
               <td><v-text-field v-model="link.docNumber" density="compact" variant="underlined" hide-details maxlength="40" :aria-label="$t('accounting.journalEntry.links.docNumber')" /></td>
               <td><v-text-field v-model="link.date" type="date" density="compact" variant="underlined" hide-details :aria-label="$t('accounting.journalEntry.links.date')" /></td>
-              <td><v-text-field v-model.number="link.amount" type="number" step="0.01" density="compact" variant="underlined" hide-details class="text-end" :aria-label="$t('accounting.journalEntry.links.amount')" /></td>
-              <td><v-text-field v-model.number="link.amountFx" type="number" step="0.01" density="compact" variant="underlined" hide-details class="text-end" :aria-label="$t('accounting.journalEntry.links.amountFx')" /></td>
+              <td><DecimalField v-model="link.amount" :min-decimals="2" blank density="compact" variant="underlined" hide-details class="text-end" :aria-label="$t('accounting.journalEntry.links.amount')" /></td>
+              <td><DecimalField v-model="link.amountFx" :min-decimals="2" blank density="compact" variant="underlined" hide-details class="text-end" :aria-label="$t('accounting.journalEntry.links.amountFx')" /></td>
               <td>
                 <v-btn icon="mdi-close" size="x-small" variant="text" :title="$t('accounting.journalEntry.links.remove')" :aria-label="$t('accounting.journalEntry.links.remove')" @click.stop="form.links.splice(idx, 1)" />
               </td>
@@ -211,6 +211,7 @@ import DateField from 'ui-shared/components/DateField.vue'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { formProblems, headerSummary, switchLabel, type HeaderForm, type HeaderLinkForm } from '../views/accounting/journal-header-form'
 import type { JournalEntryDetail } from '../store/accounting.store'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const props = defineProps<{
   /** The entry as loaded (a new one has none): what the card shows beside its fields. */

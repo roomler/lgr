@@ -78,11 +78,10 @@
             />
           </v-col>
           <v-col cols="12" sm="3">
-            <v-text-field
-              v-model.number="form.exchangeRate"
+            <DecimalField
+              v-model="form.exchangeRate"
               :label="$t('invoicing.exchangeRate')"
-              type="number"
-              step="0.0001"
+              blank
               min="0"
             />
           </v-col>
@@ -104,6 +103,7 @@
 import ContactPartyBlock from '../ContactPartyBlock.vue'
 import OrgPartyBlock from '../OrgPartyBlock.vue'
 import DateField from 'ui-shared/components/DateField.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const props = defineProps<{ doc: any }>()
 const {

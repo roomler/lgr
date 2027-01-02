@@ -130,10 +130,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - **The app asks, never the browser** (FR-31.17): `await askConfirm({ text, confirm: t('common.delete'), danger: true })`
   (`ui-shared/composables/confirm.ts`). ⚠ `unit/fields-and-dialogs.test.ts` fails on `confirm(`, `alert(` or
   `prompt(` of the browser, and on a new raw `type="number"` input: a figure is a `DecimalField`, which takes a comma.
+  ⚠ Without `blank` an emptied one tells its form 0: an optional figure, or one the form asks for, needs it (#1882).
 - ⚠ **A typed text that is no figure is never replaced in silence** (#1882; the reader, `config/price-precision#readFigure`:
   null for nothing, NaN for „3,,50"). `DecimalField`, `PriceCombobox` and `TaxRateCombobox` keep it, marked. `EntityFormShell`
   and `useAfterScans` do not run an action over one; a dialog (the Print dialog's new delivery too) or a page with its own button asks
   `if (!figuresRead()) return` first (`ui-shared/composables/typed-figures.ts#useFigures`).
+  ⚠ A `v-if` that a person can turn off takes the field and its text away, and the 3 of „3,,50" is saved: the fold or the switch asks
+  first (`staysOver`, or `figuresRead` of the fields that go: `OrderTree#show`). ⚠ What hides a field without taking it away opens for
+  it (`way-to-field.ts`): a new folding card calls `providesWay`, a `v-tabs-window` needs its page to follow `update:model-value`.
 - ⚠ **What puts a text back into a figure's field by script asks `readFigure` for it** (#1882): a number field handed „1 234,5" is empty, and 0 was
   stored (`line-scan.ts#takeBack`). ⚠ A changed `modelValue` does not clear a marked price (#1892: it may be a late answer): `given` or another article does.
 

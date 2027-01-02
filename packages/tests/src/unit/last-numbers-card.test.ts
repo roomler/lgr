@@ -25,10 +25,16 @@ Bun.plugin({
 })
 
 const storage = memoryStorage()
+/** The card asks the page which of its figures is none (#1882): there is no page here, so none. */
+const g = globalThis as { document?: unknown }
+const documentWas = g.document
+g.document = { querySelectorAll: () => [], contains: () => false }
 const adapterWas = httpClient.defaults.adapter
 afterAll(() => {
   httpClient.defaults.adapter = adapterWas
   storage.restore()
+  if (documentWas === undefined) delete g.document
+  else g.document = documentWas
 })
 
 const { snackbar, hideSnackbar } = useSnackbar()

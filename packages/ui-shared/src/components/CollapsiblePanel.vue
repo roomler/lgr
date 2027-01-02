@@ -39,6 +39,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePanelState } from '../composables/usePanelState'
+import { providesWay } from '../composables/way-to-field'
 
 defineOptions({ inheritAttrs: false })
 
@@ -69,6 +70,8 @@ function setOpen(value: boolean) {
   open.value = value
   state.setOpen(props.panelId, value)
 }
+// Opened to show a field is not the person's choice: it is not kept for the next time.
+providesWay(() => { open.value = true })
 function toggle() {
   setOpen(!open.value)
 }

@@ -305,8 +305,8 @@
             <v-text-field v-model="params.endDate" :label="$t('invoicing.dateTo')" type="date" density="compact" data-testid="device-report-to" />
           </template>
           <template v-if="paramsKind === 'fm_number'">
-            <v-text-field v-model.number="params.startNumber" :label="$t('pos.deviceReport.numberFrom')" type="number" min="1" density="compact" data-testid="device-report-from" />
-            <v-text-field v-model.number="params.endNumber" :label="$t('pos.deviceReport.numberTo')" type="number" min="1" density="compact" data-testid="device-report-to" />
+            <DecimalField v-model="params.startNumber" :label="$t('pos.deviceReport.numberFrom')" blank min="1" density="compact" data-testid="device-report-from" />
+            <DecimalField v-model="params.endNumber" :label="$t('pos.deviceReport.numberTo')" blank min="1" density="compact" data-testid="device-report-to" />
           </template>
           <v-switch
             v-if="paramsKind === 'fm_date' || paramsKind === 'fm_number'"
@@ -360,8 +360,11 @@ import { can } from 'config/access'
 import StatusPipeline from 'ui-shell/components/StatusPipeline'
 import SessionReportCard, { type SessionReportData } from '../components/SessionReportCard.vue'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const { formatCurrency } = useCurrency()
 const { showSuccess, showError } = useSnackbar()
@@ -600,6 +603,7 @@ function chooseReport(kind: ReportKind, item: any) {
 }
 
 async function printDeviceReport() {
+  if (!figuresRead()) return
   deviceReportPrinting.value = true
   try {
     // The kind chosen in the menu, and the fields its dialog holds (an X has none).

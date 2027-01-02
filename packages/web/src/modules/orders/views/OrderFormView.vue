@@ -212,9 +212,9 @@
                   <!-- The row being added: its quantity under Qty, and what it needs beside it. -->
                   <template v-else-if="node.kind === 'placeholder'">
                     <td data-col="qty" @keydown.capture="onEditorKeydown">
-                      <v-text-field
-                        v-model.number="draft.quantity"
-                        type="number"
+                      <DecimalField
+                        v-model="draft.quantity"
+                        blank
                         min="0"
                         density="compact"
                         variant="underlined"
@@ -235,10 +235,10 @@
                   </template>
                   <template v-else>
                     <td data-col="qty">
-                      <v-text-field
+                      <DecimalField
                         v-if="node.kind === 'line'"
-                        v-model.number="lineOf(node).quantity"
-                        type="number"
+                        v-model="lineOf(node).quantity"
+                        blank
                         min="0"
                         class="order-tree__num"
                         density="compact"
@@ -248,10 +248,10 @@
                         :data-line-qty="node.id"
                         :readonly="readonly"
                       />
-                      <v-text-field
+                      <DecimalField
                         v-else-if="node.kind === 'allocation'"
-                        v-model.number="allocOf(node).quantity"
-                        type="number"
+                        v-model="allocOf(node).quantity"
+                        blank
                         min="0"
                         class="order-tree__num"
                         density="compact"
@@ -261,10 +261,9 @@
                         :readonly="readonly"
                       />
                       <template v-else-if="node.reservation">
-                        <v-text-field
+                        <DecimalField
                           v-if="node.reservation.editable"
                           :model-value="node.reservation.quantity"
-                          type="number"
                           :min="node.reservation.consumed"
                           class="order-tree__num"
                           density="compact"
@@ -472,6 +471,7 @@ import NewProductButton from 'ui-shared/components/product-form/NewProductButton
 import ProductDetailsButton from 'ui-shared/components/ProductDetailsButton.vue'
 import LineUnitSelect from 'ui-shared/components/LineUnitSelect.vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import ScanMissed from 'ui-shared/components/ScanMissed.vue'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-precision'
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
@@ -507,6 +507,7 @@ import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact
 // The supplier order (ORDO). What it shares with the customer order's form is `useOrderFormBase` and
 // `components/order-form` (FR-32.23); what is its own is here and in `composables/order-form`.
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 /** A contact picker's items: a deactivated contact is marked, and choosable only as the value its field holds. */
 const contactItemProps = (held: unknown) => inactiveContactItemProps(() => t('common.inactive'), () => [held])
 const route = useRoute()
@@ -696,6 +697,7 @@ const { adding, draft, draftMessages, startAdding, commitAdding, cancelAdding, o
   lineOf,
   allocOf,
   staged,
+  figuresRead,
   openRow: (node) => treeRefs[node.source.groupIndex]?.setOpen(node.id, true),
   t,
 })
@@ -778,6 +780,7 @@ async function onSave() { if (await save()) await backToList() }
 
 /** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
 async function save(step = false): Promise<boolean> {
+  if (!figuresRead()) return false
   if (readonly.value) return saveSuppliers()
   const { valid } = formRef.value ? await checkForm(formRef.value) : { valid: true }
   if (!valid) return false

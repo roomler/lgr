@@ -1,6 +1,7 @@
 <template>
-  <v-text-field
-    :model-value="displayValue"
+  <DecimalField
+    :model-value="modelValue"
+    :decimals="2"
     :label="label"
     :rules="rules"
     :readonly="readonly"
@@ -8,18 +9,16 @@
     :density="density"
     :variant="variant"
     :hide-details="hideDetails"
-    type="number"
-    step="0.01"
     min="0"
     :prefix="currencySymbol"
     class="text-end"
-    @update:model-value="onInput"
+    @update:model-value="emit('update:modelValue', $event)"
   />
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { parseTyped } from '../composables/price-precision'
+import DecimalField from './DecimalField.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: number
@@ -50,11 +49,4 @@ const currencySymbol = computed(() => {
   const symbols: Record<string, string> = { EUR: '\u20AC', USD: '$', GBP: '\u00A3', MKD: '\u0434\u0435\u043D' }
   return symbols[props.currency] || props.currency
 })
-
-const displayValue = computed(() => props.modelValue)
-
-function onInput(val: string | number) {
-  // A comma is a decimal point (owner, 2026-11-12): parseFloat("12,5") was 12.
-  emit('update:modelValue', parseTyped(val) ?? 0)
-}
 </script>

@@ -93,10 +93,10 @@
                 </td>
                 <td class="text-end">{{ row.invoiced || '—' }}</td>
                 <td class="text-end">
-                  <v-text-field
+                  <DecimalField
                     v-if="!state.wholeOnly && row.remaining > 0"
-                    v-model.number="row.take"
-                    type="number"
+                    v-model="row.take"
+                    blank
                     :min="0"
                     :max="row.remaining"
                     density="compact"
@@ -164,6 +164,8 @@ import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompl
 import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * „Издай фактура" on a cash sale (#171): the customer, the date and — for a sale without a
@@ -177,6 +179,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()
 const { formatCurrency } = useCurrency()
@@ -309,6 +312,7 @@ async function load() {
 }
 
 async function submit(issue: boolean) {
+  if (!figuresRead()) return
   saving.value = issue ? 'issue' : 'draft'
   const body: CashSaleInvoiceBody = { contactId: contactId.value, issueDate: issueDate.value, issue, locale: appStore.locale }
   // A sale to a named customer is invoiced whole: the server takes every line.

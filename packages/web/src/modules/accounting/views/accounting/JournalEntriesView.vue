@@ -191,9 +191,10 @@
                     />
                   </td>
                   <td style="width: 130px">
-                    <v-text-field
-                      v-model.number="line.debit"
-                      type="number"
+                    <DecimalField
+                      v-model="line.debit"
+                      :min-decimals="2"
+                      blank
                       min="0"
                       density="compact"
                       hide-details
@@ -202,9 +203,10 @@
                     />
                   </td>
                   <td style="width: 130px">
-                    <v-text-field
-                      v-model.number="line.credit"
-                      type="number"
+                    <DecimalField
+                      v-model="line.credit"
+                      :min-decimals="2"
+                      blank
                       min="0"
                       density="compact"
                       hide-details
@@ -221,10 +223,9 @@
                     />
                   </td>
                   <td style="width: 100px">
-                    <v-text-field
-                      v-model.number="line.exchangeRate"
-                      type="number"
-                      step="0.0001"
+                    <DecimalField
+                      v-model="line.exchangeRate"
+                      blank
                       density="compact"
                       hide-details
                       variant="underlined"
@@ -312,10 +313,13 @@ import EntityLink from 'ui-shared/components/EntityLink'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
 import OwedPostings from './OwedPostings.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const appStore = useAppStore()
 const store = useAccountingStore()
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const { showSuccess, showError } = useSnackbar()
 
 const currency = computed(() => appStore.currentOrg?.baseCurrency || 'EUR')
@@ -473,6 +477,7 @@ function payloadOf() {
 }
 
 async function save() {
+  if (!figuresRead()) return
   const { valid } = await checkForm(formRef.value)
   if (!valid) return
   try {
@@ -486,6 +491,7 @@ async function save() {
 }
 
 async function saveAndPost() {
+  if (!figuresRead()) return
   const { valid } = await checkForm(formRef.value)
   if (!valid) return
   try {

@@ -61,6 +61,9 @@ export function roundTo(value: unknown, decimals: number): number {
   const n = Number(value)
   if (!Number.isFinite(n)) return 0
   const abs = Math.abs(n)
+  // Shifted, it would be printed with an exponent and read as NaN (a code scanned into a quantity). A double this large
+  // has no more decimals than are kept: there is nothing to round.
+  if (abs >= 1e21 / 10 ** decimals) return n
   const text = String(abs)
   // A figure printed with an exponent (1e-7, 1e21) cannot take a second one: it is rounded as the double it is.
   const rounded = text.includes('e')

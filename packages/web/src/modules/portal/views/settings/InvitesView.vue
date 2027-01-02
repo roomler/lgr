@@ -109,20 +109,20 @@
             />
           </template>
           <template v-else>
-            <v-text-field
-              v-model.number="createForm.maxUses"
+            <DecimalField
+              v-model="createForm.maxUses"
               label="Max Uses (empty = unlimited)"
-              type="number"
+              blank
               variant="outlined"
               density="compact"
               class="mb-2"
             />
           </template>
 
-          <v-text-field
-            v-model.number="createForm.expiresInHours"
+          <DecimalField
+            v-model="createForm.expiresInHours"
             label="Expires In (hours, empty = never)"
-            type="number"
+            blank
             variant="outlined"
             density="compact"
             class="mb-2"
@@ -178,6 +178,8 @@ import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
 import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
 import { askConfirm } from 'ui-shared/composables/confirm'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 import {
   canWithdraw, inviteDialogOf, LINKED_COLUMNS, rowView, viaCloudOf, withdrawQuestion, withdrawRefusalKey, withRow,
   type InviteOutcome, type ListedInvite,
@@ -186,6 +188,7 @@ import {
 const inviteStore = useInviteStore()
 const appStore = useAppStore()
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const { showError } = useSnackbar()
 const creating = ref(false)
 /** #510: what became of the invitation just made: its link, and whether the email went out. */
@@ -272,6 +275,7 @@ async function copyText(url: string) {
 }
 
 async function handleCreate() {
+  if (!figuresRead()) return
   // FR-27 P3-3 (#529): the role by its id only. None chosen is the org's default role, the server's to choose.
   const params: any = createForm.assignRoleId ? { assignRoleId: createForm.assignRoleId } : {}
   if (createMode.value === 'email') {

@@ -13,10 +13,11 @@
         </v-alert>
         <BringReceiptDialog v-model="showBringReceipt" :invoice="refusalData?.invoice" then="refund" @brought="save" />
         <v-form ref="formRef">
-          <v-text-field
-            v-model.number="form.amount"
+          <DecimalField
+            v-model="form.amount"
             :label="$t('common.amount')"
-            type="number"
+            :decimals="2"
+            blank
             :rules="[rules.required, rules.notMoreThanDue]"
           />
           <v-select
@@ -71,6 +72,8 @@ import { bringsForeignReceipt, isFailedPrint, receiptRefusalMessage } from 'ui-s
 import { useAccess } from 'ui-shared/access/useAccess'
 import { defaultPaymentMethod, outstandingAmount, type PayableDoc } from '../composables/payment-defaults'
 import BringReceiptDialog from './BringReceiptDialog.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const props = defineProps<{
   modelValue: boolean
@@ -80,6 +83,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [open: boolean]; recorded: [] }>()
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const { showSuccess, showError } = useSnackbar()
 const { formatCurrency } = useCurrency()
@@ -141,6 +145,7 @@ const rules = {
 const attempt = createIdempotentAction()
 
 async function save() {
+  if (!figuresRead()) return
   const { valid } = await formRef.value.validate()
   if (!valid || !props.document) return
   const id = props.document._id

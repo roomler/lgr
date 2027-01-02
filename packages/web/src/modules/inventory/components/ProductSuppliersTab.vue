@@ -75,8 +75,8 @@
                 />
               </td>
               <td>
-                <v-text-field
-                  v-model="draft.leadTimeDays" type="number" min="0" max="3650" step="1" density="compact" variant="outlined" hide-details single-line
+                <DecimalField
+                  v-model="draft.leadTimeDays" blank min="0" max="3650" density="compact" variant="outlined" hide-details single-line
                   style="min-width: 90px" :aria-label="$t('warehouse.recordedSuppliers.leadTime')"
                   data-testid="recorded-lead-input" @keydown.enter.prevent="save(row)" @keydown.esc.prevent="cancel"
                 />
@@ -201,6 +201,8 @@ import {
   type RecordedSupplier as Recorded, type RecordedSupplierBody, type SupplierDocument as Doc, type SupplierFact as Fact,
 } from '../api/product-suppliers'
 import { listContacts } from '../api/contacts'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * FR-28.7 / FR-28.9 — an article's Suppliers tab: one row per supplier, with what a person recorded and what the
@@ -231,6 +233,7 @@ const NOTE_MAX = 500
 
 const props = defineProps<{ productId: string }>()
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const { showError, showSuccess } = useSnackbar()
 /** Recording a supplier is editing the article (`products.edit`); anyone who reads the tab sees what is recorded. */
@@ -345,6 +348,7 @@ async function put(supplierId: string, body: RecordedSupplierBody): Promise<bool
 }
 
 async function save(row: Row) {
+  if (!figuresRead()) return
   const lead = String(draft.leadTimeDays).trim()
   const saved = await put(row.supplierId, {
     preferred: !!row.recorded?.preferred,

@@ -58,10 +58,10 @@
           <NewProductButton v-if="!repeat" :org-url="orgUrl()" :name="productId ? '' : productQuery" class="mt-1" @created="takeNewProduct" />
         </div>
 
-        <v-text-field
+        <DecimalField
           ref="qtyRef"
-          v-model.number="quantity"
-          type="number"
+          v-model="quantity"
+          blank
           min="0"
           :label="$t('invoicing.qty')"
           :suffix="unitLabel(product?.unit)"
@@ -153,6 +153,8 @@ import {
   type ReservationSources,
 } from '../composables/reservation-form'
 import { reservationErrorMessage } from '../composables/reservation-errors'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 /**
  * FR-22.37: a reservation made on the Reservations list — a client, a product, a quantity, and
@@ -179,6 +181,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, te } = useI18n()
+const { figuresRead } = useFigures()
 const appStore = useAppStore()
 const orgUrl = () => appStore.orgUrl()
 const unitLabel = (u?: string) => (u && te(`warehouse.uomShort.${u}`) ? t(`warehouse.uomShort.${u}`) : u || '')
@@ -380,6 +383,7 @@ function close() {
 }
 
 async function submit() {
+  if (!figuresRead()) return
   const client = contactId.value
   const article = productId.value
   if (!canSubmit.value || !selected.value || !client || !article) return

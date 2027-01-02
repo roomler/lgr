@@ -114,11 +114,11 @@
             </v-tabs-window-item>
 
             <v-tabs-window-item value="deductions">
-              <v-row v-for="(ded, i) in form.deductions" :key="i" class="align-center">
+              <v-row v-for="(ded, i) in form.deductions" :key="rowKey(ded)" class="align-center">
                 <v-col cols="3"><v-text-field v-model="ded.type" :label="$t('common.type')" /></v-col>
                 <v-col cols="3"><v-text-field v-model="ded.name" :label="$t('common.name')" /></v-col>
-                <v-col cols="2"><v-text-field v-model.number="ded.amount" :label="$t('common.amount')" type="number" /></v-col>
-                <v-col cols="2"><v-text-field v-model.number="ded.percentage" :label="$t('common.percentage')" type="number" /></v-col>
+                <v-col cols="2"><DecimalField v-model="ded.amount" :label="$t('common.amount')" :min-decimals="2" blank /></v-col>
+                <v-col cols="2"><DecimalField v-model="ded.percentage" :label="$t('common.percentage')" blank /></v-col>
                 <v-col cols="2"><v-btn :aria-label="$t('common.delete')" :title="$t('common.delete')" icon="mdi-delete" size="small" color="error" variant="text" @click="form.deductions.splice(i, 1)" /></v-col>
               </v-row>
               <v-btn variant="outlined" prepend-icon="mdi-plus" @click="form.deductions.push({ type: '', name: '', amount: 0, percentage: 0 })">
@@ -127,10 +127,10 @@
             </v-tabs-window-item>
 
             <v-tabs-window-item value="benefits">
-              <v-row v-for="(ben, i) in form.benefits" :key="i" class="align-center">
+              <v-row v-for="(ben, i) in form.benefits" :key="rowKey(ben)" class="align-center">
                 <v-col cols="4"><v-text-field v-model="ben.name" :label="$t('common.name')" /></v-col>
                 <v-col cols="3"><v-text-field v-model="ben.type" :label="$t('common.type')" /></v-col>
-                <v-col cols="3"><v-text-field v-model.number="ben.value" :label="$t('common.value')" type="number" /></v-col>
+                <v-col cols="3"><DecimalField v-model="ben.value" :label="$t('common.value')" :min-decimals="2" blank /></v-col>
                 <v-col cols="2"><v-btn :aria-label="$t('common.delete')" :title="$t('common.delete')" icon="mdi-delete" size="small" color="error" variant="text" @click="form.benefits.splice(i, 1)" /></v-col>
               </v-row>
               <v-btn variant="outlined" prepend-icon="mdi-plus" @click="form.benefits.push({ name: '', type: '', value: 0 })">
@@ -167,8 +167,12 @@ import { useListQueryState } from 'ui-shared/composables/useListQueryState'
 import ResponsiveBtn from 'ui-shared/components/ResponsiveBtn'
 import CurrencyInput from 'ui-shared/components/CurrencyInput'
 import TagInput from 'ui-shared/components/TagInput.vue'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
+import { rowKey } from 'ui-shared/composables/row-key'
+import { useFigures } from 'ui-shared/composables/typed-figures'
 
 const { t } = useI18n()
+const { figuresRead } = useFigures()
 const store = usePayrollStore()
 const appStore = useAppStore()
 const { formatCurrency } = useCurrency()
@@ -288,6 +292,7 @@ function openDialog(item?: any) {
 }
 
 async function save() {
+  if (!figuresRead()) return
   saving.value = true
   try {
     await store.saveEmployee({ ...form, personal: personal.patch() })

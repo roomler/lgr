@@ -46,6 +46,12 @@ describe('a line’s key (FR-31.12)', () => {
       ['ui-shared/src/components/product-form/ProductFormTabs.vue', /v-for="\(tier, i\) in priceTiers" :key="rowKey\(tier\)"/],
       ['web/src/modules/accounting/views/accounting/JournalEntryFormView.vue', /v-for="\(line, idx\) in form\.lines" :key="rowKey\(line\)"/],
       ['web/src/modules/accounting/views/accounting/JournalEntriesView.vue', /v-for="\(line, idx\) in form\.lines" :key="rowKey\(line\)"/],
+      // #1882: a removed row left its „3,,50" to the row under it, and 3 was saved.
+      ['web/src/modules/payroll/views/payroll/EmployeeFormView.vue', /v-for="\(ded, i\) in form\.deductions" :key="rowKey\(ded\)"/],
+      ['web/src/modules/payroll/views/payroll/EmployeeFormView.vue', /v-for="\(ben, i\) in form\.benefits" :key="rowKey\(ben\)"/],
+      ['web/src/modules/payroll/views/payroll/EmployeesView.vue', /v-for="\(ded, i\) in form\.deductions" :key="rowKey\(ded\)"/],
+      ['web/src/modules/payroll/views/payroll/EmployeesView.vue', /v-for="\(ben, i\) in form\.benefits" :key="rowKey\(ben\)"/],
+      ['web/src/modules/portal/views/settings/OrganizationView.vue', /v-for="\(rate, i\) in form\.vatRates" :key="rowKey\(rate\)"/],
       ['ui-shared/src/components/cash-register/RegisterTerminal.vue', /v-for="\(line, idx\) in lines" :key="rowKey\(line\)"/],
     ]
     for (const [file, keyed] of grids) {

@@ -102,9 +102,10 @@
               />
             </td>
             <td style="width: 140px">
-              <v-text-field
-                v-model.number="line.debit"
-                type="number"
+              <DecimalField
+                v-model="line.debit"
+                :min-decimals="2"
+                blank
                 min="0"
                 density="compact"
                 hide-details
@@ -114,9 +115,10 @@
               />
             </td>
             <td style="width: 140px">
-              <v-text-field
-                v-model.number="line.credit"
-                type="number"
+              <DecimalField
+                v-model="line.credit"
+                :min-decimals="2"
+                blank
                 min="0"
                 density="compact"
                 hide-details
@@ -182,6 +184,7 @@ import type { FormAction, SmartButtonDef } from 'ui-shared/components/EntityForm
 import JournalDocumentCard from '../../components/JournalDocumentCard.vue'
 import { blankLine, formLineOf, linePayloadOf, totalsOf, type EntryFormLine } from './journal-entry-lines'
 import { emptyHeaderForm, hasHeader, headerFormOf, headerPayloadOf, type HeaderForm } from './journal-header-form'
+import DecimalField from 'ui-shared/components/DecimalField.vue'
 
 const { t, te } = useI18n()
 const route = useRoute()

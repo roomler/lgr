@@ -56,11 +56,18 @@
     @update:model-value="emit('set-field', col.productField!, $event)"
     @cleared="emit('set-field', col.productField!, '')"
   />
+  <DecimalField
+    v-else-if="col.inputType === 'number'"
+    :model-value="productUpdate[col.productField!]"
+    density="compact"
+    hide-details
+    variant="underlined"
+    @update:model-value="emit('set-field', col.productField!, $event)"
+    @cleared="emit('set-field', col.productField!, '')"
+  />
   <v-text-field
     v-else
     :model-value="productUpdate[col.productField!]"
-    :type="col.inputType === 'number' ? 'number' : 'text'"
-    step="0.0001"
     density="compact"
     hide-details
     variant="underlined"
