@@ -422,6 +422,22 @@ never applied (`tryRestore` runs on mount).
 - Tests: `e2e/scan-beside-typing.spec.ts` (every form), `typed-figures.spec.ts`, `typed-price-late-answer.spec.ts`; the reviewer's two
   mutations that nothing caught are caught there.
 
+## A document is stored or kept, never both, and never before it is filled (#1898, FR-31.29, 2026-12-31)
+
+- Save pressed, the page left, and the price came while the question about unsaved changes stood: the document was stored, and OK kept it under
+  Pending changes too, as a new one. Left with "do not show again" ticked, nothing said that the Save had not run.
+- A credit or a debit note saved before its picked invoice was read was stored with no lines and a total of 0. So was a copy.
+- A bill saved before its article was read gave the article its new purchase price and left the prices that follow it at the old ones. The review
+  had said that the purchase price itself was lost: its second bill had the price the first had just given the article, so there was nothing to change.
+- After a server error Save said once more that no price had come though a new quantity had brought the right one, and again after a click into the price.
+- The review of this change found two ways in which Save then stopped for good, mended before the merge: the next page did not load and the form
+  counted as left; a second question about leaving replaced the first, which nobody could answer any more.
+- It also found a refusal for an invoice picked again after another, and a kept note with no invoice and no lines: it is read again when opened.
+- The second review found that note with every line twice, 165.60 for an invoice of 82.80: its invoice picked, another by mistake, the first again, and
+  left before that was read. Beside it: two invoices' lines on one note, a copy that could not be saved for an empty row, typed notes replaced.
+- The third found that a line changed on the wrong invoice stayed on the note of the right one: 29.40 issued where 16.20 was right. It goes with its invoice.
+- Tests: `e2e/save-waits-for-price.spec.ts` (38 more), `unit/kept-document.test.ts` (13 more), `unit/latest-only.test.ts`, `unit/pending-changes-guard.test.ts` (10 more).
+
 ## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
 
 - With a slow server, Save pressed right after another customer, a quantity or "last price" stored the price from before, though the page

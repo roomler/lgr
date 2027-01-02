@@ -194,12 +194,14 @@
               :price-explanation="line.priceExplanation"
               :auto-apply-resolved="!line.loaded && !line.pricePinned"
               :given="linePriceGivenTimes(line)"
+              :came="linePriceCameTimes(line)"
               :typed="typesPrice"
               all
               style="max-width: 160px"
               @update:model-value="onLinePriceChange(cartLines[i].idx, $event)"
               @update:price-explanation="line.priceExplanation = $event"
               @chosen="onLinePriceGiven(line)"
+              @resolved="onLinePriceCame(line)"
             />
             <PriceSelectButton
               :product-id="line.productId"
@@ -404,7 +406,7 @@ const {
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
   roundsLines, computeLineTotal, removeLine, addLine, resolvePriceForLine,
-  onLinePriceGiven, linePriceGivenTimes, onLinePriceChange, onLinePriceSelected, lineRefusalOf,
+  onLinePriceGiven, linePriceGivenTimes, onLinePriceCame, linePriceCameTimes, onLinePriceChange, onLinePriceSelected, lineRefusalOf,
   loadError, refusal, dismissRefusal, loadDocument,
   columnPickerOpen, lineColumnEntries, isColActive, toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults,
 } = doc

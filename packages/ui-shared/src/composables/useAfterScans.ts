@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { leaveAnswered, waitsToBeSent } from './leave-first'
 import { codesMissed, scansSettled } from './pending-scans'
 import { pricesSettled } from './price-lookups'
 import { useFigures } from './typed-figures'
@@ -12,6 +13,8 @@ import { useSnackbar } from './useSnackbar'
  *
  * Nor does it run over a text that is no figure (#1882), nor before a price that was asked for (#1895), unless it is
  * `anyway`: a delete saves nothing. The figures first: what stands in a field may be the price, or ask for one.
+ *
+ * Left meanwhile, it does not run: the form is under Pending Changes, and the person is told (#1898, `leave-first.ts`).
  *
  * `noScan`: what is said when a code got no line; the till has no message over its lines to send the cashier to.
  */
@@ -26,14 +29,22 @@ export function useAfterScans(noScan = 'lineScan.notRun') {
 
   function afterScans(action: () => void, id = 'save', anyway = false, missed = codesMissed()) {
     if (held.value) return
-    const after = (waits: Promise<boolean>, go: () => void, notRun: string) => {
+    const after = (waits: Promise<string>, go: () => void) => {
       held.value = id
-      void waits.then((came) => {
+      let left = false
+      const sent = waitsToBeSent((kept) => {
+        left = true
         held.value = null
-        if (gone) return
+        if (kept) showFirst(t('pendingChanges.notSaved'), 'warning', 8000)
+      })
+      void waits.then(async (notRun) => {
+        await leaveAnswered()
+        sent()
+        if (left || gone) return
+        held.value = null
         // One read while a price was waited for, and answered before it came, is missed too.
-        if (came && codesMissed() === missed) go()
-        else showFirst(t(came ? noScan : notRun), 'warning', 8000)
+        if (!notRun && codesMissed() === missed) go()
+        else showFirst(t(notRun || noScan), 'warning', 8000)
       })
     }
     const priced = () => {
@@ -41,11 +52,11 @@ export function useAfterScans(noScan = 'lineScan.notRun') {
       if (!figuresRead()) return
       const prices = pricesSettled()
       // From the start again: a code may have been read, or a figure typed, during the wait.
-      if (prices) after(prices, () => afterScans(action, id, false, missed), 'linePrice.notRun')
+      if (prices) after(prices, () => afterScans(action, id, false, missed))
       else action()
     }
     const scans = scansSettled()
-    if (scans) after(scans, priced, noScan)
+    if (scans) after(scans.then((came) => (came ? '' : noScan)), priced)
     else priced()
   }
 

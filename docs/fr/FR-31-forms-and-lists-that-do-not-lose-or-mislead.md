@@ -382,6 +382,16 @@ and, after reading the findings: create the FRs, grouped as much as makes sense.
 - A sale that waits is not made once the page was left, or while the question about leaving stands: its words say that nothing is sold.
 - Built: `PosTerminalView.vue#pressSale`, `RegisterTerminal.vue`, `useAfterScans`. Tests: e2e `till-waits-for-scan.spec.ts`, `till-takes-build.spec.ts`, `unit/latest-only`.
 
+**FR-31.29 — A document is stored or kept, never both, and never before it is filled (MUST, #1898).**
+- Leaving the page wins over a Save, Confirm or Print that is not sent yet. While the question about leaving stands nothing is sent; staying lets it go on. Left, the document is under Pending changes and is not stored, and the person is told so, also with "do not show again" ticked. A new document whose Save waits is kept though nobody typed in it.
+- A document stored while the question stands closes the question and is not kept as well.
+- Save waits for the document a form fills itself from, as for a price: the invoice of a credit or a debit note, picked or opened from it, a copy's source, an article's new document. So does a bill for the article just put on a line: the prices that follow its purchase price move with the one typed. Not read: said in its own words, nothing stored, and the next press goes on.
+- A leave that does not come about (the next page's file is gone, a guard refuses or sends the move back, another move takes its place) leaves the form as it was: its Save goes. A question replaced by a second one goes by the answer to the second. No Save turns for good.
+- A document picked again after another is refused only when its last reading failed. A form left before its source was read is kept with it: opened from Pending changes, it is read again: one reading, of the invoice picked last. Another one picked meanwhile wins.
+- The lines of what a form is filled from are on it once, however often it is picked or read. An invoice replaced by another takes its lines with it, a changed one too; a line the person typed stays, and the page says how many did. The same invoice read again gets its own changed line back in its place. Lines typed before a note's first invoice are replaced by it, as before; so is a price or a VAT rate chosen for all lines. Texts typed on a copy stay.
+- A right price that came another way after an error is no reason not to save, nor is a look at a line's prices.
+- Built: `leave-first.ts`, `usePendingChanges#askOrKeep`, `saving.ts#stillHere`, `price-lookups.ts` (`stands`, `notRun`), `price-asks.ts#came`, `party.ts#readSource`, `#linesWithOwn`, `load.ts#readAgain`. Tests: e2e `save-waits-for-price.spec.ts`, `unit/kept-document`, `unit/latest-only`, `unit/pending-changes-guard`.
+
 **FR-31.23 — Contracts that do not move (MUST).**
 - Route names stay: the per-user column choice is keyed by them and the e2e suite navigates by them.
 - No payload changes: `_key` and the formatter are display only. The document, movement and count payload tests pass unmodified.
