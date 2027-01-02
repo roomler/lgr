@@ -31,6 +31,7 @@
         <v-autocomplete
           v-if="config.showRelatedInvoice"
           v-model="form.relatedInvoiceId"
+          v-model:search="relatedInvoiceText"
           :label="$t('invoicing.relatedInvoice')"
           :items="invoices"
           item-title="invoiceNumber"
@@ -114,6 +115,7 @@ const {
   appStore,
   paymentMethods,
   onRelatedInvoiceSearch,
+  relatedInvoiceText,
   showPlaceOfDeal,
 } = props.doc
 

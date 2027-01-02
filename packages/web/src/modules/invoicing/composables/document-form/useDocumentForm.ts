@@ -76,7 +76,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     onProductPicked, onProductScanned,
   } = products
   const party = useFormParty(state, lines, pricing, gr, products)
-  const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch } = party
+  const { onContactChange, onContactCreated, onContactUpdated, onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch, relatedInvoiceText } = party
   const load = useFormLoad(state, lines, gr, party)
   const { applyImportedDocument, loadDocument } = load
   const {
@@ -422,7 +422,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     docPriceEnabled, docPriceKey, docPriceItems, docPriceLoading, hasPricedLines, loadDocPriceChoices, applyDocPrice,
     // #145: the customer's last price
     lastPriceEnabled, useLastPrice, lastPriceLoading, onUseLastPriceChange, onContactChange, onContactCreated, onContactUpdated,
-    onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch,
+    onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch, relatedInvoiceText,
     // export
     showExportDialog, printNote, companionNote, companionNumbers, deliveryState, documentChanged, exportLoading, onExportSingle,
     // FR-22.20: one click, the user's last settings; the options one click further

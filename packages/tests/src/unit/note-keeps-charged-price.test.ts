@@ -78,7 +78,7 @@ function noteForm(lines: any[]) {
     contacts: ref<any[]>([]),
     warehouses: ref([]),
     invoices: ref<any[]>([]),
-    loadingContacts: ref(false), sourceUnread: ref(false),
+    loadingContacts: ref(false), sourceUnread: ref(false), reader: {}, unreadInvoice: ref(null), awaitsArticle: ref(false),
     selectedContact: computed(() => null),
     baseCurrency: ref('EUR'),
     emptyLine: () => ({ description: '', quantity: 1, unitPrice: 0 }),

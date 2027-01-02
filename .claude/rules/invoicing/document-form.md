@@ -315,6 +315,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   twice. Each says where it came from and what it said then (`sourceLine`, kept with the entry, never sent): it goes with its document,
   a changed one too, and comes back changed only with that same document: left on another, it was issued with a line too many. A line typed by hand
   stays. A choice for all lines at once is no change of a line: a new one belongs out of `says`.
+- ⚠ **A note never names an invoice whose lines it could not read** (#1915): it was stored with the lines of the one before. `party.ts#invoiceNotRead`
+  empties the field and says which it was; `unreadInvoice` holds it, and `getFormData` still gives its id, so the kept entry reads it again. The field's
+  own search text is emptied too (`relatedInvoiceText`): it went on showing the number with no value behind it.
+- ⚠ **What fills a form later never writes over a line by its place** (#1914): `form.lines[0]` had the scanned article on it by then, which was lost, and
+  its price went to the other. It takes the first free line; `awaitsArticle` keeps the first one free from the scanner (`lineForScan`'s `firstKept`).
 - ⚠ **What tells one new document from another is `useDocumentRouteKey#newDocumentKey`** (type, related invoice, copy,
   article): a move that changes it is a leave and asks (`opensAnother`). So the type buttons move the address first and the
   form follows (`pickType`): setting the type first unmounted the form before its guard was asked. A new thing a document

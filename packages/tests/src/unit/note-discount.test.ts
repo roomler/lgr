@@ -62,7 +62,7 @@ async function noteForm(docType: string, edits?: any) {
   })
   const state: any = {
     config, form, isEdit: computed(() => !!edits), invoiceData: ref(edits ?? null), invoiceStatus: ref('draft'), roundsLines: computed(() => edits ? !!edits.roundsLines : !!form.sourceRoundsLines),
-    contacts: ref<any[]>([]), warehouses: ref([]), invoices: ref<any[]>([]), loadingContacts: ref(false), sourceUnread: ref(false), selectedContact: computed(() => null), baseCurrency: ref('EUR'),
+    contacts: ref<any[]>([]), warehouses: ref([]), invoices: ref<any[]>([]), loadingContacts: ref(false), sourceUnread: ref(false), reader: {}, unreadInvoice: ref(null), awaitsArticle: ref(false), selectedContact: computed(() => null), baseCurrency: ref('EUR'),
     emptyLine: () => ({ description: '', quantity: 1, unitPrice: 0 }),
   }
   const party = useFormParty(state, { syncDocLevelFromLines: () => {} } as any, { priceOptionsCache: new Map(), docPriceKey: ref(null), useLastPrice: ref(false), reResolveLinePrices: async () => {} } as any,

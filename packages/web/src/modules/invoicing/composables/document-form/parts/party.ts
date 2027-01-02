@@ -23,7 +23,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread } = s
+  const { config, t, showSnackbar, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency, roundsLines, invoiceData, sourceUnread, awaitsArticle, unreadInvoice, productPickerOpen, productPickerRowIdx, feedback, reader } = s
   const { syncDocLevelFromLines } = lines
   const { priceAsks, priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -153,6 +153,33 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     return all
   }
 
+  // ── a note's invoice that could not be read (#1915) ──
+  const relatedInvoiceText = ref('')
+  const numberOf = (id: string) => String(invoices.value.find((i: any) => i._id === id)?.invoiceNumber || (unreadInvoice.value?.id === id && unreadInvoice.value.number) || '')
+  let toldUnread = ''
+  /**
+   * It is not named: a note that named it was stored with the lines of the one before. The field is empty, so Save asks for an
+   * invoice, and the person is told which one it was.
+   */
+  function invoiceNotRead(id: string) {
+    if (!priceAsks.here()) return
+    unreadInvoice.value = { id, number: numberOf(id), failed: true }
+    form.relatedInvoiceId = ''
+    // The number stands in the field as a search too, and the list was narrowed to it.
+    relatedInvoiceText.value = ''
+    onRelatedInvoiceSearch('')
+    toldUnread = unreadInvoice.value.number ? t('invoicing.invoiceNotRead', { number: unreadInvoice.value.number }) : t('invoicing.invoiceNotReadNoNumber')
+    feedback.refused(toldUnread)
+  }
+
+  /** A save that waited its ten seconds goes on: an invoice with no answer by then is not named either (#1915). */
+  reader.unanswered = () => {
+    const { id, failed } = unreadInvoice.value ?? {}
+    if (!id || failed || isEdit.value || form.relatedInvoiceId !== id) return false
+    invoiceNotRead(id)
+    return true
+  }
+
   // ── related-invoice autofill (credit / debit) ──
   /** The invoice the form's lines already come from (copied, or kept with them): the watcher below must not copy it again. */
   let prefilledFrom = ''
@@ -176,12 +203,15 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
         if (!newId) { // none is waited for any more
           sources++
           sourceUnread.value = false
+          if (!unreadInvoice.value?.failed) unreadInvoice.value = null
           return
         }
         if (newId === prefilledFrom) {
           prefilledFrom = ''
           return
         }
+        unreadInvoice.value = { id: newId, number: numberOf(newId) }
+        if (toldUnread && feedback.refusal.value === toldUnread) feedback.dismissRefusal()
         // #1892: what the person types while the invoice loads is theirs, and is not lost with the lines it replaces.
         // So is what they typed before it, once the note had an invoice: a first one replaces it (#1793).
         const before = new Map(form.lines.map((l) => [toRaw(l), JSON.stringify(l)]))
@@ -192,6 +222,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             const notes = await otherNotesOf(invoice)
             // The user may have picked another invoice while this one loaded.
             if (form.relatedInvoiceId !== newId || !latest()) return
+            unreadInvoice.value = null
             const note = noteFromInvoice(invoice, baseCurrency.value, notes)
             form.sourceRoundsLines = note.sourceRoundsLines
             // Before anything is awaited, with the lines and the discount: in the form's own currency its share of the
@@ -199,7 +230,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             if (note.currency) form.currency = note.currency
             form.exchangeRate = note.exchangeRate
             if (note.lines.length) {
-              const had = !!oldId || form.lines.some((l) => l.chargedPrice !== undefined)
+              const had = !!oldId || !!toldUnread || form.lines.some((l) => l.chargedPrice !== undefined)
               const discount = form.documentDiscount
               form.lines = linesWithOwn(newId, note.lines as Line[], (l) => had || before.get(toRaw(l)) !== JSON.stringify(l))
               sourceUnread.value = false
@@ -226,7 +257,8 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
             if (note.paymentMethod) form.paymentMethod = note.paymentMethod
           } catch (e) {
             reportError(e)
-            throw e
+            if (form.relatedInvoiceId !== newId || !latest()) throw e
+            invoiceNotRead(newId)
           }
         })
       },
@@ -247,6 +279,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       const note = noteFromInvoice(invoice, baseCurrency.value, await otherNotesOf(invoice))
       await ensureSelectedContactLoaded(invoice.contactId)
       if (form.relatedInvoiceId !== picked) return true // #1898: the person picked another meanwhile, which fills the form
+      unreadInvoice.value = null
       form.sourceRoundsLines = note.sourceRoundsLines
       form.contactId = note.contactId
       if (note.currency) form.currency = note.currency
@@ -266,8 +299,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       void fetchInvoices()
       return true
     } catch {
-      /* The user picks the invoice by hand, as before. */
-      return false
+      // The person picks it by hand, unless they have picked another meanwhile.
+      if (form.relatedInvoiceId === picked) invoiceNotRead(id)
+      return true
     }
   }
 
@@ -319,19 +353,26 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
    * B-10), the document-wide and last-customer prices when those are on, and the next blank line.
    * It runs after the form's own defaults, so the line sits in the document's warehouse. An article
    * that cannot be read leaves the blank form „Нов" opens.
+   * #1914: a line the person gave an article or a text meanwhile, or is choosing one for, is theirs: it goes on the next free one.
    */
   async function prefillFromProduct(id: string) {
     try {
       const { product } = await getProduct(encodeURIComponent(id))
-      const line = form.lines[0]
-      if (!line) return true
+      let at = form.lines.findIndex((l, i) => !l.productId && !l.description?.trim() && !(productPickerOpen.value && i === productPickerRowIdx.value))
+      if (at < 0) at = form.lines.push(emptyLine()) - 1
+      const line = form.lines[at]
       line.productId = product._id
       line.description = product.name
       sourceUnread.value = false
-      await onProductSelected(0, product)
+      awaitsArticle.value = false
+      await onProductSelected(at, product)
       return true
     } catch {
-      /* A blank form, as „Нов" opens. */
+      // A blank form, as „Нов" opens; with a line below it, the one that waited goes: an empty row holds a save back.
+      awaitsArticle.value = false
+      const [first, next] = form.lines
+      const chosenFor = productPickerOpen.value && productPickerRowIdx.value === 0
+      if (next && !chosenFor && !first.productId && !first.description?.trim() && !+first.unitPrice) form.lines.shift()
       return false
     }
   }
@@ -444,7 +485,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   return {
     readSource, onContactChange, onContactCreated, onContactUpdated, followInvoiceDiscount, takeKept, prefillFromInvoice, prefillFromCopy, prefillFromProduct,
     fetchContacts, onContactSearch, contactPickerOpen, onContactPicked, ensureSelectedContactLoaded,
-    fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, ensureSelectedRelatedInvoiceLoaded,
+    fetchWarehouses, fetchInvoices, onRelatedInvoiceSearch, relatedInvoiceText, ensureSelectedRelatedInvoiceLoaded,
   }
 }
 

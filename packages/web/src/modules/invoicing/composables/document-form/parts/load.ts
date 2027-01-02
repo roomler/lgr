@@ -24,7 +24,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, deliveryState, noteRead, reader,
+    companionNumbers, deliveryState, noteRead, reader, unreadInvoice, awaitsArticle,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -255,6 +255,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       const entry = keptEntry(restore)
       const unread = !!entry?.record?.sourceUnread
       if (isEdit.value || !(copyOf || relatedInvoiceId || productId || unread)) return void await start(false)
+      awaitsArticle.value = !!productId && !copyOf && !(relatedInvoiceId && config.relatedInvoiceAutofill) && (!entry || unread)
       // #1898: a save waits until the form is filled from it: before that it stored a document with no lines.
       await readSource(async () => {
         if ((await start(unread)) === false) throw new Error('not read')
@@ -272,7 +273,9 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // #1808: a stored document is read first, a kept edit of it too, which then goes over what is stored (`tryRestore`): its
       // status (#1391), what it may still do and where the two differ are the document's own.
       if (isEdit.value && !(await loadDocument())) return void tryRestore() // it waits for Retry (#1815)
+      const kept = keptEntry(route.query.restore)?.record
       if (tryRestore()) {
+        if (again && form.relatedInvoiceId) unreadInvoice.value = { id: form.relatedInvoiceId, number: String(kept?.unreadInvoice || '') }
         takeKept()
         keptFromNote.value = !isEdit.value && !config.showRelatedInvoice && !!form.relatedInvoiceId
         if (!isEdit.value) void fetchPeekedNumber() // as a new document's own start does

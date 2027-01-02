@@ -438,6 +438,16 @@ never applied (`tryRestore` runs on mount).
 - The third found that a line changed on the wrong invoice stayed on the note of the right one: 29.40 issued where 16.20 was right. It goes with its invoice.
 - Tests: `e2e/save-waits-for-price.spec.ts` (38 more), `unit/kept-document.test.ts` (13 more), `unit/latest-only.test.ts`, `unit/pending-changes-guard.test.ts` (10 more).
 
+## An article scanned before the form is filled, and an invoice that was not read (#1914, #1915, FR-31.29, 2026-12-31)
+
+- "Sell" or "Receive" on an article, and another one scanned before the first was read: the scanned one was lost with no word, and the price typed for
+  it was on the first. The first line is kept for the article now, and the scanned one stands under it at once. It was made to wait for the first at
+  first: left meanwhile, the kept document had lost it. A copy and a note kept both already; a stored draft lost a code scanned while its lists loaded.
+- A credit or debit note filled from one invoice, then another picked that could not be read: the second press of Save stored the first one's lines under
+  the second one's number (without the right to read it, the first press). The field is empty now, the form says which invoice it was, and Save asks.
+- The server cannot tell such a note: a line says its article and not its invoice, and a debit note may charge articles its invoice has not.
+- Tests: `e2e/save-waits-for-price.spec.ts` (18 more), `unit/kept-document.test.ts` (7 more), `unit/scan-burst.test.ts`.
+
 ## Save waits for the price that was asked for (#1895, FR-31.27, 2026-12-30)
 
 - With a slow server, Save pressed right after another customer, a quantity or "last price" stored the price from before, though the page
