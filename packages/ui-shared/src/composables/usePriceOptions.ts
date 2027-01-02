@@ -54,8 +54,8 @@ const askOptions = askedTogether<OptionsQuestion, PriceOptionsResult>({
       return questions.map(q => answers.get(q) ?? noOptions())
     }
     const { data } = await httpClient.get(`${orgUrl}/pricing/options/for-lines`, { params: { lines: lines.join(','), ...params } })
-    // An article that is gone is null here and a refusal alone: no answer, either way (#1898).
-    return questions.map(q => data.lines[wanted.indexOf(q)] ?? { ...noOptions(), failed: !q.signal?.aborted })
+    // An article that is gone is null here and has no options alone.
+    return questions.map(q => data.lines[wanted.indexOf(q)] ?? noOptions())
   },
 })
 

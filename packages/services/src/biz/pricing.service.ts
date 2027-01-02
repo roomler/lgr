@@ -19,6 +19,9 @@ export interface PriceOptionsResult {
   resolvedKey: string
 }
 
+/** What a price is read from. Typed, so that the reads of many lines (`reposForLines`) cannot fall behind a renamed one. */
+export type PricingRepos = { [K in 'products' | 'contacts']: Pick<RepositoryRegistry[K], 'findByIdInOrg'> }
+
 /**
  * Resolve the effective price for a product given a contact.
  *
@@ -38,7 +41,7 @@ export async function resolvePrice(
   productId: string,
   contactId?: string,
   quantity?: number,
-  repos?: RepositoryRegistry,
+  repos?: PricingRepos,
 ): Promise<PriceResolution> {
   const r = repos ?? getRepos()
 
@@ -185,7 +188,7 @@ export async function listPriceOptions(
   productId: string,
   contactId?: string,
   quantity?: number,
-  repos?: RepositoryRegistry,
+  repos?: PricingRepos,
   opts?: { all?: boolean },
 ): Promise<PriceOptionsResult> {
   const r = repos ?? getRepos()
@@ -303,10 +306,10 @@ async function reposForLines(orgId: string, lines: readonly PricedLine[], contac
     contactId ? r.contacts.findMany({ orgId, id: contactId }) : [],
   ])
   const byId = new Map(products.map(p => [String(p.id), p]))
-  const read = {
-    products: { findById: async (id: string) => byId.get(id) ?? null },
-    contacts: { findById: async () => contacts[0] ?? null },
-  } as unknown as RepositoryRegistry
+  const read: PricingRepos = {
+    products: { findByIdInOrg: async (id) => byId.get(id) ?? null },
+    contacts: { findByIdInOrg: async () => contacts[0] ?? null },
+  }
   return { read, has: (id: string) => byId.has(id) }
 }
 

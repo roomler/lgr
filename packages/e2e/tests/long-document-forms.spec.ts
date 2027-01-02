@@ -13,7 +13,8 @@ let api: Api
 let products: any[]
 let customer: any
 let supplier: any
-const stamp = Date.now().toString(36).toUpperCase()
+const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.toUpperCase()
+const batch = String(Math.floor(Math.random() * 8e8) + 1e8) // each worker makes its own articles
 const today = () => new Date().toISOString().split('T')[0]
 const LONG = 80
 
@@ -21,7 +22,7 @@ test.beforeAll(async () => {
   api = await uxApi()
   ;[customer, supplier] = await Promise.all(['customer', 'supplier'].map(async type => (await api.post('/invoicing/contact', { type, companyName: `E2E дълга ${type} ${stamp}` })).contact))
   products = await Promise.all(Array.from({ length: 12 }, async (_, i) => (await api.post('/warehouse/product', {
-    sku: `ELF-${stamp}-${i}`, barcode: `${Date.now()}`.slice(-9) + String(i).padStart(4, '0'), name: `E2E форма ${stamp} ${String(i).padStart(2, '0')}`,
+    sku: `ELF-${stamp}-${i}`, barcode: batch + String(i).padStart(4, '0'), name: `E2E форма ${stamp} ${String(i).padStart(2, '0')}`,
     category: 'General', type: 'goods', unit: 'pcs', purchasePrice: 2, sellingPrice: 10 + i, taxRate: 20,
   })).product))
 })

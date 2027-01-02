@@ -20,11 +20,12 @@ const { fetchPriceOptions } = await import('ui-shared/composables/usePriceOption
  * gives it. What replaces a typed price as a rule (the customer changed after it, a price chosen for the whole document
  * after it) still does.
  */
-interface Ask { what: 'resolve' | 'options' | 'last-prices' | 'for-lines'; params: Record<string, string>; answer: (data: unknown) => Promise<void> }
+interface Ask { what: 'resolve' | 'options' | 'last-prices' | 'for-lines'; params: Record<string, string>; answer: (data: unknown) => Promise<void>; refuse: (status: number) => void }
 let asks: Ask[] = []
 const adapter = httpClient.defaults.adapter
-httpClient.defaults.adapter = (config: any) => new Promise((resolve) => {
+httpClient.defaults.adapter = (config: any) => new Promise((resolve, reject) => {
   asks.push({
+    refuse: (status) => reject(Object.assign(new Error('refused'), { response: { status, data: {} }, config })),
     what: String(config.url).split('/').pop() as Ask['what'],
     params: config.params,
     answer: async (data) => { resolve({ data, status: 200, statusText: 'OK', headers: {}, config } as any); await settle() },
@@ -112,10 +113,13 @@ describe('several articles picked at once, priced in one request', () => {
     expect(pricesSettled()).toBeNull()
   })
 
-  it('the list of prices: an article that is gone is no answer among many lines as it is alone', async () => {
+  it('the list of prices: an article that is gone has none, among many lines as alone; a refused request is every line\'s failure (#1898)', async () => {
     const all = Promise.all(ids.slice(0, 2).map((id) => fetchPriceOptions('/org/o1', id, 'c1', 1)))
     await (await next('for-lines')).answer({ lines: [named('T', 7), null] })
-    expect((await all).map((a) => !!a.failed)).toEqual([false, true])
+    expect((await all).map((a) => [a.options.length, !!a.failed])).toEqual([[2, false], [0, false]])
+    const refused = Promise.all(ids.slice(0, 2).map((id) => fetchPriceOptions('/org/o1', id, 'c1', 1)))
+    ;(await next('for-lines')).refuse(500)
+    expect((await refused).map((a) => !!a.failed)).toEqual([true, true])
   })
 })
 
