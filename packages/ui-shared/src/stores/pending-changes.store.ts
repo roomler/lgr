@@ -26,7 +26,8 @@ function closingKey(orgId: string, userId: string, id = '') {
 
 // Leave-dialog decisions: 'cancel' = stay on page; 'ok' = leave (dialog persists);
 // 'ack' = leave AND don't show this dialog again (persisted to localStorage).
-export type LeaveDecision = 'cancel' | 'ok' | 'ack'
+/** `replaced`: another move was made before the answer, and its question took this one's place. */
+export type LeaveDecision = 'cancel' | 'ok' | 'ack' | 'replaced'
 
 function dialogAckKey(userId: string) {
   return `lgr:pending-changes:dialog-ack:${userId}`
@@ -182,6 +183,8 @@ export const usePendingChangesStore = defineStore('pendingChanges', () => {
   }
 
   function requestLeaveDecision(notice: LeaveNotice = { going: [], lost: false }): Promise<LeaveDecision> {
+    // #1898: never answered, it held for good what waited for its answer.
+    leaveDialogResolver?.('replaced')
     return new Promise<LeaveDecision>(resolve => {
       leaveNotice.value = notice
       leaveDialogResolver = resolve

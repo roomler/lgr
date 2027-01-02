@@ -22,20 +22,12 @@ export function useFormProductUpdate(s: FormState) {
     setTierPrice(line, tierName, val)
   }
 
-  async function fetchProductForSeed(id: string): Promise<Product | null> {
-    try {
-      return (await getProduct(id)).product
-    } catch {
-      return null
-    }
-  }
-
-  /** Load the line's product and stage its current fields and tiers on the line, with their base. */
+  /** Load the line's product and stage its current fields and tiers on the line, with their base. Throws when it was not read. */
   async function seedLineProductUpdate(line: Line, priceAtPick?: number) {
     if (!line.productId) return
     const productId = String(line.productId)
     const priceBefore = priceAtPick ?? line.unitPrice
-    const product = await fetchProductForSeed(productId)
+    const product: Product | undefined = (await getProduct(productId)).product
     // The line may have been given another product while this one loaded.
     if (!product || String(line.productId) !== productId) return
     // A price typed while the product loaded is its new purchase price, as if typed after.

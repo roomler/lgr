@@ -53,6 +53,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A question whose answer sets a line's price runs inside `priceAsked(run, wanted)`** (#1895, `ui-shared/composables/price-lookups.ts`), and
   several asked in turn inside one more around them all: Save, Confirm and Print wait for it (`useAfterScans`), else they store the price from before.
   `run` throws when no answer came; `wanted` is false once a person gave the price. A 403 is an answer, or that role would press Save twice each time.
+  `stands` (#1898): the price came another way, so its failure is no refusal. What a form fills itself from (a picked invoice, a copy's source, a
+  bill's article) is asked the same way with `notRun: SOURCE_NOT_READ`: a note saved before its invoice was read was stored empty.
 
 - ⚠ In Bulgarian the name is „Цена с ТО" everywhere (owner, 2026-11-16). For a day the long form (the product
   form's row, the price trail) spelled it out as „Цена с търговска отстъпка (Цена с ТО)": that text is a RETIRED

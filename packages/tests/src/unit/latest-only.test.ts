@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll } from 'bun:test'
 import { latestOnly, isAbort } from 'ui-shared/composables/latest-only'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
-import { flushPriceLookups, priceAsked, pricesSettled, waitingPriceLookup, PRICE_LOOKUP_DELAY_MS } from 'ui-shared/composables/price-lookups'
+import { flushPriceLookups, priceAsked, pricesSettled, waitingPriceLookup, PRICE_LOOKUP_DELAY_MS, SOURCE_NOT_READ } from 'ui-shared/composables/price-lookups'
 
 // FR-31.4 (#796): the latest question wins.
 
@@ -171,9 +171,9 @@ describe('a save waits for the prices asked for (#1895)', () => {
     const waits = pricesSettled()
     expect(waits).not.toBeNull()
     answer()
-    expect(await waits).toBe(true)
+    expect(await waits).toBe('')
     await priceAsked(async () => { throw refusal(500) }, () => true)
-    expect(await pricesSettled()).toBe(false)
+    expect(await pricesSettled()).toBe('linePrice.notRun')
     expect(pricesSettled()).toBeNull()
   })
 
@@ -183,7 +183,7 @@ describe('a save waits for the prices asked for (#1895)', () => {
     Date.now = () => now() + 10_000
     try {
       const came = await Promise.race([pricesSettled(), new Promise((r) => setTimeout(() => r('still waits'), 1000))])
-      expect(came).toBe(false)
+      expect(came).toBe('linePrice.notRun')
       expect(pricesSettled()).toBeNull()
     } finally {
       Date.now = now
@@ -199,6 +199,25 @@ describe('a save waits for the prices asked for (#1895)', () => {
     void priceAsked(() => new Promise<void>(() => {}), () => !typed)
     const waits = pricesSettled()
     typed = true
-    expect(await waits).toBe(true)
+    expect(await waits).toBe('')
+  })
+
+  it('no answer, and the right price came another way: no refusal, whether it failed or hangs; what is no price has its own words (#1898)', async () => {
+    let right = false
+    const failed = () => priceAsked(async () => { throw refusal(500) }, () => true, { stands: () => right })
+    await failed()
+    expect(await pricesSettled()).toBe('linePrice.notRun')
+    await failed()
+    right = true
+    expect(pricesSettled()).toBeNull()
+    // One still on its way is waited for all the same: its answer may change the page.
+    let answer = () => {}
+    void priceAsked(() => new Promise<void>((r) => { answer = r }), () => true, { stands: () => right })
+    const waits = pricesSettled()
+    expect(waits).not.toBeNull()
+    answer()
+    expect(await waits).toBe('')
+    await priceAsked(async () => { throw refusal(500) }, () => true, { notRun: SOURCE_NOT_READ })
+    expect(await pricesSettled()).toBe(SOURCE_NOT_READ)
   })
 })

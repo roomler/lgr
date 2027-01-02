@@ -6,6 +6,7 @@ import { openPage, viewKey } from 'ui-shared/nav/open-page'
 import type { PageDef } from 'ui-shared/nav/page-registry'
 import { hasUnsavedWork } from 'ui-shared/session/switch-guards'
 import { captureRejection } from '../helpers/capture-rejection'
+import { leaveAnswered, waitsToBeSent } from 'ui-shared/composables/leave-first'
 
 /** The list as the browser holds it: a tab reads it again before it writes (#1808). */
 function persistKept(store: { currentOrgId: string; currentUserId: string; entries: unknown[] }) {
@@ -735,6 +736,168 @@ describe('unsaved work is not lost in silence (#1801)', () => {
     expect(stopped).toBe(1)
     h.unmount()
     g.window = had
+    localStorage.clear()
+  })
+})
+
+// A save asks `wasLeft()` right before it is sent, and is refused when the page was left: the form is under Pending Changes.
+describe('a leave that did not come about leaves the form as it was (#1898)', () => {
+  /** A new form that was typed into; every question is answered OK at once. */
+  async function typed(path = '/items/new') {
+    const h = await openForm(path)
+    h.router.onError(() => {}) // as the app has one: the router then logs nothing itself
+    if (h.form) h.form.name = 'Typed'
+    const go = async (to: string, answer: 'ok' | 'cancel' | null = 'ok') => {
+      const ends = h.router.push(to).catch(() => 'broke')
+      await settle()
+      if (answer && h.store.leaveDialogOpen) h.store.resolveLeaveDecision(answer)
+      await settle()
+      return ends
+    }
+    /** A page whose file comes, or does not, when the test says so. */
+    const page = (at: string) => {
+      const file = deferred<unknown>()
+      h.router.addRoute({ path: at, component: () => file.promise.then((c) => { if (c instanceof Error) throw c; return c as any }) })
+      return (comes: boolean) => { file.resolve(comes ? { render: () => null } : new Error('Failed to fetch dynamically imported module')); return settle() }
+    }
+    return { h, go, page }
+  }
+
+  it('it did: left', async () => {
+    const { h, go } = await typed()
+    await go('/items')
+    expect(await h.guard.wasLeft()).toBe(true)
+    h.unmount()
+  })
+
+  it('the next page did not load', async () => {
+    const { h, go, page } = await typed()
+    const file = page('/other')
+    const ends = go('/other')
+    await settle()
+    await file(false)
+    expect(await ends).toBe('broke')
+    expect(h.router.currentRoute.value.path).toBe('/items/new')
+    expect(await h.guard.wasLeft()).toBe(false)
+    h.unmount()
+  })
+
+  it('a guard refused the move, as a load of the new version does; or it broke', async () => {
+    const { h, go } = await typed()
+    let how: () => boolean = () => false
+    const off = h.router.beforeEach(() => how())
+    await go('/items')
+    expect(await h.guard.wasLeft()).toBe(false)
+    how = () => { throw new Error('a guard broke') }
+    await go('/items')
+    expect(await h.guard.wasLeft()).toBe(false)
+    off()
+    await go('/items')
+    expect(await h.guard.wasLeft()).toBe(true)
+    h.unmount()
+  })
+
+  it('a guard sent the move back to the form itself, by a link and by the browser\'s back', async () => {
+    const { h, go } = await typed('/items')
+    await h.router.push('/items/new')
+    await settle()
+    h.form.name = 'Typed'
+    h.router.beforeEach((to) => (to.path === '/items' ? '/items/new' : undefined))
+    await go('/items')
+    expect(await h.guard.wasLeft()).toBe(false)
+    h.router.back()
+    await settle()
+    h.store.resolveLeaveDecision('ok')
+    await settle(20)
+    expect(h.router.currentRoute.value.path).toBe('/items/new')
+    expect(await h.guard.wasLeft()).toBe(false)
+    h.unmount()
+  })
+
+  it('it was replaced by a move that stays on the form: its own address, another query', async () => {
+    for (const stays of ['/items/new', '/items/new?tab=2']) {
+      const { h, go, page } = await typed()
+      const file = page('/slow')
+      void go('/slow')
+      await settle()
+      await settle()
+      expect(await h.guard.wasLeft()).toBe(true)
+      await go(stays, null)
+      await file(true)
+      expect(h.router.currentRoute.value.fullPath).toBe(stays)
+      expect(await h.guard.wasLeft()).toBe(false)
+      h.unmount()
+    }
+  })
+
+  it('it was replaced by another leave: only that one\'s end counts', async () => {
+    const { h, go, page } = await typed()
+    const [first, second] = [page('/first'), page('/second')]
+    void go('/first')
+    await settle()
+    await settle()
+    void go('/second')
+    await settle()
+    await settle()
+    await first(false)
+    expect(await h.guard.wasLeft()).toBe(true)
+    await second(true)
+    expect(h.router.currentRoute.value.path).toBe('/second')
+    expect(await h.guard.wasLeft()).toBe(true)
+    h.unmount()
+  })
+
+  it('a question replaced by another one ends, and what waits for the answer goes by the one on the screen', async () => {
+    for (const answer of ['cancel', 'ok'] as const) {
+      const { h, go } = await typed()
+      const first = go('/items', null)
+      await settle()
+      let left: boolean | undefined
+      void h.guard.wasLeft().then((v) => { left = v })
+      const second = go('/items?again=1', null)
+      await settle(20)
+      await first
+      expect(left).toBeUndefined()
+      expect(h.store.leaveDialogOpen).toBe(true)
+      h.store.resolveLeaveDecision(answer)
+      await second
+      await settle(20)
+      expect(left).toBe(answer === 'ok')
+      expect(h.store.entries).toHaveLength(answer === 'ok' ? 1 : 0)
+      h.unmount()
+      localStorage.clear()
+    }
+  })
+
+  it('stored under the second question: it goes too, and nothing is kept', async () => {
+    const { h, go } = await typed()
+    void go('/items', null)
+    await settle()
+    void go('/items?again=1', null)
+    await settle()
+    h.guard.markSaved()
+    await settle(20)
+    expect([h.store.leaveDialogOpen, h.store.count, h.router.currentRoute.value.fullPath]).toEqual([false, 0, '/items?again=1'])
+    h.unmount()
+  })
+
+  it('a question that went from the screen without an answer does not hold the wait', async () => {
+    const { h, go } = await typed()
+    void go('/items', null)
+    await settle()
+    h.store.leaveDialogOpen = false
+    expect(await Promise.race([leaveAnswered().then(() => 'ended'), settle(1500).then(() => 'waits')])).toBe('ended')
+    h.unmount()
+  })
+
+  it('a new form nobody typed in is asked about and kept while its Save waits, and only then', async () => {
+    const h = await openForm('/items/new')
+    let told: boolean | undefined
+    const over = waitsToBeSent((kept) => { told = kept })
+    expect(await h.leave('ok')).toEqual({ asked: true, left: true })
+    expect([h.store.count, told]).toEqual([1, true])
+    over()
+    h.unmount()
     localStorage.clear()
   })
 })
