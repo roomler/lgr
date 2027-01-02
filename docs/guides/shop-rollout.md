@@ -5,6 +5,11 @@ two weeks before, the setup day, the evening of the move, the first trading days
 step. Installing the server itself is [`server-install.md`](server-install.md); the page for the shop's
 staff is [`shop-rollout-staff-bg.md`](shop-rollout-staff-bg.md).
 
+**No shop has a date (2 January 2027).** The first shop was to move on 16 January. The owner dropped that for now: the
+shop stays on lgrai.app, with a second internet line, and sells from the paper receipt book when both lines are down
+([section 6](#a-shop-on-lgraiapp-without-internet)). How often that happens is measured first. This runbook stays
+right for a shop that does move. The days of the week and the hours in it are the ones that were planned.
+
 **Two kinds of time stand here, never mixed.** An *hour* is when a step is booked: a decision, which the shop
 may change. *Measured* is how long it took in the rehearsal (`rehearsal-win11` in roomler/lgr-deploy, on
 synthetic data of the shop's size: 3,000 invoices, 11,400 stock levels, 58,642 documents, 2,000 files; five runs on
@@ -37,7 +42,7 @@ Signed by the engineer. One line that is not true moves the date.
 
 ### The evening the books leave the shop
 
-**Friday 8 January 2027, after closing**, a week before the setup day; the last evening for it is the 12th. Only for a
+**An evening after closing, a week before the setup day**; the last one for it is two days before that day. Only for a
 shop that keeps its company's books or payroll: line 7 above, and the move's check of the books, stay red until it is
 done. The method, each command and what a refusal means are in
 [`books-split-rollout.md`](books-split-rollout.md), section 8; it needs the release that carries them (#1718).
@@ -237,3 +242,12 @@ device is.
    "It was printed by hand on the device", with its number. Without the number that sale cannot be reversed.
 
 The book is used up to the next slip that is free. A slip that was spoilt stays in the book, crossed out.
+
+### A shop on lgrai.app without internet
+
+The owner allowed the book for this case too (2 January 2027). The second line comes first: wait two minutes, and try LGR again.
+1. Write down the hour at which LGR stopped answering, and sell from the book as above.
+2. Nothing is rung up on the fiscal device's own keyboard: under sales software it works only as a printer.
+3. When LGR answers again, write down that hour too, and enter each slip as a sale the same day. Its receipt is printed then.
+4. A customer who needs an invoice gets it from LGR once it answers, within 5 days of the sale.
+5. Keep the two hours with the slips. The shop and LGR's publisher both sign for how long the software was out of reach.
