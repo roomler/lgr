@@ -18,9 +18,11 @@ function watcher() {
   }
 }
 const linesOf = (n: number) => Array.from({ length: n }, (_, i) => ({ productId: `p${i}` }))
-const elOf = (line: object) => ({ closest: () => null, key: rowKey(line) }) as any
+/** `cursor`: the focus is in the row (`:focus-within`). */
+const elOf = (line: object) => { const el: any = { closest: () => null, key: rowKey(line), cursor: false, matches: () => el.cursor }; return el }
+const soon = () => new Promise((r) => setTimeout(r, 1))
 
-function rows(lines: object[], unfinished?: (l: any) => boolean) {
+function rows(lines: object[], unfinished?: (l: any, row: any) => boolean) {
   const w = watcher()
   const r = useRowsInView({ lines: () => lines, unfinished, observer: w.make })
   const els = lines.map(elOf)
@@ -46,7 +48,7 @@ describe('which rows of a document are drawn with their fields', () => {
     expect(lines.map(drawn).flatMap((d, i) => (d ? [i] : []))).toEqual([4])
   })
 
-  it('the row a person is in stays drawn out of view, until they are in another', () => {
+  it('the row a person is in stays drawn out of view, until they are in another and its fields have told what they hold', async () => {
     const lines = linesOf(100)
     const { drawn, touched, w, els } = rows(lines)
     const inRow = (i: number) => ({ target: { closest: () => els[i] } }) as any
@@ -55,8 +57,32 @@ describe('which rows of a document are drawn with their fields', () => {
     w.report([els[0], false])
     expect(drawn(lines[0])).toBe(true)
     touched(inRow(50))
-    expect(drawn(lines[0])).toBe(false)
-    expect(drawn(lines[50])).toBe(true)
+    // The press on the other row comes first, and only then is the field left.
+    expect([drawn(lines[0]), drawn(lines[50])]).toEqual([true, true])
+    await soon()
+    expect([drawn(lines[0]), drawn(lines[50])]).toEqual([false, true])
+  })
+
+  it('a row that keeps the cursor stays though another is pressed, as by a finger that scrolls; left later, it goes', async () => {
+    const lines = linesOf(100)
+    const { drawn, touched, els } = rows(lines)
+    const inRow = (i: number) => ({ target: { closest: () => els[i] } }) as any
+    touched(inRow(0))
+    els[0].cursor = true
+    touched(inRow(50))
+    await soon()
+    expect(drawn(lines[0])).toBe(true)
+    els[0].cursor = false
+    touched(inRow(51))
+    await soon()
+    expect([0, 50, 51].map((i) => drawn(lines[i]))).toEqual([false, false, true])
+  })
+
+  it('what holds a row is asked of the row itself: a text that is no figure stands in it (#1882)', () => {
+    const lines = linesOf(100)
+    const { drawn, els } = rows(lines, (_, row) => row === els90())
+    function els90() { return els[90] }
+    expect(lines.map(drawn).flatMap((d, i) => (d ? [i] : []))).toEqual([90])
   })
 
   it('a row asked for by the keyboard is drawn beside the one the person is still in', async () => {

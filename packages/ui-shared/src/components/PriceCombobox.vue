@@ -196,10 +196,12 @@ let question = 0
 /** `look`: the person opens the price to see the others. The line's price is no question then, so no answer holds no save (#1898). */
 function loadOptions(look = false): Promise<void> {
   const mine = look ? question : ++question
+  // #1833: a row drawn again has its price. Opened in a short document, the list is there already and changes nothing.
+  const keeps = look && !!answeredBefore
   const came = props.came
-  return priceAsked(readOptions, () => mine === question && !!props.autoApplyResolved, { stands: () => look || props.came !== came })
+  return priceAsked(() => readOptions(keeps), () => !keeps && mine === question && !!props.autoApplyResolved, { stands: () => look || props.came !== came })
 }
-async function readOptions() {
+async function readOptions(keeps: boolean) {
   if (!props.productId) {
     lookup.cancel()
     loading.value = false
@@ -217,7 +219,7 @@ async function readOptions() {
 
   // Auto-select the resolved option and emit its price
   await nextTick()
-  autoSelectResolved()
+  if (!keeps) autoSelectResolved()
   if (answer.value.failed) throw new Error('no answer')
   // ⚠ Not without an answer: the line still waits for its price, so its row stays drawn (#1833) and a save says so (#1898).
   emit('answered', about)

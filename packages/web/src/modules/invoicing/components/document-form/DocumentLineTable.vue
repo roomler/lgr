@@ -347,6 +347,7 @@ import type { DocumentFormApi } from '../../composables/document-form/useDocumen
 import { useGridNavigation } from 'ui-shared/composables/useGridNavigation'
 import { flushPriceLookups, priceQuestion } from 'ui-shared/composables/price-lookups'
 import { useRowsInView } from 'ui-shared/composables/rows-in-view'
+import { textStandsIn } from 'ui-shared/composables/typed-figures'
 import { useProductTypes } from 'ui-shared/composables/useProductTypes'
 import ScanMissed from 'ui-shared/components/ScanMissed.vue'
 import { useLineScan } from 'ui-shared/composables/line-scan'
@@ -445,7 +446,8 @@ const priceAnswered = (line: any) =>
   answeredPrices.get(rowKey(line)) === priceQuestion(line.productId, form.contactId, line.quantity)
 const { drawn, touched, drawRow, vRowInView, stop } = useRowsInView<any>({
   lines: () => form.lines,
-  unfinished: (line) =>
+  unfinished: (line, row) =>
+    textStandsIn(row) ||
     config.priceEditor === 'combobox' && !!line.productId && !line.loaded && !line.pricePinned && !priceAnswered(line),
 })
 onBeforeUnmount(stop)
@@ -480,8 +482,11 @@ const { missed, waiting, clearMissed } = useLineScan({
   enabled: () => true,
   lineOf: (el) => form.lines[gridRows().indexOf(el.closest('tr')!)] ?? null,
   place: onProductScanned,
-  focusQuantity: (line) => {
-    const input = gridRows()[form.lines.indexOf(line)]?.querySelector<HTMLInputElement>('.decimal-field input')
+  focusQuantity: async (line) => {
+    const row = () => gridRows()[form.lines.indexOf(line)]
+    // #1833: the line may be out of view, and its row a text.
+    if (row()) await drawRow(row())
+    const input = row()?.querySelector<HTMLInputElement>('.decimal-field input')
     if (!input || input.disabled || input.readOnly) return
     input.focus()
     input.select()
