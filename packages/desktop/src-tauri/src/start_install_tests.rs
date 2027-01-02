@@ -717,3 +717,29 @@ fn the_window_and_the_bridges_open_in_one_place_at_a_start() {
     let shut = services.find("GATE.is_shut()").unwrap();
     assert!(shut < services.find("start_bridges(app)").unwrap(), "an enrolment meanwhile opens no bridge either");
 }
+
+/// An installer that comes after the till was opened is ended, and not only reported as ended (lgr#1752).
+#[test]
+#[cfg(windows)]
+fn an_installer_that_came_too_late_runs_no_more() {
+    let (first, pid) = (First::default(), std::cell::Cell::new(0));
+    let spawn = || {
+        assert!(first.is(Side::Till));
+        let c = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn()?;
+        pid.set(c.id());
+        Ok(c)
+    };
+    assert_eq!(crate::install::spawn_for(Some(&first), spawn).map(drop), Err("installer_too_late".into()));
+    let runs = crate::install::procs::start_of(pid.get());
+    crate::install::procs::end(pid.get());
+    assert!(pid.get() != 0 && !matches!(runs, Ok(Some(_))), "{runs:?}");
+}
+
+/// Once its installer is started, a start opens no till beside it (lgr#1752).
+#[test]
+fn the_installer_of_a_start_has_the_machine() {
+    let none = std::env::temp_dir().join(format!("lgr-1752-none-{}", std::process::id()));
+    let first = First::default();
+    crate::install::spawn_installer_if(&none, None, std::path::Path::new("whoami"), &|_| {}, Some(&first)).unwrap();
+    assert!(!first.is(Side::Till), "the till opens beside it");
+}
