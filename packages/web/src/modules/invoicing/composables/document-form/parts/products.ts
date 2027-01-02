@@ -44,6 +44,8 @@ export function useFormProducts(s: FormState, pricing: FormPricing, gr: FormProd
     picks.set(toRaw(line), pick)
     // Its codes come with it: the code columns show them without reading the article again.
     rememberCodes(product)
+    // …and its name: the line's chip reads no article to show it (#1833: a request for each article picked).
+    if (product?._id && typeof product.name === 'string') line.knownProduct = { id: String(product._id), name: product.name }
     // A price chosen for the previous product means nothing for this one, nor the price the corrected
     // document charged for it (#1339)…
     line.pricePinned = false

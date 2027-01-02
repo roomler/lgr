@@ -68,7 +68,7 @@ import { fetchPriceOptions, formatPriceItem, priceOptionLabel, type PriceOption 
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, readPrice, roundPrice } from '../composables/price-precision'
 import { useTypedText } from '../composables/typed-figures'
 import { latestOnly } from '../composables/latest-only'
-import { PRICE_LOOKUP_DELAY_MS, priceAsked, waitingPriceLookup } from '../composables/price-lookups'
+import { PRICE_LOOKUP_DELAY_MS, priceAsked, priceQuestion, waitingPriceLookup } from '../composables/price-lookups'
 
 const props = withDefaults(defineProps<{
   modelValue: number
@@ -94,6 +94,11 @@ const props = withDefaults(defineProps<{
   given?: number
   /** How many times the line got the price it should have, here or by the form's own question (#1898). */
   came?: number
+  /**
+   * #1833: the line has its answer to this very question already (`answered`), from this field before its row was
+   * scrolled away. Drawn again, it asks nothing until it is opened or its question changes.
+   */
+  answered?: boolean
 }>(), {
   currency: 'EUR',
   quantity: 1,
@@ -113,6 +118,8 @@ const emit = defineEmits<{
   'chosen': []
   /** The resolved price is on the line. */
   'resolved': []
+  /** The resolved price for this question (`priceQuestion`) is on the line, or there is none. */
+  'answered': [question: string]
 }>()
 
 const { t, locale } = useI18n()
@@ -200,6 +207,7 @@ async function readOptions() {
     return
   }
   loading.value = true
+  const about = priceQuestion(props.productId, props.contactId, props.quantity)
   const answer = await lookup(props.orgUrl, props.productId, props.contactId, props.quantity, props.all)
   // A newer lookup owns the options and the spinner.
   if (!answer.latest) return
@@ -211,6 +219,8 @@ async function readOptions() {
   await nextTick()
   autoSelectResolved()
   if (answer.value.failed) throw new Error('no answer')
+  // ⚠ Not without an answer: the line still waits for its price, so its row stays drawn (#1833) and a save says so (#1898).
+  emit('answered', about)
 }
 
 /**
@@ -227,6 +237,7 @@ function lookupNow(): Promise<void> {
   return deferred() ? Promise.resolve() : loadOptions()
 }
 function lookupAfterTyping() {
+  answeredBefore = false
   if (deferred()) return
   if (quantityTimer) clearTimeout(quantityTimer)
   quantityTimer = setTimeout(() => { void lookupNow() }, PRICE_LOOKUP_DELAY_MS)
@@ -369,7 +380,9 @@ function onValueClick() {
  * of options as it opened, none of which could change a price. A line that applies the resolved price asks at once.
  */
 const opened = ref(false)
-const deferred = () => !props.autoApplyResolved && !opened.value
+/** Only as drawn: after a change of the article, the customer or the quantity it is a field like any other. */
+let answeredBefore = props.answered
+const deferred = () => (!props.autoApplyResolved || answeredBefore) && !opened.value
 function onFocused(focused: boolean) {
   if (!focused) keepTyped()
   if (!focused || opened.value) return
@@ -395,12 +408,17 @@ function maybeLoad() {
 }
 
 // Watch for prop changes that should trigger re-fetch + auto-select
-watch(() => props.productId, maybeLoad)
-watch(() => props.contactId, maybeLoad)
-watch(() => props.all, maybeLoad)
+function askAgain() {
+  answeredBefore = false
+  maybeLoad()
+}
+
+watch(() => props.productId, askAgain)
+watch(() => props.contactId, askAgain)
+watch(() => props.all, askAgain)
 watch(() => props.quantity, lookupAfterTyping, { flush: 'post' })
 // A line that starts applying the resolved price (a change of contact re-resolves every line) asks now.
-watch(() => props.autoApplyResolved, (on) => { if (on) void loadOptions() })
+watch(() => props.autoApplyResolved, (on) => { if (on) { answeredBefore = false; void loadOptions() } })
 
 onMounted(maybeLoad)
 </script>
